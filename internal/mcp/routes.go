@@ -19,6 +19,9 @@ type Route struct {
 var Routes = []Route{
 	{"GET", "/api/v1/health", "Liveness check; needs no token.", false},
 	{"GET", "/api/v1/auth/session", "Panel sign-in state (cookie sessions; agents use the bearer token).", false},
+	{"GET", "/api/v1/auth/oidc", "Panel sign-in with an OpenID Connect provider (Pipeville ID): issuer, client ID, allowed groups, redirect URI. Never returns the secret.", false},
+	{"PUT", "/api/v1/auth/oidc", "Set up panel sign-in with an OpenID Connect provider. Body {name, issuer, clientId, clientSecret, groups}; a blank clientSecret keeps the saved one. Checks the issuer's discovery document.", true},
+	{"DELETE", "/api/v1/auth/oidc", "Turn off panel sign-in with the OpenID Connect provider; password and token keep working.", true},
 
 	{"GET", "/api/v1/projects", "List projects with their environments.", false},
 	{"POST", "/api/v1/projects", `Create a project (gets a "production" environment). Body {"name"}.`, false},

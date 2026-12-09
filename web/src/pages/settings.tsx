@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type GitHubInfo, type ZoneRecord } from "../api";
+import { api, type GitHubInfo, type OIDCInfo, type ZoneRecord } from "../api";
 import { Crumbs, describeError, Dialog, Icon, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
 
@@ -27,6 +27,7 @@ export function Settings() {
       <div className="page-head"><h1>Settings</h1></div>
       <div style={{ maxWidth: 760, display: "flex", flexDirection: "column", gap: 16 }}>
         {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
+        <SignInCard />
         <DNSCard />
         <TunnelCard />
         <PanelDomainCard />
@@ -306,6 +307,147 @@ export function GitHubCallback() {
         )}
       </div>
     </>
+  );
+}
+
+// ---------- Sign-in ----------
+
+// SignInCard connects an OpenID Connect provider (Pipeville ID) as a way to
+// sign in to the panel. The password and API token keep working, so the
+// panel stays reachable when the provider (which Passify may host) is down.
+function SignInCard() {
+  const q = useQuery({ queryKey: ["oidc"], queryFn: api.oidc });
+  const [editing, setEditing] = useState(false);
+  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  const d = q.data;
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title">Sign-in with {d.configured ? d.name : "Pipeville ID"}</div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Sign in to this panel through an OpenID Connect provider. The password and API token keep working, for when the provider is down.
+          </div>
+        </div>
+        {d.configured && <span className="pill ok">on</span>}
+      </div>
+      {editing || !d.configured
+        ? <OIDCForm info={d} onDone={() => setEditing(false)} canCancel={d.configured} />
+        : <OIDCSummary info={d} onEdit={() => setEditing(true)} />}
+    </div>
+  );
+}
+
+function CopyField({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  const toast = useToast();
+  return (
+    <label className="field"><span>{label}</span>
+      <div className="row" style={{ gap: 8 }}>
+        <input className="input mono" readOnly value={value} style={{ flex: 1 }} onFocus={(e) => e.target.select()} />
+        <button type="button" className="btn" style={{ flex: "0 0 auto" }} title="Copy" aria-label={`Copy ${label}`}
+          onClick={() => navigator.clipboard.writeText(value).then(() => toast({ title: "Copied", body: value }))}>
+          <Icon name="copy" size={14} />
+        </button>
+      </div>
+      {hint && <small>{hint}</small>}
+    </label>
+  );
+}
+
+function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const ask = useConfirm();
+  const remove = async () => {
+    const ok = await ask({
+      title: `Turn off sign-in with ${info.name}?`, confirmLabel: "Turn off", busyLabel: "Turning off", danger: true,
+      body: <>The sign-in screen stops offering {info.name}; the password and API token still work. People signed in through it stay signed in until their session ends or the API token is rotated.</>,
+      run: async () => {
+        qc.setQueryData(["oidc"], await api.removeOIDC());
+        qc.invalidateQueries({ queryKey: ["session"] });
+      },
+    });
+    if (ok) toast({ title: `Sign-in with ${info.name} turned off` });
+  };
+  const viaProvider = info.signedInAs && !["password", "token"].includes(info.signedInAs);
+  return (
+    <>
+      <dl className="kv">
+        <div><dt>Issuer</dt><dd className="mono">{info.issuer}</dd></div>
+        <div><dt>Client ID</dt><dd className="mono">{info.clientId}</dd></div>
+        <div><dt>Who may sign in</dt>
+          <dd>{info.groups.length ? <>Members of {info.groups.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>)}</> : <>Anyone {info.name} lets into this app</>}</dd></div>
+        <div><dt>You</dt>
+          <dd>{viaProvider ? <>Signed in as <b>{info.signedInAs}</b></> : <>Signed in with the {info.signedInAs ?? "API token"} · <a href="/api/v1/auth/oidc/start">try {info.name}</a></>}</dd></div>
+      </dl>
+      <CopyField label="Redirect URI" value={info.redirectUri} hint={`Registered for this app in ${info.name}.`} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn" onClick={onEdit}>Edit</button>
+        <button type="button" className="btn danger" onClick={remove}>Turn off…</button>
+      </div>
+    </>
+  );
+}
+
+function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => void; canCancel: boolean }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [name, setName] = useState(info.name ?? "Pipeville ID");
+  const [issuer, setIssuer] = useState(info.issuer ?? "https://id.pipeville.dev");
+  const [clientId, setClientId] = useState(info.clientId ?? "");
+  const [secret, setSecret] = useState("");
+  const [groups, setGroups] = useState(info.groups.join(", "));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<{ title: string; body?: string } | null>(null);
+  const keepSecret = info.hasSecret && clientId === info.clientId && issuer === info.issuer;
+  const ready = issuer.trim() && clientId.trim() && (secret.trim() || keepSecret);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ready || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groups.split(",").map((g) => g.trim()).filter(Boolean) });
+      qc.setQueryData(["oidc"], out);
+      qc.invalidateQueries({ queryKey: ["session"] });
+      toast({ title: `Sign-in with ${out.name} saved`, body: "Sign out to try it; the password and token still work." });
+      onDone();
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <CopyField label="Redirect URI" value={info.redirectUri}
+        hint="Create a confidential app for Passify in the provider with this redirect URI, and grant it the groups that may sign in." />
+      <div className="row">
+        <label className="field" style={{ flex: 1 }}><span>Provider name</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label className="field" style={{ flex: 2 }}><span>Issuer</span>
+          <input className="input mono" value={issuer} onChange={(e) => setIssuer(e.target.value.trim())} placeholder="https://id.pipeville.dev" /></label>
+      </div>
+      <div className="row">
+        <label className="field" style={{ flex: 1 }}><span>Client ID</span>
+          <input className="input mono" value={clientId} onChange={(e) => setClientId(e.target.value.trim())} /></label>
+        <label className="field" style={{ flex: 1 }}><span>Client secret</span>
+          <input className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)}
+            placeholder={keepSecret ? "unchanged" : ""} /></label>
+      </div>
+      <label className="field"><span>Only these groups <span className="faint">(optional)</span></span>
+        <input className="input mono" value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="admin" />
+        <small>Comma-separated. Empty lets in everyone the provider lets into this app.</small></label>
+      {error && <div className="error-box"><b>{error.title}</b>{error.body && <div style={{ marginTop: 4 }}>{error.body}</div>}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="submit" className="btn primary" disabled={!ready || saving}>
+          {saving ? <><span className="spinner" /> Checking {issuer}…</> : "Save"}
+        </button>
+        {canCancel && <button type="button" className="btn" onClick={onDone} disabled={saving}>Cancel</button>}
+      </div>
+    </form>
   );
 }
 

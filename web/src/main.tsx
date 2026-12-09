@@ -6,7 +6,7 @@ import "./styles.css";
 import { Shell } from "./shell";
 import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
-import { setUnauthorizedHandler } from "./api";
+import { setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
 import { ProjectPage } from "./pages/project";
@@ -23,8 +23,8 @@ const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
 });
 
-setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: { methods: string[] } | undefined) => ({
-  signedIn: false, methods: old?.methods ?? ["token"],
+setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: Session | undefined) => ({
+  ...old, signedIn: false, user: undefined, methods: old?.methods ?? ["token"],
 })));
 
 const router = createBrowserRouter([

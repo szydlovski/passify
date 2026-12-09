@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, type Session } from "./api";
 import { describeError } from "./ui";
 
 // AuthGate shows the sign-in screen until the daemon accepts a session.
@@ -19,7 +19,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
   if (!session.data) return null;
-  if (!session.data.signedIn) return <Login methods={session.data.methods} />;
+  if (!session.data.signedIn) return <Login session={session.data} />;
   return <>{children}</>;
 }
 
@@ -32,11 +32,26 @@ function Brand() {
   );
 }
 
-function Login({ methods }: { methods: string[] }) {
+// The provider's callback sends people back here with ?signin_error= when
+// it fails; show that once and clean the address bar.
+function takeSigninError(): string | null {
+  const params = new URLSearchParams(location.search);
+  const e = params.get("signin_error");
+  if (e) {
+    params.delete("signin_error");
+    const q = params.toString();
+    history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
+  }
+  return e;
+}
+
+function Login({ session }: { session: Session }) {
+  const { methods, provider } = session;
   const qc = useQueryClient();
   const [secret, setSecret] = useState("");
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
+  const [error, setError] = useState<string | null>(() => takeSigninError());
   const hasPassword = methods.includes("password");
 
   const submit = async (e: React.FormEvent) => {
@@ -49,7 +64,7 @@ function Login({ methods }: { methods: string[] }) {
       // Drop data cached while signed out, but keep the session query the
       // gate is watching.
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
-      qc.setQueryData(["session"], { signedIn: true, methods });
+      await qc.invalidateQueries({ queryKey: ["session"] });
     } catch (err) {
       setError(describeError(err).title);
       setSending(false);
@@ -60,6 +75,15 @@ function Login({ methods }: { methods: string[] }) {
     <div className="login">
       <form className="login-card" onSubmit={submit}>
         <Brand />
+        {provider && (
+          <>
+            <a className={"btn primary" + (redirecting ? " busy" : "")} href="/api/v1/auth/oidc/start"
+              onClick={() => setRedirecting(true)} style={{ justifyContent: "center", textDecoration: "none" }}>
+              {redirecting ? <><span className="spinner" /> Opening {provider.name}…</> : <>Sign in with {provider.name}</>}
+            </a>
+            <div className="login-or faint"><span>or, if {provider.name} is down</span></div>
+          </>
+        )}
         <label className="field">
           <span>{hasPassword ? "Password or API token" : "API token"}</span>
           <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
@@ -71,7 +95,7 @@ function Login({ methods }: { methods: string[] }) {
           </small>
         </label>
         {error && <div className="error-box">{error}</div>}
-        <button type="submit" className="btn primary" disabled={!secret || sending}>
+        <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>
           {sending ? <><span className="spinner" /> Signing in…</> : "Sign in"}
         </button>
       </form>

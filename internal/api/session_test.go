@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
@@ -58,7 +59,7 @@ func TestSignInWithPasswordOrToken(t *testing.T) {
 
 func TestBadCookiesAndBearer(t *testing.T) {
 	s := testServer()
-	for _, v := range []string{"", "garbage", "99999999999.deadbeef", s.signSession(timeAgo()) /* expired */} {
+	for _, v := range []string{"", "garbage", "99999999999.deadbeef", s.signSession(timeAgo(), "token") /* expired */} {
 		req := httptest.NewRequest("GET", "/x", nil)
 		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: v})
 		rec := httptest.NewRecorder()
@@ -68,7 +69,7 @@ func TestBadCookiesAndBearer(t *testing.T) {
 		}
 	}
 	// Rotating the token signs sessions out.
-	good := s.signSession(timeAhead())
+	good := s.signSession(timeAhead(), "token")
 	s2 := testServer()
 	s2.token = "rotated"
 	req := httptest.NewRequest("GET", "/x", nil)
@@ -102,3 +103,57 @@ func TestLoginBackoff(t *testing.T) {
 
 func timeAgo() time.Time   { return time.Now().Add(-time.Hour) }
 func timeAhead() time.Time { return time.Now().Add(time.Hour) }
+
+func idToken(claims string) string {
+	enc := base64.RawURLEncoding.EncodeToString
+	return enc([]byte(`{"alg":"RS256"}`)) + "." + enc([]byte(claims)) + ".sig"
+}
+
+func TestCheckIDToken(t *testing.T) {
+	c := &oidcSettings{Issuer: "https://id.example", ClientID: "passify"}
+	now := time.Unix(1000, 0)
+	good := `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":2000,"nonce":"n1","email":"a@b.c","groups":["admin"]}`
+	if cl, err := checkIDToken(idToken(good), c, "n1", now); err != nil || cl.Email != "a@b.c" {
+		t.Fatalf("good token refused: %v", err)
+	}
+	bad := map[string]string{
+		"issuer":   `{"iss":"https://evil","sub":"u1","aud":"passify","exp":2000,"nonce":"n1"}`,
+		"audience": `{"iss":"https://id.example","sub":"u1","aud":["other"],"exp":2000,"nonce":"n1"}`,
+		"azp":      `{"iss":"https://id.example","sub":"u1","aud":["passify","x"],"azp":"x","exp":2000,"nonce":"n1"}`,
+		"expired":  `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":10,"nonce":"n1"}`,
+		"nonce":    `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":2000,"nonce":"n2"}`,
+	}
+	for name, claims := range bad {
+		if _, err := checkIDToken(idToken(claims), c, "n1", now); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	c.Groups = []string{"ops"}
+	if _, err := checkIDToken(idToken(good), c, "n1", now); err == nil {
+		t.Error("user outside the allowed groups accepted")
+	}
+}
+
+func TestSessionCarriesWho(t *testing.T) {
+	s := testServer()
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: s.signSession(timeAhead(), "kamil@example.com")})
+	if who, ok := s.session(req); !ok || who != "kamil@example.com" {
+		t.Fatalf("got %q %v", who, ok)
+	}
+}
+
+func TestFlowCookieTamper(t *testing.T) {
+	s := testServer()
+	v := s.sealFlow(oidcFlow{State: "s", Exp: timeAhead().Unix()})
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.AddCookie(&http.Cookie{Name: oidcCookie, Value: v})
+	if f, err := s.openFlow(req); err != nil || f.State != "s" {
+		t.Fatalf("flow refused: %v", err)
+	}
+	req = httptest.NewRequest("GET", "/x", nil)
+	req.AddCookie(&http.Cookie{Name: oidcCookie, Value: "e30." + strings.Split(v, ".")[1]})
+	if _, err := s.openFlow(req); err == nil {
+		t.Fatal("tampered flow accepted")
+	}
+}

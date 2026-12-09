@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"io/fs"
 	"net"
@@ -16,10 +17,10 @@ import (
 	"time"
 )
 
-// Panel sign-in. People sign in with the panel password or the API token and
-// get a signed session cookie; agents keep sending the token as a Bearer.
-// An identity provider (Pipeville ID) comes later as a third way in; this
-// stays as the way in when the provider itself is down.
+// Panel sign-in. People sign in with the panel password, the API token or an
+// OpenID Connect provider (Pipeville ID, see oidc.go) and get a signed session
+// cookie; agents keep sending the token as a Bearer. Password and token stay
+// as the way in when the provider itself is down.
 
 const (
 	sessionCookie = "passify_session"
@@ -82,29 +83,63 @@ func (s *Server) sessionKey() []byte {
 	return m.Sum(nil)
 }
 
-func (s *Server) signSession(exp time.Time) string {
-	v := strconv.FormatInt(exp.Unix(), 10)
+// signSession makes the cookie value: expiry, who signed in, and an HMAC of
+// both. who is a label for people ("password", "token" or the provider's
+// email), never trusted for anything but display.
+func (s *Server) signSession(exp time.Time, who string) string {
+	v := strconv.FormatInt(exp.Unix(), 10) + "." + base64.RawURLEncoding.EncodeToString([]byte(who))
 	m := hmac.New(sha256.New, s.sessionKey())
 	m.Write([]byte(v))
 	return v + "." + hex.EncodeToString(m.Sum(nil))
 }
 
-func (s *Server) validSession(r *http.Request) bool {
+// session returns who a valid session cookie belongs to.
+func (s *Server) session(r *http.Request) (string, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
-		return false
+		return "", false
 	}
-	v, sig, ok := strings.Cut(c.Value, ".")
+	i := strings.LastIndexByte(c.Value, '.')
+	if i < 0 {
+		return "", false
+	}
+	v, sig := c.Value[:i], c.Value[i+1:]
+	expS, whoS, ok := strings.Cut(v, ".")
 	if !ok {
-		return false
+		return "", false
 	}
-	exp, err := strconv.ParseInt(v, 10, 64)
+	exp, err := strconv.ParseInt(expS, 10, 64)
 	if err != nil || time.Now().Unix() > exp {
-		return false
+		return "", false
 	}
 	m := hmac.New(sha256.New, s.sessionKey())
 	m.Write([]byte(v))
-	return hmac.Equal([]byte(hex.EncodeToString(m.Sum(nil))), []byte(sig))
+	if !hmac.Equal([]byte(hex.EncodeToString(m.Sum(nil))), []byte(sig)) {
+		return "", false
+	}
+	who, err := base64.RawURLEncoding.DecodeString(whoS)
+	if err != nil {
+		return "", false
+	}
+	return string(who), true
+}
+
+func (s *Server) validSession(r *http.Request) bool {
+	_, ok := s.session(r)
+	return ok
+}
+
+// setSession signs the browser in for sessionTTL.
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, who string) {
+	exp := time.Now().Add(sessionTTL)
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: s.signSession(exp, who), Path: "/", Expires: exp,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+	})
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
 // sameOrigin refuses cookie-authenticated requests sent by another site.
@@ -140,7 +175,18 @@ func (s *Server) methods() []string {
 }
 
 func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
-	writeJSON(w, 200, map[string]any{"signedIn": s.validSession(r) || s.bearerOK(r), "methods": s.methods()})
+	who, ok := s.session(r)
+	if !ok && s.bearerOK(r) {
+		who, ok = "token", true
+	}
+	out := map[string]any{"signedIn": ok, "methods": s.methods()}
+	if ok {
+		out["user"] = who
+	}
+	if c, err := s.oidcConfig(r.Context()); err == nil && c != nil {
+		out["provider"] = map[string]string{"name": c.Name, "issuer": c.Issuer}
+	}
+	writeJSON(w, 200, out)
 	return nil
 }
 
@@ -165,12 +211,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		}
 		return errf(401, "wrong_secret", hint, "that password or token is not right")
 	}
-	exp := time.Now().Add(sessionTTL)
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: s.signSession(exp), Path: "/", Expires: exp,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-	})
+	s.setSession(w, r, method)
 	s.log.Info("panel sign-in", "method", method, "ip", ip)
 	writeJSON(w, 200, map[string]any{"signedIn": true})
 	return nil

@@ -42,6 +42,8 @@ type Server struct {
 	version  string
 	started  time.Time
 	limit    *limiter
+	oidc     oidcCache
+	withOIDC *oidcSettings // tests: provider settings without a store
 }
 
 // Options are the panel-facing settings of the API server.
@@ -73,6 +75,11 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/v1/auth/session", s.wrap(s.sessionInfo))
 	m.Handle("POST /api/v1/auth/login", s.wrap(s.login))
 	m.Handle("POST /api/v1/auth/logout", s.wrap(s.logout))
+	m.Handle("GET /api/v1/auth/oidc/start", s.wrap(s.oidcStart))
+	m.Handle("GET /api/v1/auth/oidc/callback", s.wrap(s.oidcCallback))
+	h("GET /api/v1/auth/oidc", s.getOIDC)
+	h("PUT /api/v1/auth/oidc", s.putOIDC)
+	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
 	if s.panel != nil {
 		m.Handle("/", spa(s.panel))
 	}

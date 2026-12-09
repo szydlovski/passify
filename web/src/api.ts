@@ -145,6 +145,12 @@ export interface SystemInfo {
 }
 export interface DNSOverview { connections: DNSConnection[]; address: { ipv4: string; ipv6: string }; hosts: DNSHost[] }
 
+export interface Session { signedIn: boolean; methods: string[]; user?: string; provider?: { name: string; issuer: string } }
+export interface OIDCInfo {
+  configured: boolean; name?: string; issuer?: string; clientId?: string; hasSecret: boolean; groups: string[];
+  redirectUri: string; signedInAs?: string;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public hint?: string, public operationId?: string) {
     super(message);
@@ -176,7 +182,10 @@ async function call<T>(method: string, path: string, body?: unknown, idempotent 
 export const ref = (s: Pick<Service, "project" | "environment" | "name">) => `${s.project}.${s.environment}.${s.name}`;
 
 export const api = {
-  session: () => call<{ signedIn: boolean; methods: string[] }>("GET", "/auth/session"),
+  session: () => call<Session>("GET", "/auth/session"),
+  oidc: () => call<OIDCInfo>("GET", "/auth/oidc"),
+  setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[] }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
+  removeOIDC: () => call<OIDCInfo>("DELETE", "/auth/oidc"),
   login: (secret: string) => call<{ signedIn: boolean }>("POST", "/auth/login", { secret }),
   logout: () => call<void>("POST", "/auth/logout"),
   projects: () => call<Project[]>("GET", "/projects"),

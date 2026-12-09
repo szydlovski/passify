@@ -318,6 +318,7 @@ func TestRoutesMatchAPI(t *testing.T) {
 	re := regexp.MustCompile(`(?:h|m\.Handle|m\.HandleFunc)\("((?:GET|POST|PUT|DELETE|PATCH) /api/v1/[^"]*)"`)
 	skip := map[string]bool{ // not for agents: webhooks and cookie sign-in
 		"POST /api/v1/hooks/github": true, "POST /api/v1/auth/login": true, "POST /api/v1/auth/logout": true,
+		"GET /api/v1/auth/oidc/start": true, "GET /api/v1/auth/oidc/callback": true,
 	}
 	api := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
