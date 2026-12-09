@@ -1,0 +1,1140 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, ApiError, streamLogs, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
+import {
+  ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
+  repoName, sourceLine, StatusPill, Steps, useConfirm, useDomainHref, useOperation, useTick, useToast,
+} from "../ui";
+import { versionOf } from "./project";
+import { DNSPill, managedZone, TakeOver, useDNS } from "../dns";
+import { EnvEditor } from "../envEditor";
+import { MetricsTab, bytes } from "../metrics";
+// xterm.js is large; load it only when a terminal is opened.
+const TerminalTab = lazy(() => import("../terminal").then((m) => ({ default: m.TerminalTab })));
+import { ChangeList } from "../changes";
+
+// ---------- the draft ----------
+// Settings live in one draft shared by the Domains, Variables, Volumes,
+// Compose and Settings tabs, so edits on several tabs are reviewed and saved
+// together from the floating bar.
+type DomainRow = Domain & { pathsText: string };
+type Draft = Omit<Spec, "domains"> & { domains: DomainRow[] };
+
+function toDraft(sp: Spec): Draft {
+  return { ...structuredClone(sp), domains: (sp.domains ?? []).map((d) => ({ ...d, pathsText: (d.paths ?? []).join(", ") })) };
+}
+
+function fromDraft(d: Draft): Spec {
+  const out: Spec = { ...d, domains: undefined };
+  const domains = d.domains.filter((x) => x.host.trim()).map(({ pathsText, ...x }) => {
+    const paths = pathsText.split(",").map((p) => p.trim()).filter(Boolean);
+    const o: Domain = { ...x, host: x.host.trim().toLowerCase(), port: Number(x.port) || 80 };
+    if (paths.length) o.paths = paths; else delete o.paths;
+    return o;
+  });
+  if (domains.length) out.domains = domains; else delete out.domains;
+  if (out.env && !Object.keys(out.env).length) delete out.env;
+  if (out.git?.watchPaths) {
+    const w = out.git.watchPaths.map((p) => p.trim()).filter(Boolean);
+    out.git = { ...out.git, watchPaths: w.length ? w : undefined };
+    if (!w.length) delete out.git.watchPaths;
+  }
+  if (out.volumes) {
+    out.volumes = out.volumes.filter((v) => v.target.trim());
+    if (!out.volumes.length) delete out.volumes;
+  }
+  if (out.files) {
+    out.files = out.files.filter((f) => f.target.trim()).map((f) => {
+      const o = { ...f, target: f.target.trim() };
+      if (!o.secret) delete o.secret;
+      if (!o.service) delete o.service;
+      if (!o.mode) delete o.mode;
+      return o;
+    });
+    if (!out.files.length) delete out.files;
+  }
+  if (out.postgres?.databases) {
+    const dbs = out.postgres.databases.filter((d) => d.name.trim()).map((d) => {
+      const o = { ...d, name: d.name.trim() };
+      if (!o.user?.trim()) delete o.user;
+      return o;
+    });
+    out.postgres = { ...out.postgres, databases: dbs.length ? dbs : undefined };
+    if (!dbs.length) delete out.postgres.databases;
+  }
+  if (out.build) {
+    if (out.build.args && !Object.keys(out.build.args).length) delete out.build.args;
+    if (out.build.secrets && !Object.keys(out.build.secrets).length) delete out.build.secrets;
+  }
+  return out;
+}
+
+// stable stringifies with sorted keys, so field order never counts as a change.
+function stable(v: unknown): string {
+  return JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+}
+
+type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean };
+
+// ---------- page ----------
+const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["metrics", "Metrics"], ["terminal", "Terminal"]] as const;
+
+export function ServicePage() {
+  useTick();
+  const { project = "", env = "", service = "", tab = "overview" } = useParams();
+  const id = `${project}.${env}.${service}`;
+  const q = useQuery({ queryKey: ["service", id], queryFn: () => api.service(id) });
+
+  if (q.error) {
+    const gone = q.error instanceof ApiError && q.error.status === 404;
+    return (
+      <Empty title={gone ? "Service not found" : "Could not load the service"} action={<Link to={`/p/${project}/${env}`}>Back to {project}</Link>}>
+        {gone ? `There is no ${service} in ${project} / ${env}.` : describeError(q.error).title}
+      </Empty>
+    );
+  }
+  if (!q.data?.spec) return null;
+  return <ServiceView s={q.data} tab={tab} />;
+}
+
+function ServiceView({ s, tab }: { s: Service; tab: string }) {
+  const base = `/p/${s.project}/${s.environment}/${s.name}`;
+  const stopped = s.desired === "stopped";
+  const current = s.spec!;
+
+  const [draft, setDraft] = useState<Draft>(() => toDraft(current));
+  const [reviewing, setReviewing] = useState(false);
+  const baseRev = useRef(s.revision);
+  const saved = useMemo(() => stable(fromDraft(toDraft(current))), [current]);
+  const dirty = stable(fromDraft(draft)) !== saved;
+
+  // A new revision (saved here, by an agent, or a rollback) replaces the
+  // draft unless there are unsaved edits.
+  useEffect(() => {
+    if (s.revision !== baseRev.current && !dirty) {
+      setDraft(toDraft(current));
+      baseRev.current = s.revision;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.revision]);
+
+  const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
+  const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false };
+
+  const configTabs: [string, string, boolean][] = [
+    ["domains", "Domains", s.kind !== "postgres"],
+    ["variables", "Variables", true],
+    ["databases", "Databases", s.kind === "postgres"],
+    ["volumes", "Volumes & files", true],
+    ["compose", "Compose file", s.kind === "compose"],
+    ["settings", "Settings", true],
+  ];
+  const changed = (t: string) => {
+    if (!dirty) return false;
+    const a = fromDraft(draft), b = current;
+    switch (t) {
+      case "domains": return stable(a.domains) !== stable(b.domains);
+      case "variables": return stable(a.env ?? {}) !== stable(b.env ?? {});
+      case "volumes": return stable([a.volumes, a.files]) !== stable([b.volumes, b.files]);
+      case "databases": return stable(a.postgres?.databases) !== stable(b.postgres?.databases);
+      case "compose": return stable(a.compose) !== stable(b.compose);
+      default: {
+        const strip = (x: Spec) => stable({ ...x, domains: 0, env: 0, volumes: 0, files: 0, compose: 0, postgres: x.postgres ? { ...x.postgres, databases: 0 } : 0 });
+        return strip(a) !== strip(b);
+      }
+    }
+  };
+
+  return (
+    <>
+      <div className="topbar">
+        <Crumbs items={[
+          { label: "Projects", to: "/projects" },
+          { label: s.project, to: `/p/${s.project}` },
+          { label: s.environment, to: `/p/${s.project}/${s.environment}` },
+          { label: s.name },
+        ]} />
+      </div>
+
+      <div className="page-head">
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="title-row">
+            <h1>{s.name}</h1>
+            <StatusPill s={s} />
+          </div>
+          <div className="mono muted" style={{ fontSize: 12 }}>
+            {sourceLine(s)}
+            {(s.kind === "postgres" || s.spec?.git) && ` · ${versionOf(s)}`}
+            {s.deployedRevision ? ` · r${s.deployedRevision}` : " · not deployed"}
+          </div>
+        </div>
+        <div className="actions">
+          {s.deployedRevision > 0 && (
+            <>
+              {!stopped && (
+                <Link to={`${base}/terminal`} className="btn icon-only" title="Open a terminal in the container" aria-label="Terminal">
+                  <Icon name="terminal" size={15} />
+                </Link>
+              )}
+              <ActionButton label="Restart" busyLabel="Restarting" kind="restart" service={s} run={() => api.action(s.id, "restart")} />
+              {stopped ? (
+                <ActionButton label="Start" busyLabel="Starting" kind="start" service={s} run={() => api.action(s.id, "start")} />
+              ) : (
+                <ActionButton label="Stop" busyLabel="Stopping" kind="stop" service={s} run={() => api.action(s.id, "stop")}
+                  confirm={{ title: `Stop ${s.name}?`, body: <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> }} />
+              )}
+              {s.kind !== "postgres" && <RebuildButton s={s} />}
+            </>
+          )}
+          <DeployButton s={s} />
+        </div>
+      </div>
+
+      {s.pendingChanges && !s.activeOperationId && (
+        <div className="notice" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+          <div>
+            <div className="notice-title">Saved changes waiting to deploy</div>
+            <div className="muted" style={{ fontSize: 13 }}>Running r{s.deployedRevision}; the saved settings are r{s.revision}.</div>
+          </div>
+          <ActionButton label={`Deploy r${s.revision}`} busyLabel="Deploying" kind="deploy" variant="warn" service={s} run={() => api.action(s.id, "deploy")} />
+        </div>
+      )}
+
+      <nav className="tabs" aria-label="Service sections">
+        {RUNTIME_TABS.map(([k, label]) => (
+          <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (tab === k ? "active" : "")}>{label}</NavLink>
+        ))}
+        <span className="tabs-sep" aria-hidden="true" />
+        {configTabs.filter(([, , show]) => show).map(([k, label]) => (
+          <NavLink key={k} to={`${base}/${k}`} className={() => (tab === k ? "active" : "")}>
+            {label}{changed(k) && <span className="tab-dot" title="Unsaved changes" />}
+          </NavLink>
+        ))}
+      </nav>
+
+      <div className="tab-body">
+        {tab === "overview" && <Overview s={s} />}
+        {tab === "deployments" && <DeploymentsTab s={s} />}
+        {tab === "logs" && <LogsTab s={s} />}
+        {tab === "metrics" && <MetricsTab s={s} />}
+        {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
+        {tab === "domains" && <DomainsTab s={s} e={edit} />}
+        {tab === "variables" && <VariablesTab s={s} e={edit} />}
+        {tab === "volumes" && <VolumesTab s={s} e={edit} />}
+        {tab === "databases" && <DatabasesTab s={s} e={edit} />}
+        {tab === "compose" && <ComposeTab s={s} e={edit} />}
+        {tab === "settings" && <SettingsTab s={s} e={edit} />}
+      </div>
+
+      {dirty && (
+        <div className="save-bar" role="region" aria-label="Unsaved changes">
+          <span><span className="tab-dot" /> Unsaved changes{" "}
+            <span className="muted">· {configTabs.filter(([k, , show]) => show && changed(k)).map(([, l]) => l).join(", ")}</span>
+          </span>
+          <span style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn sm" onClick={reset}>Discard</button>
+            <button type="button" className="btn sm primary" onClick={() => setReviewing(true)}>Review & save</button>
+          </span>
+        </div>
+      )}
+      {reviewing && (
+        <ReviewDialog s={s} spec={fromDraft(draft)} baseRev={baseRev.current} onClose={() => setReviewing(false)}
+          onSaved={(svc) => { baseRev.current = svc.revision; setDraft(toDraft(svc.spec!)); setReviewing(false); }} />
+      )}
+    </>
+  );
+}
+
+function DeployButton({ s }: { s: Service }) {
+  const nav = useNavigate();
+  return (
+    <ActionButton label="Deploy" busyLabel="Deploying" kind="deploy" variant="primary" service={s}
+      run={() => api.action(s.id, "deploy")}
+      onStarted={(op) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${op.id}`)} />
+  );
+}
+
+function RebuildButton({ s }: { s: Service }) {
+  const nav = useNavigate();
+  const what = s.spec?.git || s.kind === "compose"
+    ? "Build again from scratch: no cached layers, fresh base images."
+    : "Pull the image again and replace the container.";
+  return (
+    <ActionButton label="Rebuild" busyLabel="Rebuilding" kind="rebuild" service={s}
+      confirm={{ title: `Rebuild ${s.name}?`, body: <>{what} It takes longer than a deploy; the running version keeps serving until the new one is healthy.</> }}
+      run={() => api.rebuild(s.id)}
+      onStarted={(op) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${op.id}`)} />
+  );
+}
+
+// ---------- review ----------
+function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
+  s: Service; spec: Spec; baseRev: number; onClose: () => void; onSaved: (s: Service) => void;
+}) {
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
+  const [saving, setSaving] = useState<"save" | "deploy" | null>(null);
+  const toast = useToast();
+  const nav = useNavigate();
+
+  useEffect(() => {
+    api.plan(s.id, spec).then(setPlan).catch((e) => setErr(describeError(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const save = async (deploy: boolean) => {
+    if (saving) return;
+    setSaving(deploy ? "deploy" : "save");
+    try {
+      const res = await api.putSpec(s.id, spec, baseRev, deploy);
+      toast({ title: deploy ? `Saved r${res.service.revision}, deploying` : `Saved r${res.service.revision}` });
+      onSaved(res.service);
+      if (res.operation) nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${res.operation.id}`);
+    } catch (e) {
+      setErr(describeError(e));
+      setSaving(null);
+    }
+  };
+
+  const effect = plan?.effect;
+  const neverDeployed = s.deployedRevision === 0;
+  const deployLabel = effect === "routes" ? "Save & update routes" : "Save & deploy";
+  return (
+    <Dialog title="Review changes" onClose={() => !saving && onClose()} footer={
+      <>
+        <button type="button" className="btn" onClick={onClose} disabled={!!saving}>Keep editing</button>
+        {effect !== "none" && !neverDeployed && (
+          <button type="button" className="btn" disabled={!plan || !!saving} onClick={() => save(false)}>
+            {saving === "save" ? <><span className="spinner" /> Saving…</> : "Save only"}
+          </button>
+        )}
+        <button type="button" className="btn primary" disabled={!plan || !!saving || (effect !== "none" && !!s.activeOperationId && !neverDeployed)}
+          onClick={() => save(effect !== "none" && !neverDeployed)}>
+          {saving === "deploy" ? <><span className="spinner" /> Saving…</> : effect === "none" || neverDeployed ? "Save" : deployLabel}
+        </button>
+      </>
+    }>
+      {!plan && !err && <div className="muted"><span className="spinner" /> Working out what changes…</div>}
+      {err && <div className="error-box" style={{ whiteSpace: "pre-line" }}><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
+      {plan && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ fontSize: 14 }}>{plan.summary}</div>
+          {plan.changes.length > 0 && <ChangeList changes={plan.changes} />}
+          <div className="muted" style={{ fontSize: 12 }}>
+            {effect === "routes" ? "Only routing changes: containers keep running." :
+              effect === "rebuild" ? "Deploying builds a new image, then swaps containers with no downtime." :
+                effect === "redeploy" ? "Deploying starts new containers with these settings, then retires the old ones." :
+                  "Nothing to deploy."}
+            {s.activeOperationId && effect !== "none" && " Another operation is running: you can save now and deploy when it finishes."}
+            {" "}Saved settings become revision r{s.revision + 1}; any revision can be rolled back.
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+// ---------- overview ----------
+function Overview({ s }: { s: Service }) {
+  const ops = useQuery({ queryKey: ["ops", "service", s.id], queryFn: () => api.operations({ service: s.id, limit: 1 }) });
+  const latest = useOperation(s.activeOperationId ?? ops.data?.[0]?.id).data;
+  const toast = useToast();
+  const href = useDomainHref();
+  const hooks = useQuery({ queryKey: ["github"], queryFn: api.github }).data?.webhooks;
+  const sp = s.spec!;
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }));
+  const base = `/p/${s.project}/${s.environment}/${s.name}`;
+
+  return (
+    <div className="columns">
+      <div className="col-main">
+        {s.kind !== "postgres" && (
+          <div className="card card-pad">
+            <div className="card-head">
+              <div className="card-title">Domains</div>
+              <Link to={`${base}/domains`} className="btn sm">Manage</Link>
+            </div>
+            {sp.domains?.length ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {sp.domains.flatMap((d, i) => (d.paths?.length ? d.paths : ["/"]).map((p) => (
+                  <a key={i + p} href={href(d.host, p, d.https !== false)} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                    {d.host}{p === "/" ? "" : p} <Icon name="external" size={12} />
+                  </a>
+                )))}
+              </div>
+            ) : (
+              <div className="muted" style={{ fontSize: 13 }}>No domain: reachable only inside {s.environment}. <Link to={`${base}/domains`}>Add one</Link>.</div>
+            )}
+          </div>
+        )}
+
+        {s.connection && (
+          <div className="card card-pad">
+            <div className="card-head">
+              <div className="card-title">Connection</div>
+              <button type="button" className="btn sm" onClick={() => copy(s.connection!)}>Copy</button>
+            </div>
+            <div className="diff" style={{ overflowWrap: "anywhere" }}>{s.connection.replace(/:[^:@/]+@/, ":••••••@")}</div>
+            <div className="muted" style={{ fontSize: 12 }}>Services in {s.environment} connect with this URL. Copy includes the password.</div>
+          </div>
+        )}
+
+        <div className="card card-pad">
+          <div className="card-title">Details</div>
+          <dl className="kv">
+            <div><dt>Source</dt><dd className="mono" style={{ fontSize: 12 }}>{sourceLine(s)}</dd></div>
+            {sp.build?.target && <div><dt>Build stage</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.build.target}</dd></div>}
+            <div><dt>Running image</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage || (s.kind === "compose" ? "per compose service" : "—")}</dd></div>
+            <div><dt>Container</dt><dd className="mono" style={{ fontSize: 12 }}>{s.status.container || (s.kind === "compose" ? `${s.status.running}/${s.status.total} running` : "—")}</dd></div>
+            <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
+            <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
+            <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
+            <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "postgres" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>
+          </dl>
+        </div>
+      </div>
+
+      <aside className="col-side">
+        {latest && <OpCard op={latest} title={latest.state === "running" ? `${opTitle(latest)} in progress` : `Last: ${opTitle(latest)}`} />}
+        {ops.data?.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Never deployed.</div>}
+      </aside>
+    </div>
+  );
+}
+
+// ---------- deployments ----------
+function DeploymentsTab({ s }: { s: Service }) {
+  const [params, setParams] = useSearchParams();
+  const ops = useQuery({ queryKey: ["ops", "service", s.id, "all"], queryFn: () => api.operations({ service: s.id, limit: 50 }) });
+  const revs = useQuery({ queryKey: ["service", s.id, "revisions"], queryFn: () => api.revisions(s.id) });
+  const selected = params.get("op") ?? s.activeOperationId ?? ops.data?.[0]?.id;
+  const op = useOperation(selected).data;
+  const toast = useToast();
+  const nav = useNavigate();
+
+  if (ops.data?.length === 0) return <Empty title="No deployments yet" action={<DeployButton s={s} />} />;
+
+  return (
+    <div className="columns">
+      <div className="col-main">
+        {op && (
+          <>
+            <div className="card card-pad">
+              <div className="card-head">
+                <div>
+                  <div className="card-title">{opTitle(op)}</div>
+                  <div className="muted" style={{ fontSize: 13 }}>{op.actor} · {ago(op.createdAt)} · <OpState op={op} /></div>
+                </div>
+                {op.state === "running" && (
+                  <button type="button" className="btn sm danger" onClick={() => api.cancel(op.id).catch((e) => toast({ ...describeError(e), bad: true }))}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+              <Steps op={op} />
+              {op.error && <div className="error-box"><b>Failed:</b> {op.error}</div>}
+            </div>
+            <LogView opId={op.id} live={op.state === "running"} />
+          </>
+        )}
+      </div>
+      <aside className="col-side">
+        <div className="section-label">Operations</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {(ops.data ?? []).map((o) => (
+            <button key={o.id} type="button" className="op-row" style={{ textAlign: "left", cursor: "pointer", borderColor: o.id === selected ? "var(--line-2)" : undefined, background: o.id === selected ? "var(--surface-3)" : undefined }}
+              onClick={() => setParams({ op: o.id })}>
+              <div className="top"><span style={{ fontWeight: 500 }}>{opTitle(o)}</span><OpState op={o} /></div>
+              <div className="meta">{o.actor} · {ago(o.createdAt)}</div>
+            </button>
+          ))}
+        </div>
+        {revs.data && revs.data.revisions.length > 1 && (
+          <>
+            <div className="section-label" style={{ marginTop: 8 }}>Revisions</div>
+            {revs.data.revisions.map((r) => (
+              <div key={r.revision} className="op-row" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                <div>
+                  <div style={{ fontWeight: 500, fontSize: 13 }}>
+                    r{r.revision}{" "}
+                    {r.revision === revs.data!.deployed && <span className="pill ok" style={{ height: 20 }}>live</span>}
+                  </div>
+                  <div className="meta">{r.actor} · {ago(r.createdAt)}</div>
+                </div>
+                {r.revision !== revs.data!.deployed && (
+                  <ActionButton label="Roll back" busyLabel="Rolling back" kind="rollback" variant="sm" service={s}
+                    confirm={{ title: `Roll back to r${r.revision}?`, body: <>Deploys the settings from r{r.revision} again as a new revision, so this rollback can itself be undone.</> }}
+                    run={() => api.rollback(s.id, r.revision)}
+                    onStarted={(o) => nav(`?op=${o.id}`)} />
+                )}
+              </div>
+            ))}
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+// ---------- container logs ----------
+type Level = "error" | "warn" | "info" | "debug" | "";
+const LEVEL_WORD = /\b(FATAL|PANIC|CRIT(?:ICAL)?|ERROR|ERR|WARN(?:ING)?|INFO|NOTICE|DEBUG|TRACE)\b/i;
+function levelOf(text: string): Level {
+  const json = text.match(/"(?:level|severity|lvl)"\s*:\s*"?(\w+)/i);
+  const w = (json?.[1] ?? text.match(LEVEL_WORD)?.[1] ?? "").toUpperCase();
+  if (/^(FATAL|PANIC|CRIT|CRITICAL|ERROR|ERR|50|60)$/.test(w)) return "error";
+  if (/^(WARN|WARNING|40)$/.test(w)) return "warn";
+  if (/^(DEBUG|TRACE|10|20)$/.test(w)) return "debug";
+  if (/^(INFO|NOTICE|30)$/.test(w)) return "info";
+  return "";
+}
+
+type LogLine = { ts?: string; src?: string; text: string; level: Level };
+function parseLine(l: string): LogLine {
+  let src: string | undefined;
+  // compose: "web-1  | 2026-…Z message"
+  const c = l.match(/^([\w.-]+)\s+\|\s?(.*)$/);
+  if (c) { src = c[1]; l = c[2]; }
+  const m = l.match(/^(\d{4}-\d\d-\d\dT(\d\d:\d\d:\d\d)\S*) (.*)$/);
+  const text = m ? m[3] : l;
+  return { ts: m?.[2], src, text, level: levelOf(text) };
+}
+
+function LogsTab({ s }: { s: Service }) {
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [min, setMin] = useState<"all" | "warn" | "error">("all");
+  const [find, setFind] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const buf = useRef("");
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  useEffect(() => {
+    const ac = new AbortController();
+    buf.current = "";
+    setText("");
+    setErr(null);
+    streamLogs(s.id, 500, (chunk) => {
+      buf.current = (buf.current + chunk).slice(-400_000);
+      if (!pausedRef.current) setText(buf.current);
+    }, ac.signal).catch((e) => {
+      if (!ac.signal.aborted) setErr(describeError(e).title);
+    });
+    return () => ac.abort();
+  }, [s.id, s.status.container]);
+
+  useEffect(() => {
+    if (!paused && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [text, paused, min, find]);
+
+  const lines = useMemo(() => text.split("\n").map(parseLine).filter((l) => l.text.trim()), [text]);
+  const counts = useMemo(() => ({ error: lines.filter((l) => l.level === "error").length, warn: lines.filter((l) => l.level === "warn").length }), [lines]);
+  const shown = lines.filter((l) =>
+    (min === "all" || l.level === "error" || (min === "warn" && l.level === "warn")) &&
+    (!find || l.text.toLowerCase().includes(find.toLowerCase())));
+  const srcs = useMemo(() => [...new Set(lines.map((l) => l.src).filter(Boolean))] as string[], [lines]);
+
+  return (
+    <div className="terminal">
+      <div className="terminal-head">
+        <span>{err ? <span style={{ color: "var(--bad)" }}>● {err}</span> : paused ? "Paused" : <><span style={{ color: "var(--ok)" }}>●</span> Streaming · {s.status.container ?? s.name}</>}</span>
+        <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="seg sm" role="tablist" aria-label="Level">
+            <button type="button" className={min === "all" ? "on" : ""} onClick={() => setMin("all")}>All</button>
+            <button type="button" className={min === "warn" ? "on" : ""} onClick={() => setMin("warn")}>Warnings{counts.warn + counts.error ? ` · ${counts.warn + counts.error}` : ""}</button>
+            <button type="button" className={min === "error" ? "on" : ""} onClick={() => setMin("error")}>Errors{counts.error ? ` · ${counts.error}` : ""}</button>
+          </div>
+          <input className="input sm" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} style={{ width: 160 }} aria-label="Find in logs" />
+          <button type="button" className="btn sm" onClick={() => { setPaused((p) => !p); if (paused) setText(buf.current); }}>{paused ? "Resume" : "Pause"}</button>
+          <button type="button" className="btn sm" onClick={() => { buf.current = ""; setText(""); }}>Clear</button>
+        </span>
+      </div>
+      <div className="terminal-body log-body" ref={box} style={{ maxHeight: "calc(100vh - 330px)", minHeight: 360 }}>
+        {shown.map((l, i) => (
+          <div key={i} className={"log-line " + l.level}>
+            {l.ts && <span className="ts">{l.ts} </span>}
+            {l.src && <span className={"src c" + (srcs.indexOf(l.src) % 4)}>{l.src} </span>}
+            {l.level && <span className={"lvl " + l.level}>{l.level === "error" ? "ERR" : l.level === "warn" ? "WRN" : l.level === "debug" ? "DBG" : "INF"}</span>}
+            <span className="msg">{l.text}</span>
+          </div>
+        ))}
+        {lines.length > 0 && shown.length === 0 && <div className="faint">No lines match.</div>}
+        {lines.length === 0 && !err && <div className="faint">Waiting for output…</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---------- domains ----------
+function DomainsTab({ s, e }: { s: Service; e: Edit }) {
+  const dns = useDNS().data;
+  const certs = useQuery({ queryKey: ["certificates"], queryFn: api.certificates, staleTime: 30_000 }).data;
+  const href = useDomainHref();
+  const savedHosts = new Set((s.spec?.domains ?? []).map((d) => d.host.toLowerCase()));
+  const deployed = s.deployedRevision > 0;
+  const rows = e.draft.domains;
+  const set = (i: number, patch: Partial<DomainRow>) => e.set((d) => ({ ...d, domains: d.domains.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
+  const add = () => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target }] }));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="muted" style={{ fontSize: 13, maxWidth: 760, lineHeight: 1.55 }}>
+        Each domain sends its traffic to a port of this service. Passify's proxy gets an HTTPS certificate from Let's Encrypt and renews it.
+        {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings">Settings</Link> and Passify also creates the DNS records.</>}
+      </div>
+      {rows.length === 0 && (
+        <Empty title="No domains" action={<button type="button" className="btn primary" onClick={add}>Add domain</button>}>
+          Without one, {s.name} is only reachable by other services in {s.environment}, at <span className="mono">{s.name}</span>.
+        </Empty>
+      )}
+      {rows.map((d, i) => {
+        const host = d.host.trim().toLowerCase();
+        const zone = host ? managedZone(dns, host) : null;
+        const h = dns?.hosts.find((x) => x.host === host);
+        const cert = certs?.[host];
+        const isSaved = savedHosts.has(host);
+        return (
+          <div key={i} className="card card-pad domain-card">
+            <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: "3 1 220px" }}><span>Domain</span>
+                <input className="input" value={d.host} onChange={(ev) => set(i, { host: ev.target.value })} placeholder="app.example.com" autoFocus={!d.host} /></label>
+              <label className="field" style={{ flex: "2 1 140px" }}><span>Paths</span>
+                <input className="input mono" value={d.pathsText} onChange={(ev) => set(i, { pathsText: ev.target.value })} placeholder="/ (everything)" /></label>
+              {s.kind === "compose" && (
+                <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
+                  <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
+              )}
+              <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
+                <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>
+              <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label={`Remove ${d.host || "domain"}`} title="Remove"
+                onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
+            </div>
+            <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
+              <label className="check"><input type="checkbox" checked={d.https !== false} onChange={(ev) => set(i, { https: ev.target.checked ? undefined : false })} /> HTTPS</label>
+              {zone && (
+                <label className="check" title="Send traffic through Cloudflare's proxy (orange cloud). Leave off unless you want Cloudflare's CDN or protection.">
+                  <input type="checkbox" checked={!!d.proxied} onChange={(ev) => set(i, { proxied: ev.target.checked || undefined })} /> Through Cloudflare's proxy
+                </label>
+              )}
+            </div>
+
+            {host && (
+              <div className="domain-status">
+                <StatusLine icon="cloud" title="DNS">
+                  {isLocalHost(host) ? <>No DNS needed: <span className="mono">.localhost</span> names reach this computer.</> :
+                    zone ? (
+                      <>
+                        Managed by Passify through <b>{zone.connection}</b> (zone <span className="mono">{zone.zone}</span>).{" "}
+                        {!isSaved ? "The record is created when you save and deploy." :
+                          h ? <><DNSPill h={h} /> <span className="muted">{h.state === "ok" || h.state === "created" || h.state === "updated" ? "" : h.message}</span> <TakeOver h={h} /></> : "Checked on the next sync."}
+                      </>
+                    ) : (
+                      <>You manage this record: point <span className="mono">{host}</span> at this server{dns?.address.ipv4 ? <> (<span className="mono">{dns.address.ipv4}</span>)</> : ""}.{" "}
+                        {dns && dns.connections.length === 0 && <Link to="/settings">Connect Cloudflare</Link>}</>
+                    )}
+                </StatusLine>
+                <StatusLine icon="lock" title="Certificate">
+                  {d.https === false ? "None: served over plain HTTP." :
+                    isLocalHost(host) ? "Caddy's local certificate authority (browsers will warn)." :
+                      cert ? (
+                        <>{cert.issuer}{cert.staging ? " (staging)" : ""} · expires {new Date(cert.notAfter).toLocaleDateString()}{" "}
+                          <span className="muted">({Math.round((Date.parse(cert.notAfter) - Date.now()) / 86_400_000)} days, renewed automatically about 30 days before)</span></>
+                      ) : !isSaved || !deployed ? "Requested from Let's Encrypt once this is saved and deployed." :
+                        "Not issued yet. Let's Encrypt issues it once DNS points here and ports 80 and 443 are reachable."}
+                </StatusLine>
+                {isSaved && deployed && (
+                  <StatusLine icon="external" title="Open">
+                    <a href={href(host, (d.pathsText.split(",")[0] || "").trim(), d.https !== false)} target="_blank" rel="noreferrer">{href(host, (d.pathsText.split(",")[0] || "").trim(), d.https !== false)}</a>
+                  </StatusLine>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {rows.length > 0 && <div><button type="button" className="btn sm" onClick={add}><Icon name="plus" size={13} /> Add domain</button></div>}
+    </div>
+  );
+}
+
+function StatusLine({ icon, title, children }: { icon: string; title: string; children: React.ReactNode }) {
+  return (
+    <div className="status-line">
+      <span className="status-icon"><Icon name={icon} size={14} /></span>
+      <span className="status-title">{title}</span>
+      <span className="status-text">{children}</span>
+    </div>
+  );
+}
+
+// ---------- variables ----------
+function VariablesTab({ s, e }: { s: Service; e: Edit }) {
+  const refs = useQuery({ queryKey: ["service", s.id, "refs", s.revision], queryFn: () => api.references(s.id) });
+  const broken = (refs.data ?? []).filter((r) => !r.ok);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="card card-pad">
+        <EnvEditor value={e.draft.env ?? {}} onChange={(env) => e.set((d) => ({ ...d, env }))}
+          note={s.kind === "compose" ? "Written to a .env file next to the compose file, so ${NAME} references in it work." :
+            s.kind === "postgres" ? "Passed to the Postgres container, next to the database settings." :
+              "Available to the app at runtime. Variables the build needs go under Settings → Build arguments."} />
+        <div className="muted" style={{ fontSize: 12 }}>
+          A value can point at a <Link to={`/p/${s.project}/${s.environment}?tab=variables`}>shared variable</Link> as <span className="mono">{"${{env.NAME}}"}</span>,
+          or at another service: <span className="mono">{"${{db.url}}"}</span>, <span className="mono">{"${{api.host}}"}</span>. They're filled in at deploy time.
+        </div>
+      </div>
+      {(refs.data?.length ?? 0) > 0 && (
+        <div className="card table-wrap">
+          <div className="card-head" style={{ padding: "14px 18px 0" }}>
+            <div className="card-title">References</div>
+            <span className={"pill " + (broken.length ? "bad" : "ok")}>{broken.length ? `${broken.length} broken` : "all resolve"}</span>
+          </div>
+          <table className="t">
+            <thead><tr><th>Variable</th><th>Points at</th><th>State</th></tr></thead>
+            <tbody>
+              {refs.data!.map((r) => (
+                <tr key={r.var + r.ref}>
+                  <td className="mono" style={{ fontSize: 12.5 }}>{r.var}</td>
+                  <td className="mono" style={{ fontSize: 12.5 }}>{`\${{${r.ref}}}`}</td>
+                  <td style={{ fontSize: 13 }}>{r.ok ? <span style={{ color: "var(--ok)" }}>resolves</span> : <span style={{ color: "var(--bad)" }}>{r.err}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="muted" style={{ fontSize: 12, padding: "0 18px 14px" }}>Checked against the saved settings. A deploy with a broken reference stops before it changes anything.</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- databases (postgres) ----------
+function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
+  const toast = useToast();
+  const p = e.draft.postgres ?? { version: "" };
+  const dbs = p.databases ?? [];
+  const saved = new Set((s.spec?.postgres?.databases ?? []).map((d) => d.name));
+  const setDb = (i: number, patch: Partial<PgDatabase>) =>
+    e.set((d) => ({ ...d, postgres: { ...d.postgres!, databases: (d.postgres?.databases ?? []).map((x, j) => (j === i ? { ...x, ...patch } : x)) } }));
+  const copy = (t: string) => { navigator.clipboard.writeText(t); toast({ title: "Copied", body: t }); };
+  const refRow = (r: string, what: string) => (
+    <span className="ref-row"><span className="mono">{`\${{${r}}}`}</span> <span className="muted">{what}</span>
+      <button type="button" className="icon-btn" title="Copy" onClick={() => copy(`\${{${r}}}`)}><Icon name="copy" size={13} /></button></span>
+  );
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="card card-pad">
+        <div className="card-title">Server</div>
+        <div className="kv2">
+          <span>Host</span><span className="mono">{s.name}:5432 <span className="muted">(inside {s.environment})</span></span>
+          <span>Admin user</span><span className="mono">{p.user ?? "postgres"}</span>
+          <span>Main database</span><span className="mono">{p.database ?? s.name.replace(/-/g, "_")}</span>
+        </div>
+        {refRow(`${s.name}.url`, "admin connection URL")}
+      </div>
+      <div className="card card-pad">
+        <div className="card-head">
+          <div>
+            <div className="card-title">Databases</div>
+            <div className="muted" style={{ fontSize: 13 }}>Each gets its own owner and generated password. Passify creates missing ones on every deploy and never drops one: removing it here only stops managing it.</div>
+          </div>
+          <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, postgres: { ...d.postgres!, databases: [...(d.postgres?.databases ?? []), { name: "" }] } }))}>
+            <Icon name="plus" size={13} /> Add database</button>
+        </div>
+        {dbs.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Only the main database. Add one per app that shares this server.</div>}
+        {dbs.map((d, i) => (
+          <div key={i} className="db-row">
+            <div className="row" style={{ alignItems: "flex-end" }}>
+              <label className="field"><span>Database</span>
+                <input className="input mono" value={d.name} placeholder="app" onChange={(ev) => setDb(i, { name: ev.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") })} /></label>
+              <label className="field"><span>Owner <span className="faint">(default: same name)</span></span>
+                <input className="input mono" value={d.user ?? ""} placeholder={d.name || "app"} onChange={(ev) => setDb(i, { user: ev.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") || undefined })} /></label>
+              <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove database" title="Stop managing"
+                onClick={() => e.set((x) => ({ ...x, postgres: { ...x.postgres!, databases: (x.postgres?.databases ?? []).filter((_, j) => j !== i) } }))}><Icon name="x" size={15} /></button>
+            </div>
+            {d.name && (saved.has(d.name)
+              ? refRow(`${s.name}.${d.name}.url`, "connection URL for apps")
+              : <span className="muted" style={{ fontSize: 12 }}>New: created with a generated password when you save and deploy.</span>)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- volumes ----------
+function VolumesTab({ s, e }: { s: Service; e: Edit }) {
+  const key = ["service", s.id, "volumes", s.deployedRevision, s.status.state];
+  const live = useQuery({ queryKey: key, queryFn: () => api.volumes(s.id) });
+  // Sizes make Docker walk every volume, so they arrive separately.
+  const sized = useQuery({ queryKey: [...key, "size"], queryFn: () => api.volumes(s.id, true), staleTime: 30_000, enabled: !!live.data?.length });
+  const sizeOf = (name?: string) => sized.data?.find((m) => m.name === name)?.size ?? -1;
+  const vols = e.draft.volumes ?? [];
+  const editable = s.kind === "app";
+  const setVol = (i: number, patch: Partial<Volume>) => e.set((d) => ({ ...d, volumes: (d.volumes ?? []).map((v, j) => (j === i ? { ...v, ...patch } : v)) }));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="card table-wrap">
+        <div className="card-head" style={{ padding: "14px 18px 0" }}>
+          <div className="card-title">Mounted now</div>
+          <button type="button" className="btn sm" disabled={live.isFetching || sized.isFetching} onClick={() => { live.refetch(); sized.refetch(); }}>{sized.isFetching ? "Measuring…" : "Refresh"}</button>
+        </div>
+        {live.data && live.data.length === 0 ? (
+          <div className="muted" style={{ padding: "10px 18px 18px", fontSize: 13 }}>
+            {s.deployedRevision ? "No volumes: nothing this service writes survives a redeploy." : "Deploy the service to see its volumes."}
+          </div>
+        ) : (
+          <table className="t">
+            <thead><tr><th>Volume</th><th>Mounted at</th><th className="num">Size</th><th>Used by</th><th>Created</th></tr></thead>
+            <tbody>
+              {(live.data ?? []).map((m) => (
+                <tr key={m.kind + (m.name ?? m.source) + m.target}>
+                  <td>
+                    {/[\/]files[\/]svc_[^\/]+[\/]r\d+[\/]/.test(m.source) ? (
+                      <>
+                        <span className="mono" style={{ color: "#fff", fontSize: 12.5 }}>{m.source.split(/[\/]/).pop()!.replace(/^\d+-/, "")}</span>
+                        <div className="faint" style={{ fontSize: 11 }}>file from Files below · read-only</div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="mono" style={{ color: "#fff", fontSize: 12.5 }}>{m.kind === "volume" ? m.name : m.source}</span>
+                        <div className="faint" style={{ fontSize: 11 }}>{m.kind === "volume" ? "Docker volume" : "folder on the server"}{m.readOnly ? " · read-only" : ""}</div>
+                      </>
+                    )}
+                  </td>
+                  <td className="mono" style={{ fontSize: 12.5 }}>{m.target}</td>
+                  <td className="num mono" style={{ fontSize: 12.5 }}>{m.kind !== "volume" ? "—" : sizeOf(m.name) >= 0 ? bytes(sizeOf(m.name)) : sized.isFetching ? <span className="spinner" /> : "—"}</td>
+                  <td className="muted" style={{ fontSize: 13 }}>{m.usedBy.join(", ")}</td>
+                  <td className="muted" style={{ fontSize: 13 }}>{m.createdAt ? ago(m.createdAt) : "—"}</td>
+                </tr>
+              ))}
+              {live.isLoading && <tr><td colSpan={5} className="muted"><span className="spinner" /> Loading…</td></tr>}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card card-pad">
+        <div className="card-head">
+          <div className="card-title">Configured volumes</div>
+          {editable && <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, volumes: [...(d.volumes ?? []), { name: "", target: "" }] }))}><Icon name="plus" size={13} /> Add volume</button>}
+        </div>
+        {s.kind === "postgres" && <div className="muted" style={{ fontSize: 13 }}>Postgres keeps its data in a volume Passify creates and names for it. Deleting the service keeps it unless you choose otherwise.</div>}
+        {s.kind === "compose" && <div className="muted" style={{ fontSize: 13 }}>Volumes come from the compose file's <span className="mono">volumes:</span> sections. Named volumes are kept across deploys.</div>}
+        {editable && vols.length === 0 && <div className="muted" style={{ fontSize: 13 }}>None. Add one for anything the app must keep across deploys, such as uploads or a SQLite file.</div>}
+        {editable && vols.map((v, i) => (
+          <div key={i} className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "2 1 180px" }}><span>{v.source !== undefined && !v.name ? "Folder on the server" : "Volume name"}</span>
+              <input className="input mono" value={v.name ?? v.source ?? ""} placeholder="uploads"
+                onChange={(ev) => { const x = ev.target.value; setVol(i, x.startsWith("/") ? { source: x, name: undefined } : { name: x, source: undefined }); }} /></label>
+            <label className="field" style={{ flex: "2 1 180px" }}><span>Mounted at</span>
+              <input className="input mono" value={v.target} placeholder="/app/uploads" onChange={(ev) => setVol(i, { target: ev.target.value })} /></label>
+            <label className="check" style={{ height: 38 }}><input type="checkbox" checked={!!v.readOnly} onChange={(ev) => setVol(i, { readOnly: ev.target.checked || undefined })} /> Read-only</label>
+            <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove volume" title="Remove"
+              onClick={() => e.set((d) => ({ ...d, volumes: (d.volumes ?? []).filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
+          </div>
+        ))}
+        {editable && <small className="muted" style={{ fontSize: 12 }}>A name makes a Docker volume. A path starting with <span className="mono">/</span> mounts that folder of the server instead.</small>}
+      </div>
+      <FilesCard s={s} e={e} />
+    </div>
+  );
+}
+
+// FilesCard edits files Passify writes and mounts read-only: certificates,
+// keys, small config files. Nothing has to be placed on the server by hand.
+function FilesCard({ s, e }: { s: Service; e: Edit }) {
+  const files = e.draft.files ?? [];
+  const [shown, setShown] = useState<Set<number>>(new Set());
+  const stacks = useQuery({ queryKey: ["service", s.id, "containers"], queryFn: () => api.containers(s.id), enabled: s.kind === "compose" });
+  const setFile = (i: number, patch: Partial<SpecFile>) => e.set((d) => ({ ...d, files: (d.files ?? []).map((f, j) => (j === i ? { ...f, ...patch } : f)) }));
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title">Files</div>
+          <div className="muted" style={{ fontSize: 13 }}>Written by Passify and mounted read-only on every deploy. Stored encrypted with the service's settings.</div>
+        </div>
+        <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, files: [...(d.files ?? []), { target: "", content: "" }] }))}><Icon name="plus" size={13} /> Add file</button>
+      </div>
+      {files.length === 0 && <div className="muted" style={{ fontSize: 13 }}>None. Use this for a CA certificate, a key, or a config file the image expects at a path.</div>}
+      {files.map((f, i) => {
+        const hidden = f.secret && !shown.has(i);
+        return (
+          <div key={i} className="file-row">
+            <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: "3 1 240px" }}><span>Path in the container</span>
+                <input className="input mono" value={f.target} placeholder="/etc/app/ca.pem" onChange={(ev) => setFile(i, { target: ev.target.value })} /></label>
+              {s.kind === "compose" && (
+                <label className="field" style={{ flex: "1 1 140px" }}><span>Compose service</span>
+                  <input className="input mono" value={f.service ?? ""} placeholder="all" list={`svc-${s.id}`} onChange={(ev) => setFile(i, { service: ev.target.value || undefined })} />
+                  <datalist id={`svc-${s.id}`}>{(stacks.data ?? []).map((c) => <option key={c} value={c} />)}</datalist></label>
+              )}
+              <label className="field" style={{ flex: "0 0 90px" }}><span>Mode</span>
+                <input className="input mono" value={f.mode ?? ""} placeholder="0444" onChange={(ev) => setFile(i, { mode: ev.target.value || undefined })} /></label>
+              <label className="check" style={{ height: 38 }}><input type="checkbox" checked={!!f.secret} onChange={(ev) => setFile(i, { secret: ev.target.checked || undefined })} /> Secret</label>
+              <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove file" title="Remove"
+                onClick={() => e.set((d) => ({ ...d, files: (d.files ?? []).filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
+            </div>
+            {hidden ? (
+              <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setShown((x) => new Set(x).add(i))}>
+                <Icon name="eye" size={13} /> Show {f.content.split("\n").length} hidden lines</button>
+            ) : (
+              <textarea className="textarea mono code" rows={Math.min(14, Math.max(4, f.content.split("\n").length + 1))} value={f.content}
+                spellCheck={false} aria-label={`Content of ${f.target || "file"}`} placeholder="Paste the file's content"
+                onChange={(ev) => setFile(i, { content: ev.target.value })} />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------- compose ----------
+function ComposeTab({ s, e }: { s: Service; e: Edit }) {
+  const file = useQuery({ queryKey: ["service", s.id, "compose", s.deployedRevision], queryFn: () => api.composeFile(s.id) });
+  const hooks = useQuery({ queryKey: ["github"], queryFn: api.github }).data?.webhooks;
+  const sp = s.spec!;
+  const inline = e.draft.compose?.inline;
+
+  if (inline !== undefined) {
+    return (
+      <div className="card card-pad">
+        <div className="card-head">
+          <div className="card-title">docker-compose.yml</div>
+          <span className="muted" style={{ fontSize: 12 }}>Entered in Passify · {inline.split("\n").length} lines</span>
+        </div>
+        <textarea className="textarea mono code" rows={Math.min(36, Math.max(12, inline.split("\n").length + 2))} value={inline}
+          spellCheck={false} aria-label="Compose file" onChange={(ev) => e.set((d) => ({ ...d, compose: { ...d.compose, inline: ev.target.value } }))}
+          onKeyDown={(ev) => {
+            if (ev.key !== "Tab") return;
+            ev.preventDefault();
+            const t = ev.currentTarget, a = t.selectionStart, b = t.selectionEnd;
+            const v = t.value.slice(0, a) + "  " + t.value.slice(b);
+            e.set((d) => ({ ...d, compose: { ...d.compose, inline: v } }));
+            requestAnimationFrame(() => { t.selectionStart = t.selectionEnd = a + 2; });
+          }} />
+        <div className="muted" style={{ fontSize: 12 }}>
+          Passify adds its own network and labels when it deploys; you don't need to. Use <span className="mono">{"${NAME}"}</span> for values from Variables.
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title" style={{ display: "flex", gap: 8, alignItems: "center" }}><Icon name="lock" size={14} /> {sp.compose?.path}</div>
+          <div className="muted mono" style={{ fontSize: 12 }}>
+            {repoName(sp.git?.repo)}@{sp.git?.branch}{file.data?.commit ? ` · deployed commit ${file.data.commit}` : ""}
+          </div>
+        </div>
+      </div>
+      {file.data?.content ? (
+        <pre className="diff code" style={{ maxHeight: 560, overflow: "auto", margin: 0, whiteSpace: "pre" }}>{file.data.content}</pre>
+      ) : (
+        <div className="muted" style={{ fontSize: 13 }}>Deploy once to fetch the file from the repository.</div>
+      )}
+      <div className="muted" style={{ fontSize: 12 }}>
+        This file lives in the repository, so it is read-only here. Change it there and push{sp.autoDeploy && hooks ? ": Passify deploys it automatically" : ", then deploy"}.
+      </div>
+    </div>
+  );
+}
+
+// ---------- settings ----------
+function SettingsTab({ s, e }: { s: Service; e: Edit }) {
+  const d = e.draft;
+  const setGit = (patch: Partial<NonNullable<Spec["git"]>>) => e.set((x) => ({ ...x, git: { ...x.git!, ...patch } }));
+  const setBuild = (patch: Partial<NonNullable<Spec["build"]>>) => e.set((x) => ({ ...x, build: { ...x.build, ...patch } }));
+  const setHealth = (patch: Partial<NonNullable<Spec["health"]>>) => e.set((x) => {
+    const h = { ...x.health, ...patch };
+    for (const k of Object.keys(h) as (keyof typeof h)[]) if (h[k] === undefined || (h[k] as unknown) === "") delete h[k];
+    return { ...x, health: Object.keys(h).length ? h : undefined };
+  });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 860 }}>
+      <div className="card card-pad">
+        <div className="card-title">Source</div>
+        {d.git && (
+          <>
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: "3 1 240px" }}><span>Repository</span>
+                <input className="input mono" value={d.git.repo} onChange={(ev) => setGit({ repo: ev.target.value })} /></label>
+              <label className="field" style={{ flex: "1 1 140px" }}><span>Branch</span>
+                <input className="input mono" value={d.git.branch} onChange={(ev) => setGit({ branch: ev.target.value })} /></label>
+            </div>
+            <label className="check"><input type="checkbox" checked={!!d.autoDeploy} onChange={(ev) => e.set((x) => ({ ...x, autoDeploy: ev.target.checked || undefined }))} /> Deploy automatically when {d.git.branch || "the branch"} changes</label>
+            <label className="field"><span>Only for changes in (optional)</span>
+              <input className="input mono" value={(d.git.watchPaths ?? []).join(", ")} placeholder="apps/web/**, packages/**"
+                onChange={(ev) => setGit({ watchPaths: ev.target.value ? ev.target.value.split(",").map((p) => p.trim()) : undefined })} />
+              <small>For monorepos: pushes that touch none of these paths don't deploy.</small></label>
+          </>
+        )}
+        {s.kind === "app" && !d.git && (
+          <label className="field"><span>Image</span>
+            <input className="input mono" value={d.image ?? ""} onChange={(ev) => e.set((x) => ({ ...x, image: ev.target.value }))} placeholder="ghcr.io/owner/app:latest" /></label>
+        )}
+        {s.kind === "postgres" && (
+          <div className="muted" style={{ fontSize: 13 }}>
+            Postgres {d.postgres?.version}, database <span className="mono">{d.postgres?.database ?? "app"}</span>. Changing the major version needs a dump and restore, so it isn't offered here.
+          </div>
+        )}
+        {s.kind === "compose" && !d.git && <div className="muted" style={{ fontSize: 13 }}>Entered in Passify. Edit it under <Link to="../compose" relative="path">Compose file</Link>.</div>}
+      </div>
+
+      {d.git && s.kind === "app" && (
+        <div className="card card-pad">
+          <div className="card-title">Build</div>
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "2 1 200px" }}><span>Dockerfile</span>
+              <input className="input mono" value={d.build?.dockerfile ?? ""} placeholder="Dockerfile" onChange={(ev) => setBuild({ dockerfile: ev.target.value || undefined })} /></label>
+            <label className="field" style={{ flex: "2 1 160px" }}><span>Context</span>
+              <input className="input mono" value={d.build?.context ?? ""} placeholder="." onChange={(ev) => setBuild({ context: ev.target.value || undefined })} /></label>
+            <label className="field" style={{ flex: "1 1 140px" }}><span>Stage (optional)</span>
+              <input className="input mono" value={d.build?.target ?? ""} placeholder="—" onChange={(ev) => setBuild({ target: ev.target.value || undefined })} /></label>
+          </div>
+          <div className="sub-title">Build arguments</div>
+          <EnvEditor value={d.build?.args ?? {}} onChange={(args) => setBuild({ args })} note="Passed as --build-arg. They can end up in image layers: use build secrets for tokens." />
+          <div className="sub-title">Build secrets</div>
+          <EnvEditor value={d.build?.secrets ?? {}} onChange={(secrets) => setBuild({ secrets })}
+            note="Mounted only while building (RUN --mount=type=secret,id=NAME) and never stored in the image." />
+        </div>
+      )}
+
+      {s.kind === "app" && (
+        <div className="card card-pad">
+          <div className="card-title">Health and shutdown</div>
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "2 1 200px" }}><span>Health check path</span>
+              <input className="input mono" value={d.health?.path ?? ""} placeholder="none: wait until it accepts connections"
+                onChange={(ev) => setHealth({ path: ev.target.value || undefined })} />
+              <small>New containers get traffic once this answers 2xx or 3xx.</small></label>
+            <label className="field" style={{ flex: "1 1 120px" }}><span>Stop grace (seconds)</span>
+              <input className="input mono" value={d.stopGrace ?? ""} placeholder="10" inputMode="numeric"
+                onChange={(ev) => e.set((x) => ({ ...x, stopGrace: Number(ev.target.value.replace(/\D/g, "")) || undefined }))} />
+              <small>How long to wait for a clean exit before killing.</small></label>
+          </div>
+        </div>
+      )}
+
+      <JsonCard e={e} />
+      <RenameCard s={s} />
+      <DangerZone s={s} />
+    </div>
+  );
+}
+
+// JsonCard edits the whole draft as JSON: everything an agent can set.
+function JsonCard({ e }: { e: Edit }) {
+  const spec = fromDraft(e.draft);
+  const [text, setText] = useState(() => JSON.stringify(spec, null, 2));
+  const [bad, setBad] = useState(false);
+  const focused = useRef(false);
+  const specText = JSON.stringify(spec, null, 2);
+  useEffect(() => { if (!focused.current) { setText(specText); setBad(false); } }, [specText]);
+  return (
+    <details className="card card-pad">
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Full settings as JSON</summary>
+      <div className="muted" style={{ fontSize: 12 }}>Everything an agent can set, including what the forms don't show. Edits here join the same draft.</div>
+      <textarea className="textarea mono" rows={20} value={text} spellCheck={false} aria-label="Settings as JSON"
+        onFocus={() => (focused.current = true)} onBlur={() => { focused.current = false; if (!bad) setText(specText); }}
+        onChange={(ev) => {
+          setText(ev.target.value);
+          try { e.set(() => toDraft(JSON.parse(ev.target.value))); setBad(false); } catch { setBad(true); }
+        }} />
+      {bad && <div className="error-box"><b>Not valid JSON yet.</b> The draft keeps the last valid version.</div>}
+    </details>
+  );
+}
+
+// Renaming moves the container name and the network alias (what
+// ${{name.host}} resolves to), so a deployed service is redeployed under it.
+function RenameCard({ s }: { s: Service }) {
+  const [name, setName] = useState(s.name);
+  const [err, setErr] = useState("");
+  const ask = useConfirm();
+  const toast = useToast();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  useEffect(() => setName(s.name), [s.name]);
+  const valid = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name);
+  if (s.kind === "compose") {
+    return (
+      <div className="card card-pad">
+        <div className="card-title">Name</div>
+        <div className="muted" style={{ fontSize: 13 }}>A compose service can't be renamed: its stack and volumes are named after <b>{s.name}</b>. To change it, create a new service with the same compose file, then delete this one.</div>
+      </div>
+    );
+  }
+  const rename = async () => {
+    setErr("");
+    const ok = await ask({
+      title: `Rename ${s.name} to ${name}?`, confirmLabel: "Rename", busyLabel: "Renaming",
+      body: <>
+        Its address in this environment becomes <code>{name}</code> (<code>{`\${{${name}.host}}`}</code>), and its page moves to the new name.
+        {s.deployedRevision > 0 && <> It's redeployed under the new name, switching over once the new container is healthy. Domains don't change.</>}
+      </>,
+      run: async () => {
+        await api.renameService(s.id, name);
+        await qc.invalidateQueries({ queryKey: ["services"] });
+        await qc.invalidateQueries({ queryKey: ["project"] });
+      },
+    }).catch((e: unknown) => { setErr(describeError(e).title); return false; });
+    if (ok) {
+      toast({ title: `Renamed to ${name}` });
+      nav(`/p/${s.project}/${s.environment}/${name}`, { replace: true });
+    }
+  };
+  return (
+    <div className="card card-pad">
+      <div className="card-title">Name</div>
+      <div className="muted" style={{ fontSize: 13 }}>Other services reach it by this name. Passify won't rename it while another service uses <code>{`\${{${s.name}.…}}`}</code>.</div>
+      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+        <label className="field" style={{ flex: "1 1 220px" }}><span>Service name</span>
+          <input className="input mono" value={name} onChange={(ev) => setName(ev.target.value.trim())} aria-invalid={!valid} />
+          {!valid && <small>Lowercase letters, digits and dashes.</small>}</label>
+        <div><button type="button" className="btn sm" disabled={!valid || name === s.name} onClick={rename}>Rename</button></div>
+      </div>
+      {err && <div className="error-box">{err}</div>}
+    </div>
+  );
+}
+
+function DangerZone({ s }: { s: Service }) {
+  const [purge, setPurge] = useState(false);
+  const nav = useNavigate();
+  const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "postgres" || s.kind === "compose";
+  return (
+    <div className="card card-pad" style={{ borderColor: "#3a2220" }}>
+      <div className="card-title">Delete service</div>
+      <div className="muted" style={{ fontSize: 13 }}>
+        Removes its containers and routes. {hasData ? "Its data volumes are kept unless you choose otherwise." : ""}
+      </div>
+      {hasData && (
+        <label className="check">
+          <input type="checkbox" checked={purge} onChange={(ev) => setPurge(ev.target.checked)} />
+          Also delete its volumes (cannot be undone)
+        </label>
+      )}
+      <div>
+        <ActionButton label={`Delete ${s.name}`} busyLabel="Deleting" kind="delete" variant="danger sm" service={s}
+          confirm={{
+            title: `Delete ${s.name}${purge ? " and its data" : ""}?`, danger: true,
+            body: purge
+              ? <>Its containers, routes and <b>volumes</b> are removed. The data in the volumes cannot be recovered.</>
+              : <>Its containers and routes are removed. Its volumes are kept, so a service with the same name gets its data back.</>,
+          }}
+          run={() => api.deleteService(s.id, purge)}
+          onStarted={() => nav(`/p/${s.project}/${s.environment}`)} />
+      </div>
+    </div>
+  );
+}

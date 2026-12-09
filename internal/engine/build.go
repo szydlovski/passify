@@ -1,0 +1,141 @@
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"passify/internal/ops"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+var ownerRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// repoURL turns "owner/name" into a GitHub URL; URLs and local paths pass through.
+func repoURL(repo string) string {
+	if ownerRepo.MatchString(repo) {
+		if _, err := os.Stat(repo); err != nil {
+			return "https://github.com/" + repo + ".git"
+		}
+	}
+	return repo
+}
+
+// githubToken prefers the GitHub App's installation for owner and falls
+// back to a configured personal token.
+func (e *Engine) githubToken(ctx context.Context, owner string) string {
+	if e.cfg.GitHubTokens != nil {
+		if tok := e.cfg.GitHubTokens(ctx, owner); tok != "" {
+			return tok
+		}
+	}
+	return e.cfg.GitHubToken
+}
+
+// gitEnv authenticates GitHub over HTTPS through env-only git config, so
+// the token never appears in a process list or in .git/config.
+func (e *Engine) gitEnv(ctx context.Context, url string) []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if !strings.HasPrefix(url, "https://github.com/") {
+		return env
+	}
+	owner, _, _ := strings.Cut(strings.TrimPrefix(url, "https://github.com/"), "/")
+	if tok := e.githubToken(ctx, owner); tok != "" {
+		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + tok))
+		env = append(env, "GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+			"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basic)
+	}
+	return env
+}
+
+// fetchSource shallow-clones the branch into a fresh directory for this
+// operation and returns the directory and commit sha.
+func (e *Engine) fetchSource(ctx context.Context, rep *ops.Reporter, s store.Service, g *spec.Git) (string, string, error) {
+	dir, err := e.workDir("src", s.ID, rep.OpID())
+	if err != nil {
+		return "", "", err
+	}
+	_ = os.RemoveAll(dir)
+	url := repoURL(g.Repo)
+	rep.Logf("git clone %s (%s)", g.Repo, g.Branch)
+	w := rep.Writer()
+	err = run(ctx, w, "", e.gitEnv(ctx, url), "git", "clone", "--depth", "1", "--branch", g.Branch, "--single-branch", url, dir)
+	w.Flush()
+	if err != nil {
+		return "", "", err
+	}
+	sha, err := output(ctx, dir, nil, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	msg, _ := output(ctx, dir, nil, "git", "log", "-1", "--format=%s")
+	rep.Logf("at %s %s", sha[:12], msg)
+	return dir, sha, nil
+}
+
+// cleanSource removes older checkouts of a service, keeping the newest.
+func (e *Engine) cleanSource(s store.Service, keep string) {
+	base := filepath.Join(e.cfg.DataDir, "src", s.ID)
+	entries, _ := os.ReadDir(base)
+	for _, en := range entries {
+		if en.Name() != keep {
+			_ = os.RemoveAll(filepath.Join(base, en.Name()))
+		}
+	}
+}
+
+// buildImage runs a BuildKit build. Build args and secrets reach docker
+// through the environment, never the command line.
+func (e *Engine) buildImage(ctx context.Context, rep *ops.Reporter, dir, tag string, b *spec.Build, lbls map[string]string) error {
+	args := []string{"build", "--progress", "plain", "-f", filepath.Join(dir, filepath.FromSlash(b.Dockerfile)), "-t", tag}
+	env := []string{"DOCKER_BUILDKIT=1"}
+	if b.Target != "" {
+		args = append(args, "--target", b.Target)
+	}
+	if NoCache(ctx) {
+		args = append(args, "--no-cache", "--pull")
+	}
+	for _, k := range sortedKeys(b.Args) {
+		args = append(args, "--build-arg", k) // value comes from env
+		env = append(env, k+"="+b.Args[k])
+	}
+	for i, k := range sortedKeys(b.Secrets) {
+		v := fmt.Sprintf("PASSIFY_BUILD_SECRET_%d", i)
+		args = append(args, "--secret", "id="+k+",env="+v)
+		env = append(env, v+"="+b.Secrets[k])
+	}
+	for _, k := range sortedKeys(lbls) {
+		args = append(args, "--label", k+"="+lbls[k])
+	}
+	args = append(args, filepath.Join(dir, filepath.FromSlash(b.Context)))
+	w := rep.Writer()
+	defer w.Flush()
+	return run(ctx, w, dir, env, "docker", args...)
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+type noCacheKey struct{}
+
+// WithNoCache marks a deploy as a rebuild: images are built from scratch,
+// with fresh base images, instead of reusing cached layers.
+func WithNoCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCacheKey{}, true)
+}
+
+// NoCache reports whether ctx belongs to a rebuild.
+func NoCache(ctx context.Context) bool { v, _ := ctx.Value(noCacheKey{}).(bool); return v }

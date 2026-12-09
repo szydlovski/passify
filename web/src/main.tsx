@@ -1,0 +1,67 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { createBrowserRouter, RouterProvider } from "react-router";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "./styles.css";
+import { Shell } from "./shell";
+import { ConfirmProvider, ToastProvider } from "./ui";
+import { AuthGate } from "./login";
+import { setUnauthorizedHandler } from "./api";
+import { Overview } from "./pages/overview";
+import { Projects } from "./pages/projects";
+import { ProjectPage } from "./pages/project";
+import { ServicePage } from "./pages/service";
+import { Deployments } from "./pages/deployments";
+import { Domains } from "./pages/domains";
+import { Databases } from "./pages/databases";
+import { Later } from "./pages/later";
+import { ServerPage } from "./pages/server";
+import { GitHubCallback, Settings } from "./pages/settings";
+import { Crash } from "./crash";
+
+const qc = new QueryClient({
+  defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
+});
+
+setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: { methods: string[] } | undefined) => ({
+  signedIn: false, methods: old?.methods ?? ["token"],
+})));
+
+const router = createBrowserRouter([
+  {
+    element: <Shell />,
+    errorElement: <Crash />,
+    children: [{ errorElement: <Crash />, children: [
+      { path: "/", element: <Overview /> },
+      { path: "/projects", element: <Projects /> },
+      { path: "/p/:project", element: <ProjectPage /> },
+      { path: "/p/:project/:env", element: <ProjectPage /> },
+      { path: "/p/:project/:env/:service", element: <ServicePage /> },
+      { path: "/p/:project/:env/:service/:tab", element: <ServicePage /> },
+      { path: "/deployments", element: <Deployments /> },
+      { path: "/domains", element: <Domains /> },
+      { path: "/databases", element: <Databases /> },
+      { path: "/backups", element: <Later view="backups" /> },
+      { path: "/agents", element: <Later view="agents" /> },
+      { path: "/servers/:id", element: <ServerPage /> },
+      { path: "/settings", element: <Settings /> },
+      { path: "/settings/github", element: <Settings /> },
+      { path: "/settings/github/callback", element: <GitHubCallback /> },
+      { path: "*", element: <Later view="404" /> },
+    ] }],
+  },
+]);
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <QueryClientProvider client={qc}>
+      <ToastProvider>
+        <ConfirmProvider>
+          <AuthGate>
+            <RouterProvider router={router} />
+          </AuthGate>
+        </ConfirmProvider>
+      </ToastProvider>
+    </QueryClientProvider>
+  </StrictMode>,
+);

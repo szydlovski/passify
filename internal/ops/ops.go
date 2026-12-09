@@ -1,0 +1,322 @@
+// Package ops runs operations: every action that changes a service is an
+// Operation with an id, ordered steps and a log. One service runs at most
+// one operation at a time, which is what makes double-clicks harmless.
+package ops
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"passify/internal/store"
+)
+
+// ---- event hub ----
+
+type Event struct {
+	Type      string           `json:"type"` // op, log, service
+	ServiceID string           `json:"serviceId,omitempty"`
+	Op        *store.Operation `json:"op,omitempty"`
+	OpID      string           `json:"opId,omitempty"`
+	Log       *store.LogLine   `json:"log,omitempty"`
+}
+
+type Hub struct {
+	mu   sync.Mutex
+	subs map[chan Event]struct{}
+}
+
+func NewHub() *Hub { return &Hub{subs: map[chan Event]struct{}{}} }
+
+func (h *Hub) Subscribe() (<-chan Event, func()) {
+	ch := make(chan Event, 256)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if _, ok := h.subs[ch]; ok {
+			delete(h.subs, ch)
+			close(ch)
+		}
+		h.mu.Unlock()
+	}
+}
+
+// Publish never blocks: a subscriber that falls behind loses events and
+// is expected to refetch state (the API resends a snapshot on reconnect).
+func (h *Hub) Publish(e Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs {
+		select {
+		case ch <- e:
+		default:
+		}
+	}
+}
+
+// ---- runner ----
+
+// BusyError is returned when a service already has an operation running.
+type BusyError struct{ Op store.Operation }
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("service is busy with %s (%s)", e.Op.ID, e.Op.Kind)
+}
+
+type Job func(ctx context.Context, r *Reporter) error
+
+type Runner struct {
+	st  *store.Store
+	hub *Hub
+	log *slog.Logger
+
+	mu      sync.Mutex
+	busy    map[string]string // service id → op id
+	cancels map[string]context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func NewRunner(st *store.Store, hub *Hub, log *slog.Logger) *Runner {
+	return &Runner{st: st, hub: hub, log: log, busy: map[string]string{}, cancels: map[string]context.CancelFunc{}}
+}
+
+type Request struct {
+	ServiceID string
+	ProjectID string
+	Target    string // "project.environment.service"
+	Kind      string // deploy, stop, start, restart, rollback, delete, ...
+	Actor     string // "you", "Claude via MCP", "GitHub push"
+	Revision  int
+	Steps     []string
+	IdemKey   string
+}
+
+// Start records the operation and runs job in the background. It returns
+// at once with the operation in state "running".
+func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// A retry of a request we already accepted returns that operation,
+	// running or finished, and is never a conflict.
+	if req.IdemKey != "" {
+		if prev, err := r.st.OpByIdemKey(ctx, req.IdemKey); err == nil {
+			return prev, nil
+		}
+	}
+	if id, ok := r.busy[req.ServiceID]; ok {
+		cur, err := r.st.Op(ctx, id)
+		if err != nil {
+			return cur, err
+		}
+		return cur, &BusyError{Op: cur}
+	}
+	steps := make([]store.Step, len(req.Steps))
+	for i, n := range req.Steps {
+		steps[i] = store.Step{Name: n, State: "pending"}
+	}
+	op := store.Operation{
+		ID: store.NewID("op"), ServiceID: req.ServiceID, ProjectID: req.ProjectID, Target: req.Target, Kind: req.Kind, State: "running",
+		Steps: steps, Actor: req.Actor, Revision: req.Revision,
+		CreatedAt: stamp(), StartedAt: stamp(),
+	}
+	op, created, err := r.st.InsertOp(ctx, op, req.IdemKey)
+	if err != nil || !created {
+		return op, err
+	}
+	jobCtx, cancel := context.WithCancel(context.Background())
+	r.busy[req.ServiceID] = op.ID
+	r.cancels[op.ID] = cancel
+	r.publishOp(op)
+
+	rep := &Reporter{r: r, op: op}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer cancel()
+		err := safeRun(jobCtx, rep, job)
+		// Free the service before announcing the result: clients refetch on
+		// that event and must not see the service as still busy.
+		r.mu.Lock()
+		delete(r.busy, req.ServiceID)
+		delete(r.cancels, op.ID)
+		r.mu.Unlock()
+		rep.finish(err)
+	}()
+	return op, nil
+}
+
+func safeRun(ctx context.Context, rep *Reporter, job Job) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("internal error: %v", p)
+		}
+	}()
+	return job(ctx, rep)
+}
+
+// Cancel stops a running operation. The job sees a cancelled context.
+func (r *Runner) Cancel(opID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.cancels[opID]; ok {
+		c()
+		return true
+	}
+	return false
+}
+
+// Busy reports the running operation id for a service, if any.
+func (r *Runner) Busy(serviceID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.busy[serviceID]
+}
+
+// Wait blocks until running operations finish (used on shutdown).
+func (r *Runner) Wait() { r.wg.Wait() }
+
+func (r *Runner) publishOp(op store.Operation) {
+	o := op
+	r.hub.Publish(Event{Type: "op", ServiceID: op.ServiceID, Op: &o})
+}
+
+func stamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// ---- reporter ----
+
+// Reporter is how a job tells the world what it is doing.
+type Reporter struct {
+	r   *Runner
+	mu  sync.Mutex
+	op  store.Operation
+	seq int
+}
+
+func (p *Reporter) OpID() string { return p.op.ID }
+
+// Step marks name as running and the previous running step as done.
+func (p *Reporter) Step(name string) {
+	p.mu.Lock()
+	ts := stamp()
+	found := false
+	for i := range p.op.Steps {
+		s := &p.op.Steps[i]
+		if s.State == "running" {
+			s.State, s.Finished = "done", ts
+		}
+		if s.Name == name && !found && s.State == "pending" {
+			s.State, s.Started = "running", ts
+			found = true
+		}
+	}
+	if !found {
+		p.op.Steps = append(p.op.Steps, store.Step{Name: name, State: "running", Started: ts})
+	}
+	op := p.op
+	p.mu.Unlock()
+	p.save(op)
+	p.Logf("▸ %s", name)
+}
+
+func (p *Reporter) Logf(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	p.mu.Lock()
+	p.seq++
+	seq := p.seq
+	p.mu.Unlock()
+	l, err := p.r.st.AppendLog(context.Background(), p.op.ID, seq, line)
+	if err != nil {
+		p.r.log.Error("append log", "op", p.op.ID, "err", err)
+		return
+	}
+	p.r.hub.Publish(Event{Type: "log", ServiceID: p.op.ServiceID, OpID: p.op.ID, Log: &l})
+}
+
+// Writer returns an io.Writer that logs each line written to it.
+func (p *Reporter) Writer() *LineWriter { return &LineWriter{p: p} }
+
+func (p *Reporter) save(op store.Operation) {
+	if err := p.r.st.SaveOp(context.Background(), op); err != nil {
+		p.r.log.Error("save op", "op", op.ID, "err", err)
+	}
+	p.r.publishOp(op)
+}
+
+func (p *Reporter) finish(err error) {
+	p.mu.Lock()
+	ts := stamp()
+	p.op.FinishedAt = ts
+	if err == nil {
+		p.op.State = "succeeded"
+		for i := range p.op.Steps {
+			if p.op.Steps[i].State == "running" {
+				p.op.Steps[i].State, p.op.Steps[i].Finished = "done", ts
+			}
+			if p.op.Steps[i].State == "pending" {
+				p.op.Steps[i].State = "skipped"
+			}
+		}
+	} else {
+		p.op.State = "failed"
+		if errors.Is(err, context.Canceled) {
+			p.op.Error = "cancelled"
+		} else {
+			p.op.Error = err.Error()
+		}
+		for i := range p.op.Steps {
+			if p.op.Steps[i].State == "running" {
+				p.op.Steps[i].State, p.op.Steps[i].Finished = "failed", ts
+			}
+		}
+	}
+	op := p.op
+	p.mu.Unlock()
+	if err != nil {
+		p.Logf("✗ %s", op.Error)
+	} else {
+		p.Logf("✓ done")
+	}
+	p.save(op)
+}
+
+// LineWriter splits a byte stream (build output, compose output) into log lines.
+type LineWriter struct {
+	p   *Reporter
+	buf bytes.Buffer
+}
+
+func (w *LineWriter) Write(b []byte) (int, error) {
+	w.buf.Write(b)
+	for {
+		line, err := w.buf.ReadString('\n')
+		if err != nil {
+			w.buf.WriteString(line) // incomplete; keep for next write
+			break
+		}
+		if l := strings.TrimRight(line, "\r\n"); l != "" {
+			w.p.Logf("%s", l)
+		}
+	}
+	return len(b), nil
+}
+
+func (w *LineWriter) Flush() {
+	if l := strings.TrimSpace(w.buf.String()); l != "" {
+		w.p.Logf("%s", l)
+	}
+	w.buf.Reset()
+}
+
+// Running counts operations in progress.
+func (r *Runner) Running() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.busy)
+}

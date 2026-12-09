@@ -1,0 +1,590 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"passify/internal/ops"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+// DeploySteps lists the steps a deploy of sp will report, so the UI can
+// show the whole plan before the first one starts.
+func DeploySteps(sp *spec.Service) []string {
+	switch {
+	case sp.Kind == spec.KindCompose:
+		s := []string{"Compose up", "Switch traffic"}
+		if sp.Git != nil {
+			s = append([]string{"Fetch source"}, s...)
+		}
+		return s
+	case sp.Kind == spec.KindPostgres && sp.Postgres != nil && len(sp.Postgres.Databases) > 0:
+		return []string{"Pull image", "Stop old container", "Start new container", "Health check", "Create databases", "Switch traffic", "Remove old container"}
+	case sp.Stateful():
+		return []string{"Pull image", "Stop old container", "Start new container", "Health check", "Switch traffic", "Remove old container"}
+	case sp.Git != nil:
+		return []string{"Fetch source", "Build image", "Start new container", "Health check", "Switch traffic", "Retire old container"}
+	default:
+		return []string{"Pull image", "Start new container", "Health check", "Switch traffic", "Retire old container"}
+	}
+}
+
+// Deploy converges a service to sp at revision rev.
+func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+	sp, err := e.resolved(ctx, s.EnvID, sp)
+	if err != nil {
+		return err
+	}
+	if sp.Kind == spec.KindCompose {
+		return e.deployCompose(ctx, rep, s, sp, rev)
+	}
+	if err := e.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+		return err
+	}
+
+	// 1. Image.
+	var image string
+	switch {
+	case sp.Git != nil:
+		rep.Step("Fetch source")
+		dir, sha, err := e.fetchSource(ctx, rep, s, sp.Git)
+		if err != nil {
+			return err
+		}
+		rep.Step("Build image")
+		image = fmt.Sprintf("%s:%s-r%d", imageRepo(s), sha[:12], rev)
+		if err := e.buildImage(ctx, rep, dir, image, sp.Build, labels(s, rev)); err != nil {
+			return err
+		}
+		e.cleanSource(s, rep.OpID())
+	default:
+		rep.Step("Pull image")
+		image = sp.Image
+		if sp.Kind == spec.KindPostgres {
+			image = "postgres:" + sp.Postgres.Version
+		}
+		w := rep.Writer()
+		err := e.pull(ctx, image, w)
+		w.Flush()
+		if err != nil {
+			if !e.imageExists(ctx, image) {
+				return err
+			}
+			rep.Logf("pull failed, using the local copy: %v", err)
+		}
+	}
+
+	old := e.Live(s.ID)
+	if old != "" {
+		if _, err := e.docker.ContainerInspect(ctx, old, client.ContainerInspectOptions{}); err != nil {
+			old = "" // gone behind our back
+		}
+	}
+
+	// 2. Stateful services can't overlap: stop the old one, but keep it
+	// so it can come straight back if the new one fails.
+	if sp.Stateful() && old != "" {
+		rep.Step("Stop old container")
+		if err := e.stop(ctx, rep, old, sp.Grace()); err != nil {
+			return err
+		}
+	}
+
+	// 3. New container.
+	rep.Step("Start new container")
+	name, err := e.createContainer(ctx, s, sp, rev, image)
+	if err != nil {
+		return e.recover(ctx, rep, sp, old, "", err)
+	}
+	rep.Logf("container %s", name)
+
+	// 4. Health.
+	rep.Step("Health check")
+	if err := e.waitHealthy(ctx, rep, name, sp); err != nil {
+		e.tailLogs(ctx, rep, name, 40)
+		return e.recover(ctx, rep, sp, old, name, err)
+	}
+
+	// Extra Postgres databases and their owners.
+	if sp.Kind == spec.KindPostgres && len(sp.Postgres.Databases) > 0 {
+		rep.Step("Create databases")
+		if err := e.ensureDatabases(ctx, rep, name, sp.Postgres); err != nil {
+			e.tailLogs(ctx, rep, name, 20)
+			return e.recover(ctx, rep, sp, old, name, err)
+		}
+	}
+
+	// 5. Traffic.
+	rep.Step("Switch traffic")
+	e.setLive(s.ID, name)
+	if err := e.st.MarkDeployed(ctx, s.ID, rev, image); err != nil {
+		e.setLive(s.ID, old)
+		return e.recover(ctx, rep, sp, old, name, err)
+	}
+	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
+		// Containers are fine; routes will be retried by the next sync.
+		rep.Logf("warning: proxy update failed: %v", err)
+	} else if n := len(sp.Domains); n > 0 {
+		rep.Logf("routing %d domain(s) to %s", n, name)
+	}
+
+	// 6. Retire everything else.
+	if sp.Stateful() {
+		rep.Step("Remove old container")
+	} else {
+		rep.Step("Retire old container")
+		if old != "" {
+			time.Sleep(2 * time.Second) // let in-flight requests drain
+		}
+	}
+	err = e.removeOthers(ctx, rep, s.ID, name, sp.Grace())
+	e.pruneFiles(s.ID, rev)
+	return err
+}
+
+// recover undoes a failed deploy: removes the new container and, for a
+// stateful service, starts the old one again.
+func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Service, old, failed string, cause error) error {
+	bg := context.WithoutCancel(ctx)
+	if failed != "" {
+		_, _ = e.docker.ContainerRemove(bg, failed, client.ContainerRemoveOptions{Force: true})
+	}
+	if old != "" {
+		if sp.Stateful() {
+			if _, err := e.docker.ContainerStart(bg, old, client.ContainerStartOptions{}); err != nil {
+				rep.Logf("could not restart the previous container %s: %v", old, err)
+			} else {
+				rep.Logf("previous container %s is running again", old)
+			}
+		} else {
+			rep.Logf("previous container %s kept serving traffic", old)
+		}
+	}
+	return cause
+}
+
+func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.Service, rev int, image string) (string, error) {
+	env := make(map[string]string, len(sp.Env)+3)
+	for k, v := range sp.Env {
+		env[k] = v
+	}
+	cfg := &container.Config{Image: image, Labels: containerLabels(s, rev), Cmd: sp.Command}
+	if sp.Kind == spec.KindPostgres {
+		p := sp.Postgres
+		env["POSTGRES_USER"], env["POSTGRES_PASSWORD"], env["POSTGRES_DB"] = p.User, p.Password, p.Database
+		cfg.Healthcheck = &container.HealthConfig{
+			Test:     []string{"CMD-SHELL", "pg_isready -h 127.0.0.1 -U " + p.User + " -d " + p.Database},
+			Interval: 2 * time.Second, Timeout: 3 * time.Second, Retries: 30, StartPeriod: 2 * time.Second,
+		}
+	}
+	for _, k := range sortedKeys(env) {
+		cfg.Env = append(cfg.Env, k+"="+env[k])
+	}
+
+	var mounts []mount.Mount
+	files, err := e.writeFiles(s, sp, rev)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range files {
+		mounts = append(mounts, bindMount(f.host, f.target, true))
+	}
+	for _, v := range sp.Volumes {
+		if v.Name != "" {
+			mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: volumeName(s.ID, v.Name), Target: v.Target, ReadOnly: v.ReadOnly})
+		} else {
+			mounts = append(mounts, bindMount(v.Source, v.Target, v.ReadOnly))
+		}
+	}
+
+	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
+	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:   name,
+		Config: cfg,
+		HostConfig: &container.HostConfig{
+			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+			Mounts:        mounts,
+			LogConfig:     logConfig(),
+		},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			envNetwork(s.EnvID): {Aliases: []string{s.Name}},
+			EdgeNetwork:         {},
+		}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create container: %w", err)
+	}
+	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
+		return "", fmt.Errorf("start container: %w", err)
+	}
+	return name, nil
+}
+
+// suffix makes container names unique: 5 lowercase letters/digits.
+func suffix() string {
+	return strings.TrimPrefix(store.NewID("x"), "x_")[:5]
+}
+
+// volumeName keeps volumes tied to the service id, so renaming a service
+// never orphans its data.
+func volumeName(serviceID, name string) string { return "pfy_" + serviceID + "_" + name }
+
+// waitHealthy decides when a new container may take traffic:
+//  1. a Docker HEALTHCHECK (from the image or Passify) must report healthy;
+//  2. else an HTTP probe, when the daemon can reach containers directly;
+//  3. else the container must stay up, without restarting, for a while.
+func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string, sp *spec.Service) error {
+	h := sp.Health
+	if h == nil {
+		h = &spec.Health{}
+	}
+	timeout := time.Duration(h.Timeout) * time.Second
+	if timeout == 0 {
+		timeout = 90 * time.Second
+	}
+	stableFor := time.Duration(h.StableFor) * time.Second
+	if stableFor == 0 {
+		stableFor = 5 * time.Second
+	}
+	port := h.Port
+	if port == 0 && len(sp.Domains) > 0 {
+		port = sp.Domains[0].Port
+	}
+	probe := h.Path != "" && port > 0 && e.cfg.ProbeDirect
+	if h.Path != "" && !e.cfg.ProbeDirect {
+		rep.Logf("HTTP probe skipped: the daemon cannot reach containers here; waiting for a stable container instead")
+	}
+
+	deadline := time.Now().Add(timeout)
+	var upSince time.Time
+	restarts := -1
+	said := ""
+	note := func(s string) {
+		if s != said {
+			rep.Logf("%s", s)
+			said = s
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+		if err != nil {
+			return err
+		}
+		c := res.Container
+		if restarts == -1 {
+			restarts = c.RestartCount
+		}
+		switch {
+		case c.RestartCount > restarts || c.State.Restarting:
+			return fmt.Errorf("container crashed and restarted (exit code %d)", c.State.ExitCode)
+		case !c.State.Running:
+			return fmt.Errorf("container exited with code %d", c.State.ExitCode)
+		case c.State.Health != nil && c.State.Health.Status != container.NoHealthcheck:
+			switch c.State.Health.Status {
+			case container.Healthy:
+				rep.Logf("healthy (container health check)")
+				return nil
+			case container.Unhealthy:
+				return errors.New("container health check reports unhealthy")
+			}
+			note("waiting for the container health check")
+		case probe:
+			ip := ""
+			if ep := c.NetworkSettings.Networks[EdgeNetwork]; ep != nil && ep.IPAddress.IsValid() {
+				ip = ep.IPAddress.String()
+			}
+			url := fmt.Sprintf("http://%s:%d%s", ip, port, h.Path)
+			if code, err := httpGet(ctx, url); err == nil && code < 400 {
+				rep.Logf("healthy: GET %s → %d", h.Path, code)
+				return nil
+			} else if err == nil {
+				note(fmt.Sprintf("GET %s → %d, retrying", h.Path, code))
+			} else {
+				note(fmt.Sprintf("GET %s: not answering yet", h.Path))
+			}
+		default:
+			if upSince.IsZero() {
+				upSince = time.Now()
+				note(fmt.Sprintf("running; waiting %s to make sure it stays up", stableFor))
+			}
+			if time.Since(upSince) >= stableFor {
+				rep.Logf("stable for %s", stableFor)
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not healthy after %s", timeout)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func httpGet(ctx context.Context, url string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+func (e *Engine) tailLogs(ctx context.Context, rep *ops.Reporter, name string, n int) {
+	rc, err := e.docker.ContainerLogs(context.WithoutCancel(ctx), name, client.ContainerLogsOptions{
+		ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(n),
+	})
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+	rep.Logf("── last %d lines from %s ──", n, name)
+	w := rep.Writer()
+	_, _ = stdcopy.StdCopy(w, w, rc)
+	w.Flush()
+}
+
+// stop asks a container to exit and says so, because a process that ignores
+// SIGTERM makes this the slowest step of a deploy.
+func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace int) error {
+	rep.Logf("stopping %s (up to %ds for a clean exit)", name, grace)
+	start := time.Now()
+	if _, err := e.docker.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
+		return fmt.Errorf("stop %s: %w", name, err)
+	}
+	took := time.Since(start).Round(100 * time.Millisecond)
+	if in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{}); err == nil &&
+		in.Container.State != nil && in.Container.State.ExitCode == 137 && took >= time.Duration(grace)*time.Second {
+		rep.Logf("%s ignored SIGTERM and was killed after %s; set stopGrace to change the wait", name, took)
+	} else {
+		rep.Logf("%s exited in %s", name, took)
+	}
+	return nil
+}
+
+// containers lists every container of a service, running or not.
+func (e *Engine) containers(ctx context.Context, serviceID string) ([]container.Summary, error) {
+	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
+		All: true, Filters: make(client.Filters).Add("label", LabelService+"="+serviceID),
+	})
+	return res.Items, err
+}
+
+func (e *Engine) removeOthers(ctx context.Context, rep *ops.Reporter, serviceID, keep string, grace int) error {
+	cs, err := e.containers(ctx, serviceID)
+	if err != nil {
+		return err
+	}
+	for _, c := range cs {
+		name := strings.TrimPrefix(c.Names[0], "/")
+		if name == keep {
+			continue
+		}
+		if c.State == "running" {
+			_ = e.stop(ctx, rep, name, grace)
+		}
+		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+			rep.Logf("could not remove %s: %v", name, err)
+			continue
+		}
+		rep.Logf("removed %s", name)
+	}
+	return nil
+}
+
+// ---- lifecycle ----
+
+func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	if sp.Kind == spec.KindCompose {
+		return e.composeCmd(ctx, rep, s, "stop")
+	}
+	if err := e.st.SetDesired(ctx, s.ID, "stopped"); err != nil {
+		return err
+	}
+	rep.Step("Remove routes")
+	if err := e.SyncRoutes(ctx); err != nil {
+		rep.Logf("warning: proxy update failed: %v", err)
+	}
+	rep.Step("Stop container")
+	live := e.Live(s.ID)
+	if live == "" {
+		return errNoLive
+	}
+	return e.stop(ctx, rep, live, sp.Grace())
+}
+
+func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	if sp.Kind == spec.KindCompose {
+		return e.composeCmd(ctx, rep, s, "start")
+	}
+	live := e.Live(s.ID)
+	if live == "" {
+		return fmt.Errorf("%w: deploy it first", errNoLive)
+	}
+	rep.Step("Start container")
+	if _, err := e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{}); err != nil {
+		return err
+	}
+	rep.Step("Health check")
+	if err := e.waitHealthy(ctx, rep, live, sp); err != nil {
+		return err
+	}
+	rep.Step("Restore routes")
+	if err := e.st.SetDesired(ctx, s.ID, "running"); err != nil {
+		return err
+	}
+	return e.SyncRoutes(ctx)
+}
+
+func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	if sp.Kind == spec.KindCompose {
+		return e.composeCmd(ctx, rep, s, "restart")
+	}
+	live := e.Live(s.ID)
+	if live == "" {
+		return errNoLive
+	}
+	rep.Step("Restart container")
+	t := 30
+	if _, err := e.docker.ContainerRestart(ctx, live, client.ContainerRestartOptions{Timeout: &t}); err != nil {
+		return err
+	}
+	rep.Step("Health check")
+	return e.waitHealthy(ctx, rep, live, sp)
+}
+
+// Remove deletes a service's containers. Named volumes are kept unless
+// purge is set: deleting data should never be a side effect.
+func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge bool) error {
+	if sp.Kind == spec.KindCompose {
+		args := []string{"down", "--remove-orphans"}
+		if purge {
+			args = append(args, "--volumes")
+		}
+		if err := e.composeCmd(ctx, rep, s, args...); err != nil {
+			rep.Logf("compose down: %v", err)
+		}
+	}
+	rep.Step("Remove containers")
+	e.setLive(s.ID, "")
+	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
+		return err
+	}
+	e.removeFiles(s.ID)
+	if purge && sp.Kind != spec.KindCompose {
+		rep.Step("Remove volumes")
+		for _, v := range sp.Volumes {
+			if v.Name == "" {
+				continue
+			}
+			if _, err := e.docker.VolumeRemove(ctx, volumeName(s.ID, v.Name), client.VolumeRemoveOptions{}); err != nil {
+				rep.Logf("volume %s: %v", v.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ---- status & logs ----
+
+type Status struct {
+	State     string `json:"state"` // running, stopped, restarting, missing, partial
+	Health    string `json:"health,omitempty"`
+	Container string `json:"container,omitempty"`
+	Running   int    `json:"running"`
+	Total     int    `json:"total"`
+}
+
+// Statuses reads live state for every managed container in one call.
+func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
+	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
+		All: true, Filters: make(client.Filters).Add("label", LabelService),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Status{}
+	for _, c := range res.Items {
+		id := c.Labels[LabelService]
+		st := out[id]
+		name := strings.TrimPrefix(c.Names[0], "/")
+		isLive := c.Labels[LabelKind] == string(spec.KindCompose) || name == e.Live(id)
+		if !isLive {
+			continue
+		}
+		st.Total++
+		if c.State == container.StateRunning {
+			st.Running++
+		}
+		if c.State == container.StateRestarting {
+			st.State = "restarting"
+		}
+		if c.Labels[LabelKind] != string(spec.KindCompose) {
+			st.Container = name
+			if i := strings.Index(c.Status, "("); i >= 0 {
+				st.Health = strings.Trim(c.Status[i:], "()")
+			}
+		}
+		out[id] = st
+	}
+	for id, st := range out {
+		if st.State == "" {
+			switch {
+			case st.Running == st.Total:
+				st.State = "running"
+			case st.Running == 0:
+				st.State = "stopped"
+			default:
+				st.State = "partial"
+			}
+		}
+		out[id] = st
+	}
+	return out, nil
+}
+
+// Logs streams a service's container output (all containers for Compose).
+func (e *Engine) Logs(ctx context.Context, s store.Service, tail int, follow bool, w io.Writer) error {
+	if s.Kind == spec.KindCompose {
+		dir, file, err := e.composePaths(s)
+		if err != nil {
+			return err
+		}
+		args := []string{"compose", "-p", composeProject(s), "-f", file, "logs", "--no-color", "--tail", strconv.Itoa(tail)}
+		if follow {
+			args = append(args, "--follow")
+		}
+		return run(ctx, w, dir, nil, "docker", args...)
+	}
+	live := e.Live(s.ID)
+	if live == "" {
+		return errNoLive
+	}
+	rc, err := e.docker.ContainerLogs(ctx, live, client.ContainerLogsOptions{
+		ShowStdout: true, ShowStderr: true, Follow: follow, Timestamps: true, Tail: strconv.Itoa(tail),
+	})
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = stdcopy.StdCopy(w, w, rc)
+	return err
+}

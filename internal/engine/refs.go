@@ -1,0 +1,223 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+// References let a service's variables point at shared values instead of
+// copying them:
+//
+//	${{env.NAME}}                 a shared variable of the environment
+//	${{db.host}}                  another service's name on the network
+//	${{db.url}}                   a Postgres service's admin connection URL
+//	${{db.crm.url}}               ...or one of its extra databases
+//	                              (also .user .password .name .host .port)
+//
+// They are resolved when a deploy starts, so the panel and the spec keep
+// the reference and every service picks up a change on its next deploy.
+var refRe = regexp.MustCompile(`\$\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
+
+// Ref is one reference found in a service's variables.
+type Ref struct {
+	Var string `json:"var"`           // the variable that uses it
+	Ref string `json:"ref"`           // e.g. env.OIDC_ISSUER
+	OK  bool   `json:"ok"`            // resolves right now
+	Err string `json:"err,omitempty"` // why not
+}
+
+type resolver struct {
+	vars     map[string]string
+	services map[string]store.Service // by name, same environment, with specs
+}
+
+func (e *Engine) newResolver(ctx context.Context, envID string) (*resolver, error) {
+	ev, err := e.st.EnvVars(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := e.st.Services(ctx, store.ServiceFilter{EnvID: envID})
+	if err != nil {
+		return nil, err
+	}
+	r := &resolver{vars: ev.Vars, services: map[string]store.Service{}}
+	for _, s := range list {
+		r.services[s.Name] = s
+	}
+	return r, nil
+}
+
+func (r *resolver) spec(ctx context.Context, e *Engine, name string) (*spec.Service, error) {
+	s, ok := r.services[name]
+	if !ok {
+		return nil, fmt.Errorf("no service %q in this environment", name)
+	}
+	if s.Spec == nil {
+		full, err := e.st.Service(ctx, s.ID)
+		if err != nil {
+			return nil, err
+		}
+		r.services[name] = full
+		s = full
+	}
+	return s.Spec, nil
+}
+
+func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int) (string, error) {
+	parts := strings.Split(ref, ".")
+	if parts[0] == "env" {
+		if len(parts) != 2 {
+			return "", fmt.Errorf("write it as env.NAME")
+		}
+		v, ok := r.vars[parts[1]]
+		if !ok {
+			return "", fmt.Errorf("the environment has no shared variable %s", parts[1])
+		}
+		if depth > 0 {
+			return "", fmt.Errorf("shared variables can point at services, not at other shared variables")
+		}
+		return r.expand(ctx, e, v, depth+1)
+	}
+	sp, err := r.spec(ctx, e, parts[0])
+	if err != nil {
+		return "", err
+	}
+	host := parts[0]
+	if len(parts) == 2 && parts[1] == "host" {
+		return host, nil
+	}
+	if sp.Kind != spec.KindPostgres || sp.Postgres == nil {
+		return "", fmt.Errorf("%s is not a Postgres service; only .host is available", parts[0])
+	}
+	p := sp.Postgres
+	db, user, pass := p.Database, p.User, p.Password
+	field := ""
+	switch len(parts) {
+	case 2:
+		field = parts[1]
+	case 3:
+		field = parts[2]
+		found := false
+		for _, d := range p.Databases {
+			if d.Name == parts[1] {
+				db, user, pass, found = d.Name, d.User, d.Password, true
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("%s has no database %s", parts[0], parts[1])
+		}
+	default:
+		return "", fmt.Errorf("unknown reference")
+	}
+	switch field {
+	case "url":
+		u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: host + ":5432", Path: "/" + db}
+		return u.String(), nil
+	case "user":
+		return user, nil
+	case "password":
+		return pass, nil
+	case "name", "database":
+		return db, nil
+	case "port":
+		return "5432", nil
+	}
+	return "", fmt.Errorf("unknown field %q (use url, user, password, name, host or port)", field)
+}
+
+func (r *resolver) expand(ctx context.Context, e *Engine, v string, depth int) (string, error) {
+	var firstErr error
+	out := refRe.ReplaceAllStringFunc(v, func(m string) string {
+		ref := refRe.FindStringSubmatch(m)[1]
+		s, err := r.lookup(ctx, e, ref, depth)
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("${{%s}}: %w", ref, err)
+		}
+		return s
+	})
+	return out, firstErr
+}
+
+// ResolveEnv returns env with every reference replaced. All broken
+// references are reported together.
+func (e *Engine) ResolveEnv(ctx context.Context, envID string, env map[string]string) (map[string]string, error) {
+	if !hasRefs(env) {
+		return env, nil
+	}
+	r, err := e.newResolver(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(env))
+	var problems []string
+	for _, k := range sortedKeys(env) {
+		v, err := r.expand(ctx, e, env[k], 0)
+		if err != nil {
+			problems = append(problems, k+": "+err.Error())
+		}
+		out[k] = v
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("variables with broken references:\n  %s", strings.Join(problems, "\n  "))
+	}
+	return out, nil
+}
+
+// Refs lists the references in env and whether each resolves, without
+// revealing any value.
+func (e *Engine) Refs(ctx context.Context, envID string, env map[string]string) ([]Ref, error) {
+	r, err := e.newResolver(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	out := []Ref{}
+	for _, k := range sortedKeys(env) {
+		for _, m := range refRe.FindAllStringSubmatch(env[k], -1) {
+			_, err := r.lookup(ctx, e, m[1], 0)
+			ref := Ref{Var: k, Ref: m[1], OK: err == nil}
+			if err != nil {
+				ref.Err = err.Error()
+			}
+			out = append(out, ref)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Var < out[j].Var })
+	return out, nil
+}
+
+func hasRefs(env map[string]string) bool {
+	for _, v := range env {
+		if strings.Contains(v, "${{") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolved returns a copy of sp with references in variables, build
+// arguments and build secrets replaced.
+func (e *Engine) resolved(ctx context.Context, envID string, sp *spec.Service) (*spec.Service, error) {
+	out := *sp
+	var err error
+	if out.Env, err = e.ResolveEnv(ctx, envID, sp.Env); err != nil {
+		return nil, err
+	}
+	if sp.Build != nil {
+		b := *sp.Build
+		if b.Args, err = e.ResolveEnv(ctx, envID, b.Args); err != nil {
+			return nil, fmt.Errorf("build arguments: %w", err)
+		}
+		if b.Secrets, err = e.ResolveEnv(ctx, envID, b.Secrets); err != nil {
+			return nil, fmt.Errorf("build secrets: %w", err)
+		}
+		out.Build = &b
+	}
+	return &out, nil
+}

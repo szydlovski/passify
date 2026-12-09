@@ -1,0 +1,498 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { api, ApiError, type Operation, type Service, type Step } from "./api";
+import { useOpLogs } from "./live";
+
+// ---------- icons (stroke, 16px, inherit color) ----------
+const paths: Record<string, string> = {
+  overview: "M3 12l9-8 9 8M5 10v10h14V10",
+  projects: "M3 7h7l2 2h9v11H3z",
+  deployments: "M4 12h4l3-7 3 14 3-7h3",
+  domains: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+  databases: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6",
+  backups: "M4 4h16v5H4zM4 9v11h16V9M10 13h4",
+  agents: "M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
+  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M20 20l-3.5-3.5",
+  plus: "M12 5v14M5 12h14",
+  x: "M7 7l10 10M17 7L7 17",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  eyeOff: "M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2",
+  terminal: "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
+  rebuild: "M4 4v6h6M20 20v-6h-6M5.5 15a8 8 0 0 0 13.5 3M18.5 9A8 8 0 0 0 5 6",
+  lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
+  cloud: "M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9a4.5 4.5 0 0 0 1 9",
+  close: "M6 6l12 12M18 6L6 18",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  settings: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+};
+export function Icon({ name, size = 16 }: { name: keyof typeof paths | string; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name] ?? ""} />
+    </svg>
+  );
+}
+
+// ---------- time ----------
+export function ago(iso?: string): string {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return `${Math.floor(s)}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+export function duration(a?: string, b?: string): string {
+  if (!a) return "";
+  const ms = (b ? new Date(b).getTime() : Date.now()) - new Date(a).getTime();
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+// Re-render every few seconds so "12s ago" stays true.
+// useDomainHref builds a working link to a routed domain: it adds the proxy's
+// port when Passify does not own 80/443 (as on a dev machine).
+export function useDomainHref() {
+  const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, staleTime: 60_000 });
+  const srv = servers.data?.[0];
+  return (host: string, path = "", https = true) => {
+    const port = https ? srv?.httpsPort ?? 443 : srv?.httpPort ?? 80;
+    const std = https ? 443 : 80;
+    return `${https ? "https" : "http"}://${host}${port === std ? "" : ":" + port}${path === "/" ? "" : path}`;
+  };
+}
+
+// Only *.localhost resolves without DNS; anything else needs a record
+// pointing at the server before its link can work.
+export const isLocalHost = (host: string) => host === "localhost" || host.endsWith(".localhost");
+
+export function useTick(ms = 5000) {
+  const [, set] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => set((n) => n + 1), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+}
+
+// ---------- toasts ----------
+type Toast = { id: number; title: string; body?: string; bad?: boolean };
+const ToastCtx = createContext<(t: Omit<Toast, "id">) => void>(() => {});
+export const useToast = () => useContext(ToastCtx);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [items, setItems] = useState<Toast[]>([]);
+  const n = useRef(0);
+  const push = useCallback((t: Omit<Toast, "id">) => {
+    const id = ++n.current;
+    setItems((xs) => [...xs, { ...t, id }]);
+    setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), 6000);
+  }, []);
+  return (
+    <ToastCtx.Provider value={push}>
+      {children}
+      <div className="toast-stack" role="status" aria-live="polite">
+        {items.map((t) => (
+          <div key={t.id} className={"toast" + (t.bad ? " bad" : "")}>
+            <b>{t.title}</b>
+            {t.body}
+          </div>
+        ))}
+      </div>
+    </ToastCtx.Provider>
+  );
+}
+
+export function describeError(e: unknown): { title: string; body?: string } {
+  if (e instanceof ApiError) return { title: e.message, body: e.hint };
+  return { title: e instanceof Error ? e.message : String(e) };
+}
+
+// ---------- status ----------
+export function statusOf(s: Service): { label: string; tone: "ok" | "warn" | "bad" | "info" | "idle" } {
+  if (s.activeOperationId) return { label: "Working", tone: "info" };
+  switch (s.status.state) {
+    case "running":
+      if (s.desired === "stopped") return { label: "Running", tone: "warn" };
+      return { label: s.status.health === "unhealthy" ? "Unhealthy" : "Running", tone: s.status.health === "unhealthy" ? "bad" : "ok" };
+    case "stopped":
+      return { label: "Stopped", tone: "idle" };
+    case "restarting":
+      return { label: "Crash-looping", tone: "bad" };
+    case "partial":
+      return { label: `${s.status.running}/${s.status.total} running`, tone: "warn" };
+    case "new":
+      return { label: "Not deployed", tone: "idle" };
+    default:
+      return { label: "Missing", tone: "bad" };
+  }
+}
+const toneColor = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", info: "var(--accent)", idle: "#5f636b" };
+
+export function StatusDot({ s }: { s: Service }) {
+  const st = statusOf(s);
+  return (
+    <span className="status">
+      <span className="dot" style={{ background: toneColor[st.tone] }} />
+      {st.label}
+    </span>
+  );
+}
+export function StatusPill({ s }: { s: Service }) {
+  const st = statusOf(s);
+  return (
+    <span className={"pill " + st.tone}>
+      <span className="dot" style={{ background: "currentColor", width: 6, height: 6 }} />
+      {st.label}
+    </span>
+  );
+}
+export function OpState({ op }: { op: Operation }) {
+  const map = { running: ["info", "Running"], queued: ["idle", "Queued"], succeeded: ["ok", "Succeeded"], failed: ["bad", op.error === "cancelled" ? "Cancelled" : "Failed"] } as const;
+  const [tone, label] = map[op.state];
+  return (
+    <span style={{ fontSize: 12, color: toneColor[tone] }}>
+      {label}
+      {op.state !== "running" && op.finishedAt ? ` · ${duration(op.startedAt, op.finishedAt)}` : ""}
+    </span>
+  );
+}
+
+export function kindBadge(s: Pick<Service, "kind">) {
+  return s.kind === "postgres" ? "PG" : s.kind === "compose" ? "YML" : "APP";
+}
+export function sourceLine(s: Service): string {
+  const sp = s.spec;
+  if (!sp) return s.kind === "postgres" ? "Postgres" : s.kind === "compose" ? "Compose" : "App";
+  if (sp.kind === "postgres") return `Postgres ${sp.postgres?.version}`;
+  if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
+  if (sp.git) return `Dockerfile · ${repoName(sp.git.repo)}@${sp.git.branch}`;
+  return `Image · ${sp.image}`;
+}
+export function repoName(r?: string) {
+  if (!r) return "";
+  return r.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").split(/[\\/]/).slice(-2).join("/");
+}
+export function opTitle(op: Operation): string {
+  const verb = op.kind.charAt(0).toUpperCase() + op.kind.slice(1);
+  return op.revision && op.kind === "deploy" ? `${verb} r${op.revision}` : verb;
+}
+
+// ---------- operation pieces ----------
+export function useOperation(id?: string) {
+  return useQuery({ queryKey: ["op", id], queryFn: () => api.operation(id!), enabled: !!id });
+}
+
+export function progress(op?: Operation): string {
+  if (!op) return "";
+  const i = op.steps.findIndex((s) => s.state === "running");
+  return i >= 0 ? `${i + 1}/${op.steps.length}` : "";
+}
+
+const stepLook: Record<Step["state"], { mark: string; bg: string; fg: string; text: string }> = {
+  done: { mark: "✓", bg: "var(--ok-bg)", fg: "var(--ok)", text: "var(--text)" },
+  running: { mark: "•", bg: "var(--accent-bg)", fg: "var(--accent)", text: "var(--text)" },
+  failed: { mark: "✕", bg: "var(--bad-bg)", fg: "var(--bad)", text: "var(--text)" },
+  pending: { mark: "", bg: "var(--surface-3)", fg: "var(--muted)", text: "#6b6f78" },
+  skipped: { mark: "–", bg: "var(--surface-3)", fg: "var(--muted)", text: "#6b6f78" },
+};
+
+export function Steps({ op }: { op: Operation }) {
+  useTick(1000);
+  return (
+    <ol className="steps">
+      {op.steps.map((st, i) => {
+        const l = stepLook[st.state];
+        return (
+          <li key={i} style={{ color: l.text }}>
+            <span className="step-mark" style={{ background: l.bg, color: l.fg }}>
+              {st.state === "running" ? <span className="spinner" style={{ width: 10, height: 10 }} /> : l.mark}
+            </span>
+            {st.name}
+            <span className="mono faint" style={{ marginLeft: "auto", fontSize: 11 }}>
+              {st.startedAt && st.state !== "pending" ? duration(st.startedAt, st.finishedAt) : ""}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// OpProgress is the one-line form of an operation: the step running now (or the
+// step it failed on, or the last one done) with a thin bar for how far it got.
+export function OpProgress({ op }: { op: Operation }) {
+  useTick(1000);
+  const [p, e, s] = op.target.split(".");
+  const n = op.steps.length;
+  const done = op.steps.filter((st) => st.state === "done" || st.state === "skipped").length;
+  const idx = (() => {
+    const at = op.steps.findIndex((st) => st.state === "running" || st.state === "failed");
+    if (at >= 0) return at;
+    for (let i = n - 1; i >= 0; i--) if (op.steps[i].state === "done") return i;
+    return -1;
+  })();
+  const cur = idx >= 0 ? op.steps[idx] : undefined;
+  const look = cur ? stepLook[cur.state] : stepLook.pending;
+  const to = s ? `/p/${p}/${e}/${s}/deployments?op=${op.id}` : "#";
+  const tone = op.state === "failed" ? "var(--bad)" : op.state === "succeeded" ? "var(--ok)" : "var(--accent)";
+  return (
+    <Link to={to} className="op-progress">
+      <div className="top">
+        <span style={{ fontWeight: 500, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+          {s && <span className="muted">{s} · </span>}{opTitle(op)}
+        </span>
+        <span className="mono faint" style={{ fontSize: 11 }}>{duration(op.startedAt, op.finishedAt)}</span>
+      </div>
+      <div className="step-now">
+        <span className="step-mark" style={{ background: look.bg, color: look.fg }}>
+          {cur?.state === "running" ? <span className="spinner" style={{ width: 10, height: 10 }} /> : look.mark}
+        </span>
+        <span>{op.state === "queued" ? "Queued" : cur?.name ?? "Starting"}</span>
+        {n > 0 && <span className="faint" style={{ marginLeft: "auto", fontSize: 12 }}>{Math.min(idx + 1, n) || 0} of {n}</span>}
+      </div>
+      <div className="op-bar"><span style={{ width: `${n ? (done / n) * 100 : 0}%`, background: tone }} /></div>
+    </Link>
+  );
+}
+
+export function OpCard({ op, title }: { op: Operation; title?: string }) {
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div className="card-title">{title ?? opTitle(op)}</div>
+        <span className="mono faint" style={{ fontSize: 11 }}>{op.id}</span>
+      </div>
+      <Steps op={op} />
+      {op.error && (
+        <div className="error-box">
+          <b>Failed:</b> {op.error}
+        </div>
+      )}
+      <div className="faint" style={{ fontSize: 12 }}>
+        {op.actor} · {ago(op.createdAt)}
+      </div>
+    </div>
+  );
+}
+
+export function OpRow({ op, showTarget }: { op: Operation; showTarget?: boolean }) {
+  const [p, e, s] = op.target.split(".");
+  const to = s ? `/p/${p}/${e}/${s}/deployments?op=${op.id}` : "#";
+  return (
+    <Link to={to} className="op-row">
+      <div className="top">
+        <span style={{ fontWeight: 500 }}>
+          {showTarget && s ? <span className="muted">{s} · </span> : null}
+          {opTitle(op)}
+        </span>
+        <OpState op={op} />
+      </div>
+      <div className="meta">
+        {op.id} · {op.actor} · {ago(op.createdAt)}
+      </div>
+    </Link>
+  );
+}
+
+export function LogView({ opId, live }: { opId: string; live?: boolean }) {
+  const lines = useOpLogs(opId);
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  useEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [lines.length]);
+  return (
+    <div className="terminal">
+      <div className="terminal-head">
+        <span>{live ? <><span style={{ color: "var(--ok)" }}>●</span> Streaming</> : "Log"} · <span className="mono">{opId}</span></span>
+        <span className="mono">{lines.length} lines</span>
+      </div>
+      <div
+        className="terminal-body"
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
+        {lines.length === 0 && <span className="faint">Waiting for output…</span>}
+        {lines.map((l) => {
+          const cls = l.line.startsWith("▸") ? "step" : l.line.startsWith("✗") ? "err" : l.line.startsWith("✓") ? "ok" : "";
+          return (
+            <div key={l.seq} className={cls}>
+              <span className="ts">{l.ts.slice(11, 19)} </span>
+              {l.line}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------- action buttons ----------
+// An action button is either ready, sending, or showing the operation it
+// started. It cannot start a second operation while one is running.
+export function ActionButton({
+  label, busyLabel, kind, service, run, variant = "", onStarted, confirm,
+}: {
+  label: string;
+  busyLabel: string;
+  kind: string; // operation kind this button starts, to show progress on the right button
+  service: Service;
+  run: () => Promise<Operation>;
+  variant?: string;
+  onStarted?: (op: Operation) => void;
+  confirm?: Omit<ConfirmOptions, "run">;
+}) {
+  const toast = useToast();
+  const ask = useConfirm();
+  const [sending, setSending] = useState(false);
+  const active = useOperation(service.activeOperationId).data;
+  const mine = active && active.state === "running" && active.kind.startsWith(kind);
+  const busy = sending || !!service.activeOperationId;
+
+  const click = async () => {
+    if (busy) return;
+    if (confirm && !(await ask({ confirmLabel: label, ...confirm }))) return;
+    setSending(true);
+    try {
+      const op = await run();
+      onStarted?.(op);
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (sending || mine) {
+    return (
+      <button type="button" className={"btn busy"} disabled aria-busy="true">
+        <span className="spinner" />
+        {busyLabel}
+        {mine && progress(active) ? ` · ${progress(active)}` : "…"}
+      </button>
+    );
+  }
+  return (
+    <button type="button" className={"btn " + variant} disabled={busy} onClick={click} title={busy ? "Another operation is running" : undefined}>
+      {label}
+    </button>
+  );
+}
+
+// ---------- confirm ----------
+// useConfirm asks in an in-app modal instead of the browser's confirm().
+// With run, the modal stays open with a spinner until the action is done
+// and shows its error in place; it resolves true once the action succeeded.
+export type ConfirmOptions = {
+  title: string;
+  body?: ReactNode;
+  confirmLabel?: string;
+  busyLabel?: string;
+  danger?: boolean;
+  run?: () => Promise<unknown>;
+};
+type Pending = ConfirmOptions & { resolve: (ok: boolean) => void };
+const ConfirmCtx = createContext<(o: ConfirmOptions) => Promise<boolean>>(async () => false);
+export const useConfirm = () => useContext(ConfirmCtx);
+
+export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [pending, setPending] = useState<Pending | null>(null);
+  const ask = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => setPending({ ...o, resolve })), []);
+  return (
+    <ConfirmCtx.Provider value={ask}>
+      {children}
+      {pending && <ConfirmDialog p={pending} onDone={(ok) => { pending.resolve(ok); setPending(null); }} />}
+    </ConfirmCtx.Provider>
+  );
+}
+
+function ConfirmDialog({ p, onDone }: { p: Pending; onDone: (ok: boolean) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
+  const ok = useRef<HTMLButtonElement>(null);
+  useEffect(() => ok.current?.focus(), []);
+  const cancel = useCallback(() => { if (!busy) onDone(false); }, [busy, onDone]);
+  const go = async () => {
+    if (busy) return;
+    if (!p.run) return onDone(true);
+    setBusy(true);
+    setErr(null);
+    try {
+      await p.run();
+      onDone(true);
+    } catch (e) {
+      setErr(describeError(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={p.title} onClose={cancel} size="sm" footer={
+      <>
+        <button type="button" className="btn" onClick={cancel} disabled={busy}>Cancel</button>
+        <button type="button" ref={ok} className={"btn " + (p.danger ? "danger-solid" : "primary")} onClick={go} disabled={busy}>
+          {busy ? <><span className="spinner" /> {p.busyLabel ?? "Working"}…</> : p.confirmLabel ?? "Continue"}
+        </button>
+      </>
+    }>
+      {p.body && <div className="confirm-body">{p.body}</div>}
+      {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
+    </Dialog>
+  );
+}
+
+// ---------- dialog ----------
+export function Dialog({ title, onClose, children, footer, size }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; size?: "sm" }) {
+  useEffect(() => {
+    // A field that used Escape itself (closing a list) marks it handled.
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={"dialog" + (size ? " " + size : "")} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="dialog-head">
+          <h2>{title}</h2>
+          <button type="button" className="btn sm" onClick={onClose} aria-label="Close">
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="dialog-body">{children}</div>
+        <div className="dialog-foot">{footer}</div>
+      </div>
+    </div>
+  );
+}
+
+export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      <h2>{title}</h2>
+      {children && <div style={{ maxWidth: 460 }}>{children}</div>}
+      {action}
+    </div>
+  );
+}
+
+export function Crumbs({ items }: { items: { label: string; to?: string }[] }) {
+  return (
+    <nav aria-label="Breadcrumb" className="crumbs">
+      {items.map((it, i) => (
+        <span key={i} style={{ display: "contents" }}>
+          {i > 0 && <span className="sep" aria-hidden="true">/</span>}
+          {it.to ? <Link to={it.to}>{it.label}</Link> : <span className="here" aria-current="page">{it.label}</span>}
+        </span>
+      ))}
+    </nav>
+  );
+}

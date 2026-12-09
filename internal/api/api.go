@@ -1,0 +1,981 @@
+// Package api is Passify's HTTP API. The panel, the CLI and the MCP server
+// are all clients of it; nothing is possible in the UI that isn't here.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"passify/internal/dns"
+	"passify/internal/engine"
+	"passify/internal/github"
+	"passify/internal/ops"
+	"passify/internal/proxy"
+	"passify/internal/secret"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+type Server struct {
+	st      *store.Store
+	eng     *engine.Engine
+	runner  *ops.Runner
+	hub     *ops.Hub
+	gh      *github.Client
+	log     *slog.Logger
+	token   string
+	hookKey string
+	rel     releaseCache
+
+	dns      *dns.Manager
+	password string // panel password; the API token always works too
+	panel    fs.FS  // built panel to serve, if any
+	version  string
+	started  time.Time
+	limit    *limiter
+}
+
+// Options are the panel-facing settings of the API server.
+type Options struct {
+	Password string
+	Panel    fs.FS
+	DNS      *dns.Manager
+	Version  string
+}
+
+func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
+	return &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
+		limit: &limiter{fails: map[string]*failState{}}}
+}
+
+// With applies panel options.
+func (s *Server) With(o Options) *Server {
+	s.password, s.panel, s.dns, s.version, s.started = o.Password, o.Panel, o.DNS, o.Version, time.Now().UTC()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	h := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
+		m.Handle(pattern, s.auth(s.wrap(fn)))
+	}
+	m.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"ok": true}) })
+	m.Handle("POST /api/v1/hooks/github", s.wrap(s.githubHook)) // authenticated by HMAC instead
+	m.Handle("GET /api/v1/auth/session", s.wrap(s.sessionInfo))
+	m.Handle("POST /api/v1/auth/login", s.wrap(s.login))
+	m.Handle("POST /api/v1/auth/logout", s.wrap(s.logout))
+	if s.panel != nil {
+		m.Handle("/", spa(s.panel))
+	}
+
+	h("GET /api/v1/projects", s.listProjects)
+	h("POST /api/v1/projects", s.createProject)
+	h("GET /api/v1/projects/{ref}", s.getProject)
+	h("DELETE /api/v1/projects/{ref}", s.deleteProject)
+	h("POST /api/v1/projects/{ref}/environments", s.createEnvironment)
+	h("GET /api/v1/projects/{ref}/activity", s.projectActivity)
+	h("GET /api/v1/projects/{ref}/environments/{env}/variables", s.getEnvVars)
+	h("PUT /api/v1/projects/{ref}/environments/{env}/variables", s.putEnvVars)
+	h("GET /api/v1/services/{id}/references", s.serviceRefs)
+
+	h("GET /api/v1/services", s.listServices)
+	h("POST /api/v1/services", s.createService)
+	h("GET /api/v1/services/{id}", s.getService)
+	h("POST /api/v1/services/{id}/plan", s.planService)
+	h("PUT /api/v1/services/{id}/spec", s.putSpec)
+	h("GET /api/v1/services/{id}/revisions", s.revisions)
+	h("GET /api/v1/services/{id}/compose", s.composeFile)
+	h("GET /api/v1/github", s.githubInfo)
+	h("POST /api/v1/github/manifest", s.githubManifest)
+	h("POST /api/v1/github/connect", s.githubConnect)
+	h("GET /api/v1/github/repos", s.githubRepos)
+	h("GET /api/v1/github/detect", s.githubDetect)
+	h("DELETE /api/v1/github", s.githubDisconnect)
+	h("PUT /api/v1/github/webhook", s.githubWebhook)
+	h("GET /api/v1/dns", s.getDNS)
+	h("POST /api/v1/dns/connections", s.addDNSConnection)
+	h("DELETE /api/v1/dns/connections/{id}", s.removeDNSConnection)
+	h("PUT /api/v1/dns/address", s.setDNSAddress)
+	h("POST /api/v1/dns/address/detect", s.detectDNSAddress)
+	h("POST /api/v1/dns/sync", s.syncDNS)
+	h("POST /api/v1/dns/takeover", s.takeOverDNS)
+	h("GET /api/v1/dns/tunnel", s.getTunnel)
+	h("POST /api/v1/dns/tunnel", s.enableTunnel)
+	h("POST /api/v1/dns/tunnel/agent", s.restartTunnelAgent)
+	h("DELETE /api/v1/dns/tunnel", s.disableTunnel)
+	h("GET /api/v1/dns/zones/{zone}/records", s.zoneRecords)
+	h("DELETE /api/v1/dns/zones/{zone}/records/{id}", s.deleteZoneRecord)
+	h("POST /api/v1/services/{id}/deploy", s.deploy)
+	h("POST /api/v1/services/{id}/rollback", s.rollback)
+	h("POST /api/v1/services/{id}/rename", s.renameService)
+	h("POST /api/v1/services/{id}/stop", s.lifecycle("stop"))
+	h("POST /api/v1/services/{id}/start", s.lifecycle("start"))
+	h("POST /api/v1/services/{id}/restart", s.lifecycle("restart"))
+	h("DELETE /api/v1/services/{id}", s.deleteService)
+	h("GET /api/v1/services/{id}/logs", s.serviceLogs)
+	h("GET /api/v1/services/{id}/stats", s.serviceStats)
+	h("GET /api/v1/services/{id}/volumes", s.serviceVolumes)
+	h("GET /api/v1/services/{id}/containers", s.serviceContainers)
+	h("GET /api/v1/services/{id}/terminal", s.terminal)
+
+	h("GET /api/v1/operations", s.listOps)
+	h("GET /api/v1/operations/{id}", s.getOp)
+	h("GET /api/v1/operations/{id}/logs", s.opLogs)
+	h("POST /api/v1/operations/{id}/cancel", s.cancelOp)
+
+	h("GET /api/v1/routes", s.routes)
+	h("GET /api/v1/certificates", s.certificates)
+	h("GET /api/v1/servers", s.servers)
+	h("GET /api/v1/system", s.getSystem)
+	h("POST /api/v1/system/update", s.update)
+	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
+	h("GET /api/v1/system/release", s.getRelease)
+	h("PUT /api/v1/system/release-repo", s.setReleaseRepo)
+	h("GET /api/v1/events", s.events)
+	return m
+}
+
+// ---- plumbing ----
+
+// apiError is what every failure looks like: a stable code an agent can
+// branch on, a sentence for people, and a hint when there is a fix.
+type apiError struct {
+	Status  int    `json:"-"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Hint    string `json:"hint,omitempty"`
+	OpID    string `json:"operationId,omitempty"`
+}
+
+func (e *apiError) Error() string { return e.Message }
+
+func errf(status int, code, hint, format string, a ...any) *apiError {
+	return &apiError{Status: status, Code: code, Message: fmt.Sprintf(format, a...), Hint: hint}
+}
+
+func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := fn(w, r)
+		if err == nil {
+			return
+		}
+		var ae *apiError
+		var busy *ops.BusyError
+		switch {
+		case errors.As(err, &ae):
+		case errors.As(err, &busy):
+			ae = &apiError{Status: 409, Code: "busy", Message: busy.Error(), OpID: busy.Op.ID,
+				Hint: "wait for the running operation, or cancel it"}
+		case errors.Is(err, store.ErrNotFound):
+			ae = errf(404, "not_found", "", "not found")
+		case errors.Is(err, store.ErrConflict):
+			ae = errf(409, "conflict", "pick another name", "a resource with that name already exists")
+		case errors.Is(err, store.ErrStale):
+			ae = errf(409, "stale_revision", "fetch the service again and reapply your edit", "%s", err.Error())
+		default:
+			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+			ae = errf(500, "internal", "", "%s", err.Error())
+		}
+		writeJSON(w, ae.Status, map[string]any{"error": ae})
+	})
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.bearerOK(r) || (s.validSession(r) && sameOrigin(r)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, 401, map[string]any{"error": errf(401, "unauthorized", "sign in to the panel, or send Authorization: Bearer <token>", "not signed in")})
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errf(400, "bad_request", "check the field names against the API docs", "invalid JSON body: %v", err)
+	}
+	return nil
+}
+
+// actor says who did something: the panel sends nothing ("you"); agents
+// identify themselves so the activity feed can show "Claude via MCP".
+func actor(r *http.Request) string {
+	if a := strings.TrimSpace(r.Header.Get("X-Passify-Actor")); a != "" && len(a) < 80 {
+		return a
+	}
+	return "you"
+}
+
+// ---- projects ----
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) error {
+	ps, err := s.st.Projects(r.Context())
+	if err != nil {
+		return err
+	}
+	if ps == nil {
+		ps = []store.Project{}
+	}
+	writeJSON(w, 200, ps)
+	return nil
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) error {
+	var body struct{ Name string }
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if !spec.ValidName(body.Name) {
+		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid project name %q", body.Name)
+	}
+	p, err := s.st.CreateProject(r.Context(), body.Name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 201, p)
+	return nil
+}
+
+func (s *Server) getProject(w http.ResponseWriter, r *http.Request) error {
+	p, err := s.st.Project(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		return err
+	}
+	svcs, err := s.servicesView(r.Context(), store.ServiceFilter{ProjectID: p.ID})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"project": p, "services": svcs})
+	return nil
+}
+
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) error {
+	p, err := s.st.Project(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		return err
+	}
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{ProjectID: p.ID})
+	if err != nil {
+		return err
+	}
+	if len(svcs) > 0 {
+		return errf(409, "not_empty", "delete its services first", "project %s still has %d service(s)", p.Name, len(svcs))
+	}
+	if err := s.st.DeleteProject(r.Context(), p.ID); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) error {
+	p, err := s.st.Project(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		return err
+	}
+	var body struct{ Name string }
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if !spec.ValidName(body.Name) {
+		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid environment name %q", body.Name)
+	}
+	e, err := s.st.CreateEnvironment(r.Context(), p.ID, body.Name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 201, e)
+	return nil
+}
+
+// ---- services ----
+
+// ServiceView is a service as clients see it: stored state plus live
+// container status, the running operation, and computed extras.
+type ServiceView struct {
+	store.Service
+	Status     engine.Status `json:"status"`
+	ActiveOpID string        `json:"activeOperationId,omitempty"`
+	Pending    bool          `json:"pendingChanges"` // spec edited since the last deploy
+	Connection string        `json:"connection,omitempty"`
+}
+
+func (s *Server) view(v store.Service, statuses map[string]engine.Status) ServiceView {
+	st, ok := statuses[v.ID]
+	if !ok {
+		st = engine.Status{State: "missing"}
+		if v.DeployedRevision == 0 {
+			st.State = "new"
+		}
+	}
+	out := ServiceView{Service: v, Status: st, ActiveOpID: s.runner.Busy(v.ID),
+		Pending: v.DeployedRevision != 0 && v.Revision != v.DeployedRevision}
+	if v.Spec != nil && v.Kind == spec.KindPostgres && v.Spec.Postgres != nil {
+		p := v.Spec.Postgres
+		out.Connection = fmt.Sprintf("postgres://%s:%s@%s:5432/%s", p.User, p.Password, v.Name, p.Database)
+	}
+	return out
+}
+
+func (s *Server) servicesView(ctx context.Context, f store.ServiceFilter) ([]ServiceView, error) {
+	svcs, err := s.st.Services(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := s.eng.Statuses(ctx)
+	if err != nil {
+		s.log.Warn("docker status unavailable", "err", err)
+		statuses = map[string]engine.Status{}
+	}
+	out := make([]ServiceView, 0, len(svcs))
+	for _, v := range svcs {
+		// Lists carry the spec too: the panel shows sources and domains in
+		// tables, and the API is owner-only anyway.
+		if v.Spec, err = s.st.Spec(ctx, v.ID, v.Revision); err != nil {
+			return nil, err
+		}
+		out = append(out, s.view(v, statuses))
+	}
+	return out, nil
+}
+
+func (s *Server) listServices(w http.ResponseWriter, r *http.Request) error {
+	f := store.ServiceFilter{}
+	if ref := r.URL.Query().Get("project"); ref != "" {
+		p, err := s.st.Project(r.Context(), ref)
+		if err != nil {
+			return err
+		}
+		f.ProjectID = p.ID
+		if en := r.URL.Query().Get("environment"); en != "" {
+			for _, e := range p.Environments {
+				if e.Name == en || e.ID == en {
+					f.EnvID = e.ID
+				}
+			}
+			if f.EnvID == "" {
+				return errf(404, "not_found", "", "environment %q not found in %s", en, p.Name)
+			}
+		}
+	}
+	out, err := s.servicesView(r.Context(), f)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) loadService(ctx context.Context, id string) (store.Service, error) {
+	// Accept "project.environment.name" as well as ids: easier for people and
+	// agents. Names cannot contain dots, so this is unambiguous.
+	if parts := strings.Split(id, "."); len(parts) == 3 {
+		return s.st.ServiceByPath(ctx, parts[0], parts[1], parts[2])
+	}
+	return s.st.Service(ctx, id)
+}
+
+func (s *Server) getService(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	statuses, _ := s.eng.Statuses(r.Context())
+	writeJSON(w, 200, s.view(v, statuses))
+	return nil
+}
+
+func validSpec(sp *spec.Service, name string) error {
+	sp.Normalize(name)
+	if err := sp.Validate(); err != nil {
+		return &apiError{Status: 422, Code: "invalid_spec", Message: err.Error(), Hint: "fix every listed problem and resend"}
+	}
+	return nil
+}
+
+func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Project     string        `json:"project"`
+		Environment string        `json:"environment"`
+		Name        string        `json:"name"`
+		Spec        *spec.Service `json:"spec"`
+		Deploy      bool          `json:"deploy"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if !spec.ValidName(body.Name) {
+		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid service name %q", body.Name)
+	}
+	if body.Spec == nil {
+		return errf(400, "bad_request", "", "spec is required")
+	}
+	p, err := s.st.Project(r.Context(), body.Project)
+	if err != nil {
+		return err
+	}
+	envName := body.Environment
+	if envName == "" {
+		envName = "production"
+	}
+	var envID string
+	for _, e := range p.Environments {
+		if e.Name == envName || e.ID == envName {
+			envID = e.ID
+		}
+	}
+	if envID == "" {
+		return errf(404, "not_found", "", "environment %q not found in %s", envName, p.Name)
+	}
+	keepSecrets(nil, body.Spec)
+	if err := validSpec(body.Spec, body.Name); err != nil {
+		return err
+	}
+	if err := s.domainClash(r.Context(), "", body.Spec); err != nil {
+		return err
+	}
+	v, err := s.st.CreateService(r.Context(), envID, body.Name, actor(r), body.Spec)
+	if err != nil {
+		return err
+	}
+	resp := map[string]any{"service": s.view(v, nil)}
+	if body.Deploy {
+		op, err := s.startDeploy(r, v, v.Revision, "deploy")
+		if err != nil {
+			return err
+		}
+		resp["operation"] = op
+	}
+	writeJSON(w, 201, resp)
+	return nil
+}
+
+// planService previews a spec without saving it.
+func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Spec *spec.Service `json:"spec"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.Spec == nil {
+		return errf(400, "bad_request", "", "spec is required")
+	}
+	keepSecrets(v.Spec, body.Spec)
+	if err := validSpec(body.Spec, v.Name); err != nil {
+		return err
+	}
+	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
+		return err
+	}
+	writeJSON(w, 200, spec.Diff(v.Spec, body.Spec))
+	return nil
+}
+
+// keepSecrets lets clients omit Postgres passwords they never saw: an
+// empty one keeps the saved value, or is generated for something new.
+func keepSecrets(old, new *spec.Service) {
+	if new.Postgres == nil {
+		return
+	}
+	var prev *spec.Postgres
+	if old != nil {
+		prev = old.Postgres
+	}
+	if new.Postgres.Password == "" {
+		if prev != nil && prev.Password != "" {
+			new.Postgres.Password = prev.Password
+		} else {
+			new.Postgres.Password = secret.Token(24)
+		}
+	}
+	for i := range new.Postgres.Databases {
+		d := &new.Postgres.Databases[i]
+		if d.Password != "" {
+			continue
+		}
+		if prev != nil {
+			for _, o := range prev.Databases {
+				if o.Name == d.Name && o.Password != "" {
+					d.Password = o.Password
+				}
+			}
+		}
+		if d.Password == "" {
+			d.Password = secret.Token(24)
+		}
+	}
+}
+
+// domainClash refuses a spec that routes a host and path another service
+// already routes: Caddy would send the traffic to whichever comes first.
+func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
+	mine := map[string]bool{}
+	for _, d := range sp.Domains {
+		for _, p := range routePaths(d) {
+			mine[d.Host+p] = true
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	all, err := s.st.Services(ctx, store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	var clashes []string
+	for _, o := range all {
+		if o.ID == selfID {
+			continue
+		}
+		full, err := s.st.Service(ctx, o.ID)
+		if err != nil || full.Spec == nil {
+			continue
+		}
+		for _, d := range full.Spec.Domains {
+			for _, p := range routePaths(d) {
+				if mine[d.Host+p] {
+					clashes = append(clashes, fmt.Sprintf("%s%s is already routed to %s.%s.%s", d.Host, p, o.Project, o.Environment, o.Name))
+				}
+			}
+		}
+	}
+	if ph := s.eng.PanelHost(ctx); ph != "" {
+		for _, d := range sp.Domains {
+			if strings.EqualFold(d.Host, ph) {
+				clashes = append(clashes, d.Host+" is the Passify panel's own domain")
+			}
+		}
+	}
+	if len(clashes) > 0 {
+		return &apiError{Status: 409, Code: "domain_taken", Message: strings.Join(clashes, "; "),
+			Hint: "use another path on the same host (for example /api), or remove it from the other service first"}
+	}
+	return nil
+}
+
+func routePaths(d spec.Domain) []string {
+	if len(d.Paths) == 0 {
+		return []string{"/"}
+	}
+	out := make([]string, len(d.Paths))
+	for i, p := range d.Paths {
+		out[i] = strings.TrimSuffix(p, "/")
+		if out[i] == "" {
+			out[i] = "/"
+		}
+	}
+	return out
+}
+
+// putSpec saves a new revision. With ?deploy=1 it also deploys it.
+func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Spec     *spec.Service `json:"spec"`
+		Revision int           `json:"revision"` // the revision you edited; guards concurrent edits
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.Spec == nil {
+		return errf(400, "bad_request", "", "spec is required")
+	}
+	if body.Spec.Kind != v.Kind {
+		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
+	}
+	keepSecrets(v.Spec, body.Spec)
+	if err := validSpec(body.Spec, v.Name); err != nil {
+		return err
+	}
+	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
+		return err
+	}
+	plan := spec.Diff(v.Spec, body.Spec)
+	resp := map[string]any{"plan": plan}
+	if plan.Effect != "none" {
+		if v, err = s.st.UpdateSpec(r.Context(), v.ID, body.Revision, actor(r), body.Spec); err != nil {
+			return err
+		}
+	}
+	resp["service"] = s.view(v, nil)
+	if r.URL.Query().Get("deploy") == "1" && plan.Effect != "none" {
+		var op store.Operation
+		if plan.Effect == "routes" && v.DeployedRevision != 0 {
+			op, err = s.startRoutesOnly(r, v)
+		} else {
+			op, err = s.startDeploy(r, v, v.Revision, "deploy")
+		}
+		if err != nil {
+			return err
+		}
+		resp["operation"] = op
+	}
+	writeJSON(w, 200, resp)
+	return nil
+}
+
+func (s *Server) revisions(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	revs, err := s.st.Revisions(r.Context(), v.ID)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"current": v.Revision, "deployed": v.DeployedRevision, "revisions": revs})
+	return nil
+}
+
+func (s *Server) composeFile(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	f, err := s.eng.ComposeFile(r.Context(), v)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, f)
+	return nil
+}
+
+// ---- operations that change services ----
+
+func (s *Server) startDeploy(r *http.Request, v store.Service, rev int, kind string) (store.Operation, error) {
+	sp, err := s.st.Spec(r.Context(), v.ID, rev)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	return s.runner.Start(r.Context(), ops.Request{
+		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: actor(r), Revision: rev,
+		Steps: engine.DeploySteps(sp), IdemKey: r.Header.Get("Idempotency-Key"),
+	}, func(ctx context.Context, rep *ops.Reporter) error {
+		if kind == "rebuild" {
+			ctx = engine.WithNoCache(ctx)
+		}
+		return s.eng.Deploy(ctx, rep, v, sp, rev)
+	})
+}
+
+// startRoutesOnly applies a domain-only change without touching containers.
+func (s *Server) startRoutesOnly(r *http.Request, v store.Service) (store.Operation, error) {
+	return s.runner.Start(r.Context(), ops.Request{
+		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "update routes", Actor: actor(r), Revision: v.Revision,
+		Steps: []string{"Update routes"}, IdemKey: r.Header.Get("Idempotency-Key"),
+	}, func(ctx context.Context, rep *ops.Reporter) error {
+		rep.Step("Update routes")
+		if err := s.st.MarkDeployed(ctx, v.ID, v.Revision, v.LiveImage); err != nil {
+			return err
+		}
+		return s.eng.SyncRoutes(ctx)
+	})
+}
+
+func (s *Server) deploy(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	kind := "deploy"
+	if r.URL.Query().Get("rebuild") == "1" {
+		kind = "rebuild"
+	}
+	op, err := s.startDeploy(r, v, v.Revision, kind)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, op)
+	return nil
+}
+
+// rollback re-applies an earlier revision as a new one, so history only
+// ever moves forward and the rollback itself can be rolled back.
+func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Revision int `json:"revision"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.Revision == 0 {
+		body.Revision = v.DeployedRevision - 1
+	}
+	old, err := s.st.Spec(r.Context(), v.ID, body.Revision)
+	if err != nil {
+		return errf(404, "not_found", "list revisions with GET /services/{id}/revisions", "revision %d not found", body.Revision)
+	}
+	if busy := s.runner.Busy(v.ID); busy != "" {
+		op, _ := s.st.Op(r.Context(), busy)
+		return &ops.BusyError{Op: op}
+	}
+	v, err = s.st.UpdateSpec(r.Context(), v.ID, 0, actor(r)+fmt.Sprintf(" (rollback to r%d)", body.Revision), old)
+	if err != nil {
+		return err
+	}
+	op, err := s.startDeploy(r, v, v.Revision, fmt.Sprintf("rollback to r%d", body.Revision))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, op)
+	return nil
+}
+
+func (s *Server) lifecycle(kind string) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.loadService(r.Context(), r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if v.DeployedRevision == 0 {
+			return errf(409, "not_deployed", "deploy it first", "%s has never been deployed", v.Name)
+		}
+		sp, err := s.st.Spec(r.Context(), v.ID, v.DeployedRevision)
+		if err != nil {
+			return err
+		}
+		deployed := v
+		deployed.Spec = sp
+		op, err := s.runner.Start(r.Context(), ops.Request{
+			ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: actor(r), IdemKey: r.Header.Get("Idempotency-Key"),
+		}, func(ctx context.Context, rep *ops.Reporter) error {
+			switch kind {
+			case "stop":
+				return s.eng.Stop(ctx, rep, deployed, sp)
+			case "start":
+				return s.eng.Start(ctx, rep, deployed, sp)
+			default:
+				return s.eng.Restart(ctx, rep, deployed, sp)
+			}
+		})
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 202, op)
+		return nil
+	}
+}
+
+func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	purge := r.URL.Query().Get("purge") == "1"
+	op, err := s.runner.Start(r.Context(), ops.Request{
+		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor(r), IdemKey: r.Header.Get("Idempotency-Key"),
+	}, func(ctx context.Context, rep *ops.Reporter) error {
+		if err := s.eng.Remove(ctx, rep, v, v.Spec, purge); err != nil {
+			return err
+		}
+		if err := s.st.DeleteService(ctx, v.ID); err != nil {
+			return err
+		}
+		return s.eng.SyncRoutes(ctx)
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, op)
+	return nil
+}
+
+// ---- reads ----
+
+func (s *Server) serviceLogs(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	if tail <= 0 || tail > 5000 {
+		tail = 200
+	}
+	follow := r.URL.Query().Get("follow") == "1"
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	fw := &flushWriter{w: w}
+	if f, ok := w.(http.Flusher); ok {
+		fw.f = f
+	}
+	if err := s.eng.Logs(r.Context(), v, tail, follow, fw); err != nil && r.Context().Err() == nil {
+		if fw.n == 0 {
+			return errf(409, "no_logs", "deploy the service first", "%s", err.Error())
+		}
+		fmt.Fprintf(fw, "\n[passify] log stream ended: %v\n", err)
+	}
+	return nil
+}
+
+type flushWriter struct {
+	w io.Writer
+	f http.Flusher
+	n int
+}
+
+func (f *flushWriter) Write(b []byte) (int, error) {
+	n, err := f.w.Write(b)
+	f.n += n
+	if f.f != nil {
+		f.f.Flush()
+	}
+	return n, err
+}
+
+func (s *Server) listOps(w http.ResponseWriter, r *http.Request) error {
+	svc := r.URL.Query().Get("service")
+	if svc != "" {
+		v, err := s.loadService(r.Context(), svc)
+		if err != nil {
+			return err
+		}
+		svc = v.ID
+	}
+	f := store.OpFilter{ServiceID: svc}
+	if ref := r.URL.Query().Get("project"); ref != "" {
+		p, err := s.st.Project(r.Context(), ref)
+		if err != nil {
+			return err
+		}
+		f.ProjectID = p.ID
+	}
+	f.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	out, err := s.st.Ops(r.Context(), f, limit)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) getOp(w http.ResponseWriter, r *http.Request) error {
+	op, err := s.st.Op(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, op)
+	return nil
+}
+
+func (s *Server) opLogs(w http.ResponseWriter, r *http.Request) error {
+	after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	lines, err := s.st.Logs(r.Context(), r.PathValue("id"), after)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, lines)
+	return nil
+}
+
+func (s *Server) cancelOp(w http.ResponseWriter, r *http.Request) error {
+	op, err := s.st.Op(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if !s.runner.Cancel(op.ID) {
+		return errf(409, "not_running", "", "operation %s is %s", op.ID, op.State)
+	}
+	writeJSON(w, 202, map[string]any{"cancelling": op.ID})
+	return nil
+}
+
+func (s *Server) routes(w http.ResponseWriter, r *http.Request) error {
+	rs, err := s.eng.Routes(r.Context())
+	if err != nil {
+		return err
+	}
+	if rs == nil {
+		rs = []proxy.Route{}
+	}
+	writeJSON(w, 200, rs)
+	return nil
+}
+
+func target(v store.Service) string { return v.Project + "." + v.Environment + "." + v.Name }
+
+// servers lists the machines Passify manages. Today that is the local
+// Docker host; remote servers will join this list.
+func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
+	info, err := s.eng.ServerInfo(r.Context())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, []any{info})
+	return nil
+}
+
+// events is a Server-Sent Events stream of operation updates and log
+// lines: the panel's live view, and an agent's way to wait for a deploy.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
+	f, ok := w.(http.Flusher)
+	if !ok {
+		return errf(500, "internal", "", "streaming unsupported")
+	}
+	filter := r.URL.Query().Get("service")
+	opFilter := r.URL.Query().Get("operation")
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(200)
+	fmt.Fprint(w, ": connected\n\n")
+	f.Flush()
+
+	ch, cancel := s.hub.Subscribe()
+	defer cancel()
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return nil
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+			f.Flush()
+		case e, ok := <-ch:
+			if !ok {
+				return nil
+			}
+			if filter != "" && e.ServiceID != filter {
+				continue
+			}
+			if opFilter != "" && e.OpID != opFilter && (e.Op == nil || e.Op.ID != opFilter) {
+				continue
+			}
+			b, _ := json.Marshal(e)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.Type, b)
+			f.Flush()
+		}
+	}
+}

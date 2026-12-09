@@ -1,0 +1,124 @@
+package mcp
+
+import (
+	"sort"
+	"strings"
+)
+
+// Route is one API endpoint, for the search tool. routes_test.go checks this
+// list against internal/api so it cannot drift.
+type Route struct {
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Description string `json:"description"`
+	Destructive bool   `json:"destructive,omitempty"`
+}
+
+// Routes is every authenticated API route an agent may call. {id} accepts a
+// service id or "project.environment.name"; {ref} a project id or name.
+var Routes = []Route{
+	{"GET", "/api/v1/health", "Liveness check; needs no token.", false},
+	{"GET", "/api/v1/auth/session", "Panel sign-in state (cookie sessions; agents use the bearer token).", false},
+
+	{"GET", "/api/v1/projects", "List projects with their environments.", false},
+	{"POST", "/api/v1/projects", `Create a project (gets a "production" environment). Body {"name"}.`, false},
+	{"GET", "/api/v1/projects/{ref}", "One project with all its services (spec + live status).", false},
+	{"DELETE", "/api/v1/projects/{ref}", "Delete an empty project. Fails while it still has services.", true},
+	{"POST", "/api/v1/projects/{ref}/environments", `Add an environment to a project. Body {"name"}.`, false},
+	{"GET", "/api/v1/projects/{ref}/activity", "A project's activity feed: who changed or deployed what, when.", false},
+	{"GET", "/api/v1/projects/{ref}/environments/{env}/variables", "Shared variables of an environment (used by services as ${{env.NAME}}) and which services use each.", false},
+	{"PUT", "/api/v1/projects/{ref}/environments/{env}/variables", `Replace an environment's shared variables. Body {"vars":{...},"revision"?}. Returns which services to redeploy.`, false},
+
+	{"GET", "/api/v1/services", "List services with spec and live status. Query: project, environment.", false},
+	{"POST", "/api/v1/services", `Create a service. Body {"project","environment"?,"name","spec","deploy"?}.`, false},
+	{"GET", "/api/v1/services/{id}", "One service: spec, live status, pending changes, running operation.", false},
+	{"POST", "/api/v1/services/{id}/plan", `Preview a spec change without saving it: returns the diff and its effect. Body {"spec"}.`, false},
+	{"PUT", "/api/v1/services/{id}/spec", `Save a new spec revision; ?deploy=1 deploys it. Body {"revision","spec"}; revision guards concurrent edits.`, false},
+	{"GET", "/api/v1/services/{id}/revisions", "Spec history: every revision, which is current and which is deployed.", false},
+	{"GET", "/api/v1/services/{id}/compose", "The generated docker compose file for a service.", false},
+	{"GET", "/api/v1/services/{id}/references", "The ${{...}} references in a service's variables and build args, and whether each resolves (no values).", false},
+	{"POST", "/api/v1/services/{id}/deploy", "Deploy the current revision; ?rebuild=1 builds without cache. Returns an operation.", false},
+	{"POST", "/api/v1/services/{id}/rename", `Rename a service. Body {"name"}. A deployed one is redeployed under the new name (its operation is returned); refused for compose services and while another service uses ${{old.…}}.`, false},
+	{"POST", "/api/v1/services/{id}/rollback", `Re-apply an earlier revision as a new one and deploy it. Body {"revision"} (default: the one before the deployed one).`, false},
+	{"POST", "/api/v1/services/{id}/stop", "Stop a deployed service's containers. Returns an operation.", false},
+	{"POST", "/api/v1/services/{id}/start", "Start a stopped service. Returns an operation.", false},
+	{"POST", "/api/v1/services/{id}/restart", "Restart a deployed service's containers. Returns an operation.", false},
+	{"DELETE", "/api/v1/services/{id}", "DESTRUCTIVE: remove a service and its containers; ?purge=1 also deletes its volumes (data loss).", true},
+	{"GET", "/api/v1/services/{id}/logs", "Container logs as plain text. Query: tail (default 200, max 5000).", false},
+	{"GET", "/api/v1/services/{id}/stats", "Resource usage (CPU, memory, …) per container, sampled now.", false},
+	{"GET", "/api/v1/services/{id}/volumes", "A service's Docker volumes.", false},
+	{"GET", "/api/v1/services/{id}/containers", "A service's containers with state, health and image.", false},
+	{"GET", "/api/v1/services/{id}/terminal", "WebSocket shell into a container (not usable through call).", false},
+
+	{"GET", "/api/v1/operations", "Recent operations (deploys, restarts, …). Query: service, project, limit.", false},
+	{"GET", "/api/v1/operations/{id}", "One operation: state (queued, running, succeeded, failed), steps, error, actor.", false},
+	{"GET", "/api/v1/operations/{id}/logs", "An operation's log lines. Query: after (line number) to page.", false},
+	{"POST", "/api/v1/operations/{id}/cancel", "Cancel a running operation.", false},
+
+	{"GET", "/api/v1/routes", "Every proxy route Caddy serves.", false},
+	{"GET", "/api/v1/certificates", "TLS certificates Caddy holds.", false},
+	{"GET", "/api/v1/servers", "Machines Passify manages (today: the local Docker host) with resources.", false},
+	{"GET", "/api/v1/system", "Passify itself: version, platform, whether it can update itself, the last update.", false},
+	{"PUT", "/api/v1/system/panel-domain", `Give the panel its own domain, routed by the proxy (and the tunnel). Body {"host"}; "" removes it.`, false},
+	{"GET", "/api/v1/system/release", "Whether a newer Passify release is on GitHub. Query: fresh=1.", false},
+	{"PUT", "/api/v1/system/release-repo", `The GitHub repository releases come from. Body {"repo": "owner/name"}; "" = default.`, false},
+	{"POST", "/api/v1/system/update", `Install a new passifyd and restart. Body: the binary (application/octet-stream) or {"url","sha256"?}. Running operations block it.`, false},
+	{"GET", "/api/v1/events", "Server-Sent Events stream of operation updates and log lines (not usable through call).", false},
+
+	{"GET", "/api/v1/dns", "DNS overview: provider connections, the public address records point at, and per-host status.", false},
+	{"POST", "/api/v1/dns/connections", `Connect a DNS provider. Body {"provider":"cloudflare","name","token"}.`, false},
+	{"DELETE", "/api/v1/dns/connections/{id}", "Disconnect a DNS provider. Passify stops managing its records.", true},
+	{"PUT", "/api/v1/dns/address", `Set the public IPs records point at. Body {"ipv4","ipv6"}.`, false},
+	{"POST", "/api/v1/dns/address/detect", "Detect this server's public IPs.", false},
+	{"POST", "/api/v1/dns/sync", "Apply DNS records for every domain now.", false},
+	{"POST", "/api/v1/dns/takeover", `DESTRUCTIVE: overwrite an existing DNS record Passify did not create so it points here. Body {"host"}.`, true},
+	{"GET", "/api/v1/dns/tunnel", "Cloudflare Tunnel state: status, edge connections, hosts served through it.", false},
+	{"POST", "/api/v1/dns/tunnel", `Create a Cloudflare Tunnel for a DNS connection and start cloudflared; that account's domains move to it. Body {"connectionId","name"?}.`, false},
+	{"POST", "/api/v1/dns/tunnel/agent", "Make sure the cloudflared container is running with the current tunnel token.", false},
+	{"DELETE", "/api/v1/dns/tunnel", "Stop cloudflared and delete the tunnel; domains go back to A records (needs the public IP set).", true},
+	{"GET", "/api/v1/dns/zones/{zone}/records", "Every DNS record in a connected zone, marking the ones Passify made.", false},
+	{"DELETE", "/api/v1/dns/zones/{zone}/records/{id}", "DESTRUCTIVE: delete one DNS record from a connected zone, even one Passify didn't make.", true},
+
+	{"GET", "/api/v1/github", "GitHub App connection state, with the push webhook's (hook). Query: fresh=1 to ask GitHub again.", false},
+	{"POST", "/api/v1/github/manifest", "Start creating the GitHub App (manifest flow).", false},
+	{"POST", "/api/v1/github/connect", "Finish connecting the GitHub App.", false},
+	{"GET", "/api/v1/github/repos", "Repositories the GitHub App can read.", false},
+	{"GET", "/api/v1/github/detect", "Detect how to build a repository (Dockerfile, compose, …). Query: repo, branch.", false},
+	{"PUT", "/api/v1/github/webhook", "Point the GitHub App's push webhook at this Passify. Body: {publicUrl?}, default the panel domain. GitHub's own settings still need Active ticked (app page), then the Push event (Permissions & events, shown only once Active): the answer's hook gives the links.", false},
+	{"DELETE", "/api/v1/github", "Disconnect the GitHub App. Private repositories stop building.", true},
+}
+
+// SearchRoutes ranks routes by how many query words appear in their method,
+// path or description. An empty query lists everything.
+func SearchRoutes(query string) []Route {
+	words := strings.Fields(strings.ToLower(query))
+	type scored struct {
+		r Route
+		n int
+		i int
+	}
+	var hits []scored
+	for i, r := range Routes {
+		hay := strings.ToLower(r.Method + " " + r.Path + " " + r.Description)
+		n := 0
+		for _, w := range words {
+			if strings.Contains(hay, w) {
+				n++
+			}
+		}
+		if len(words) == 0 || n > 0 {
+			hits = append(hits, scored{r, n, i})
+		}
+	}
+	sort.SliceStable(hits, func(a, b int) bool {
+		if hits[a].n != hits[b].n {
+			return hits[a].n > hits[b].n
+		}
+		return hits[a].i < hits[b].i
+	})
+	out := make([]Route, len(hits))
+	for i, h := range hits {
+		out[i] = h.r
+	}
+	return out
+}

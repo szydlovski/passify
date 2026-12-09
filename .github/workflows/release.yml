@@ -1,0 +1,58 @@
+# Publishes a Passify release when a version tag is pushed:
+#   git tag v0.2.0 && git push origin v0.2.0
+# Each release carries passifyd-linux-<arch> (panel inside) with its .sha256,
+# which running Passify servers check for and install (Server → Passify).
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build the panel
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Build binaries
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -tags embedpanel \
+              -ldflags "-s -w -X main.version=$VERSION" -o dist/passifyd-linux-$ARCH ./cmd/passifyd
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
+              -ldflags "-s -w" -o dist/passify-mcp-linux-$ARCH ./cmd/passify-mcp
+          done
+          for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
+          ./dist/passifyd-linux-amd64 --version
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Passify ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

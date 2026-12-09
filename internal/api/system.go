@@ -1,0 +1,250 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Passify updates itself by replacing its own binary and exiting; systemd
+// starts the new one. If the new one keeps failing, the passify-rollback
+// unit (installed by scripts/install.sh) puts the previous binary back.
+
+const keyUpdate = "system.update"
+
+// UpdateRecord is the last update, shown on the Server page.
+type UpdateRecord struct {
+	From    string    `json:"from"`
+	To      string    `json:"to"`
+	Actor   string    `json:"actor"`
+	Source  string    `json:"source"` // "upload" or the URL
+	SHA256  string    `json:"sha256"`
+	State   string    `json:"state"` // restarting, done, rolled_back
+	At      time.Time `json:"at"`
+	DoneAt  time.Time `json:"doneAt,omitzero"`
+	Message string    `json:"message,omitempty"`
+}
+
+type systemInfo struct {
+	Version    string        `json:"version"`
+	OS         string        `json:"os"`
+	Arch       string        `json:"arch"`
+	StartedAt  time.Time     `json:"startedAt"`
+	Binary     string        `json:"binary"`
+	Systemd    bool          `json:"systemd"` // started by systemd, so it can update itself
+	CanUpdate  bool          `json:"canUpdate"`
+	Why        string        `json:"why,omitempty"` // why it can't
+	LastUpdate *UpdateRecord `json:"lastUpdate,omitempty"`
+	// PanelDomain is the panel's own domain, routed by the proxy.
+	PanelDomain string `json:"panelDomain,omitempty"`
+	// PanelDomainBlocked says why a panel domain can't work here.
+	PanelDomainBlocked string `json:"panelDomainBlocked,omitempty"`
+}
+
+func (s *Server) systemInfo(ctx context.Context) systemInfo {
+	exe, _ := os.Executable()
+	info := systemInfo{Version: s.version, OS: runtime.GOOS, Arch: runtime.GOARCH, StartedAt: s.started, Binary: exe,
+		Systemd: os.Getenv("INVOCATION_ID") != ""}
+	switch {
+	case runtime.GOOS != "linux":
+		info.Why = "self-update runs on Linux servers; rebuild and restart passifyd here"
+	case !info.Systemd:
+		info.Why = "passifyd isn't running under systemd, so nothing would start the new version"
+	default:
+		info.CanUpdate = true
+	}
+	var rec UpdateRecord
+	if raw, err := s.st.Setting(ctx, keyUpdate); err == nil && json.Unmarshal(raw, &rec) == nil && rec.To != "" {
+		info.LastUpdate = &rec
+	}
+	info.PanelDomain = s.eng.PanelHost(ctx)
+	if err := s.eng.PanelReachable(); err != nil {
+		info.PanelDomainBlocked = err.Error()
+	}
+	return info
+}
+
+// setPanelDomain gives the panel a domain of its own (or removes it):
+// PUT /api/v1/system/panel-domain {"host": "passify.example.com"}, "" removes.
+func (s *Server) setPanelDomain(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Host string `json:"host"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	host := strings.ToLower(strings.TrimSpace(req.Host))
+	if host != "" {
+		if !hostRe.MatchString(host) {
+			return errf(400, "invalid", "", "%q isn't a domain name", req.Host)
+		}
+		if o, ok := s.eng.PanelClash(r.Context(), host); ok {
+			return errf(409, "domain_taken", "pick another name, or remove it from that service first",
+				"%s is already routed to %s.%s.%s", host, o.Project, o.Environment, o.Name)
+		}
+	}
+	if _, err := s.eng.SetPanelDomain(r.Context(), host); err != nil {
+		return errf(400, "invalid", "", "%v", err)
+	}
+	s.log.Info("panel domain set", "host", host, "by", actor(r))
+	s.notify("dns")
+	writeJSON(w, 200, s.systemInfo(r.Context()))
+	return nil
+}
+
+var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+func (s *Server) getSystem(w http.ResponseWriter, r *http.Request) error {
+	writeJSON(w, 200, s.systemInfo(r.Context()))
+	return nil
+}
+
+// FinishUpdate runs at boot: an update that was restarting is now done (or
+// was rolled back, if this isn't the version it installed).
+func (s *Server) FinishUpdate(ctx context.Context) {
+	// This binary started, so whatever is installed now works: the
+	// rollback unit must not swap it out on a later, unrelated failure.
+	if exe, err := os.Executable(); err == nil {
+		_ = os.Remove(exe + ".pending")
+	}
+	raw, err := s.st.Setting(ctx, keyUpdate)
+	if err != nil {
+		return
+	}
+	var rec UpdateRecord
+	if json.Unmarshal(raw, &rec) != nil || rec.State != "restarting" {
+		return
+	}
+	rec.DoneAt = time.Now().UTC()
+	if s.version == rec.To {
+		rec.State, rec.Message = "done", "now running "+rec.To
+	} else {
+		rec.State, rec.Message = "rolled_back", fmt.Sprintf("%s didn't start; back on %s", rec.To, s.version)
+	}
+	b, _ := json.Marshal(rec)
+	_ = s.st.SetSetting(ctx, keyUpdate, b)
+	s.log.Info("update finished", "state", rec.State, "from", rec.From, "to", rec.To)
+}
+
+// update installs a new passifyd: the request body is the binary
+// (application/octet-stream), or JSON {"release": "latest" | "x.y.z"} (from
+// the release repository, checksum verified), or {"url", "sha256"}.
+func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
+	info := s.systemInfo(r.Context())
+	if !info.CanUpdate {
+		return errf(409, "cannot_update", "", "%s", info.Why)
+	}
+	if n := s.runner.Running(); n > 0 {
+		return errf(409, "busy", "wait for running operations to finish", "%d operation(s) running", n)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exe, _ = filepath.EvalSymlinks(exe)
+	next := exe + ".new"
+	src := "upload"
+	var body io.Reader = r.Body
+	wantSum := ""
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var req struct{ URL, SHA256, Release string }
+		if err := readJSON(r, &req); err != nil {
+			return err
+		}
+		if req.Release != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+			defer cancel()
+			rc, url, sum, err := s.releaseSource(ctx, req.Release)
+			if err != nil {
+				return errf(502, "release", "", "%s", err)
+			}
+			defer rc.Close()
+			body, src, wantSum = rc, url, sum
+			goto write
+		}
+		if !strings.HasPrefix(req.URL, "https://") && !strings.HasPrefix(req.URL, "http://") {
+			return errf(400, "invalid", "", "url must be http(s)")
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		dl, _ := http.NewRequestWithContext(ctx, "GET", req.URL, nil)
+		resp, err := http.DefaultClient.Do(dl)
+		if err != nil {
+			return errf(502, "download", "", "download: %s", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return errf(502, "download", "", "download: %s", resp.Status)
+		}
+		body, src, wantSum = resp.Body, req.URL, strings.ToLower(req.SHA256)
+	}
+write:
+	f, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, 512<<20))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(next)
+		return err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if wantSum != "" && wantSum != sum {
+		os.Remove(next)
+		return errf(400, "checksum", "", "sha256 is %s, expected %s", sum, wantSum)
+	}
+	if n < 1<<20 {
+		os.Remove(next)
+		return errf(400, "invalid", "", "that's %d bytes; a passifyd binary is much bigger", n)
+	}
+	// The new binary must run and say which version it is.
+	vctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, next, "--version").Output()
+	ver := strings.TrimSpace(string(out))
+	if err != nil || ver == "" {
+		os.Remove(next)
+		return errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
+	}
+	if err := os.Rename(exe, exe+".prev"); err != nil {
+		os.Remove(next)
+		return err
+	}
+	if err := os.Rename(next, exe); err != nil {
+		_ = os.Rename(exe+".prev", exe)
+		return err
+	}
+	// Marks the new binary as unproven until it boots (FinishUpdate removes
+	// it). passify-rollback.service only restores .prev while it exists.
+	_ = os.WriteFile(exe+".pending", []byte(ver+"\n"), 0o644)
+	rec := UpdateRecord{From: s.version, To: ver, Actor: actor(r), Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
+	b, _ := json.Marshal(rec)
+	if err := s.st.SetSetting(r.Context(), keyUpdate, b); err != nil {
+		return err
+	}
+	s.log.Info("update installed, restarting", "from", s.version, "to", ver, "by", rec.Actor)
+	writeJSON(w, 202, rec)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		os.Exit(0) // systemd (Restart=always) starts the new binary
+	}()
+	return nil
+}

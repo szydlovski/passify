@@ -1,0 +1,615 @@
+// Package store keeps Passify's state in one SQLite file.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"passify/internal/secret"
+	"passify/internal/spec"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("already exists")
+)
+
+type Store struct {
+	db  *sql.DB
+	box *secret.Box
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS environments (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(project_id, name));
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY, env_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, kind TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1, deployed_revision INTEGER NOT NULL DEFAULT 0,
+  live_image TEXT NOT NULL DEFAULT '', desired TEXT NOT NULL DEFAULT 'running',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(env_id, name));
+CREATE TABLE IF NOT EXISTS service_specs (
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL, sealed TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(service_id, revision));
+CREATE TABLE IF NOT EXISTS operations (
+  id TEXT PRIMARY KEY, service_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+  steps TEXT NOT NULL DEFAULT '[]', error TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0, idem_key TEXT UNIQUE,
+  created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS operations_service ON operations(service_id, created_at);
+CREATE TABLE IF NOT EXISTS op_logs (
+  op_id TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, line TEXT NOT NULL,
+  PRIMARY KEY(op_id, seq));
+CREATE TABLE IF NOT EXISTS env_vars (
+  env_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL, sealed TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(env_id, revision));
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`
+
+func Open(path string, box *secret.Box) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite: one writer; keeps ordering simple
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	// Additive migrations: ignore "duplicate column" on databases that have them.
+	for _, m := range []string{
+		`ALTER TABLE operations ADD COLUMN target TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE operations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
+	}
+	// Backfill operations recorded before target/project_id existed.
+	_, _ = db.Exec(`UPDATE operations SET
+		project_id = (SELECT e.project_id FROM services s JOIN environments e ON e.id=s.env_id WHERE s.id=operations.service_id),
+		target = (SELECT p.name||'.'||e.name||'.'||s.name FROM services s JOIN environments e ON e.id=s.env_id
+		          JOIN projects p ON p.id=e.project_id WHERE s.id=operations.service_id)
+		WHERE target='' AND service_id IN (SELECT id FROM services)`)
+	// Operations that were running when the daemon died can never finish.
+	_, _ = db.Exec(`UPDATE operations SET state='failed', error='interrupted: daemon restarted', finished_at=?
+	                WHERE state IN ('queued','running')`, now())
+	return &Store{db: db, box: box}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// NewID returns ids like "svc_k3j9x2m4qa": readable in logs and URLs.
+func NewID(prefix string) string {
+	const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"
+	b := make([]byte, 10)
+	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return prefix + "_" + string(b)
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// ---- projects & environments ----
+
+type Project struct {
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	CreatedAt    string        `json:"createdAt"`
+	Environments []Environment `json:"environments,omitempty"`
+}
+
+type Environment struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func (s *Store) CreateProject(ctx context.Context, name string) (Project, error) {
+	p := Project{ID: NewID("prj"), Name: name, CreatedAt: now()}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO projects(id,name,created_at) VALUES(?,?,?)`, p.ID, p.Name, p.CreatedAt); err != nil {
+		if isUnique(err) {
+			return p, ErrConflict
+		}
+		return p, err
+	}
+	env := Environment{ID: NewID("env"), ProjectID: p.ID, Name: "production", CreatedAt: p.CreatedAt}
+	if _, err := tx.Exec(`INSERT INTO environments(id,project_id,name,created_at) VALUES(?,?,?,?)`,
+		env.ID, env.ProjectID, env.Name, env.CreatedAt); err != nil {
+		return p, err
+	}
+	p.Environments = []Environment{env}
+	return p, tx.Commit()
+}
+
+func (s *Store) Projects(ctx context.Context) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,created_at FROM projects ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Environments, err = s.Environments(ctx, out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Project looks a project up by id or by name.
+func (s *Store) Project(ctx context.Context, ref string) (Project, error) {
+	var p Project
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,created_at FROM projects WHERE id=? OR name=?`, ref, ref).
+		Scan(&p.ID, &p.Name, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	p.Environments, err = s.Environments(ctx, p.ID)
+	return p, err
+}
+
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) Environments(ctx context.Context, projectID string) ([]Environment, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,created_at FROM environments WHERE project_id=? ORDER BY created_at`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Environment
+	for rows.Next() {
+		var e Environment
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateEnvironment(ctx context.Context, projectID, name string) (Environment, error) {
+	e := Environment{ID: NewID("env"), ProjectID: projectID, Name: name, CreatedAt: now()}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO environments(id,project_id,name,created_at) VALUES(?,?,?,?)`,
+		e.ID, e.ProjectID, e.Name, e.CreatedAt)
+	if isUnique(err) {
+		return e, ErrConflict
+	}
+	return e, err
+}
+
+// ---- services ----
+
+type Service struct {
+	ID               string        `json:"id"`
+	EnvID            string        `json:"environmentId"`
+	ProjectID        string        `json:"projectId"`
+	Project          string        `json:"project"`
+	Environment      string        `json:"environment"`
+	Name             string        `json:"name"`
+	Kind             spec.Kind     `json:"kind"`
+	Revision         int           `json:"revision"`
+	DeployedRevision int           `json:"deployedRevision"`
+	LiveImage        string        `json:"liveImage,omitempty"`
+	Desired          string        `json:"desired"` // running | stopped
+	CreatedAt        string        `json:"createdAt"`
+	UpdatedAt        string        `json:"updatedAt"`
+	Spec             *spec.Service `json:"spec,omitempty"`
+}
+
+const serviceCols = `s.id,s.env_id,e.project_id,p.name,e.name,s.name,s.kind,s.revision,s.deployed_revision,
+	s.live_image,s.desired,s.created_at,s.updated_at`
+const serviceFrom = ` FROM services s JOIN environments e ON e.id=s.env_id JOIN projects p ON p.id=e.project_id`
+
+func scanService(r interface{ Scan(...any) error }) (Service, error) {
+	var v Service
+	err := r.Scan(&v.ID, &v.EnvID, &v.ProjectID, &v.Project, &v.Environment, &v.Name, &v.Kind, &v.Revision,
+		&v.DeployedRevision, &v.LiveImage, &v.Desired, &v.CreatedAt, &v.UpdatedAt)
+	return v, err
+}
+
+func (s *Store) CreateService(ctx context.Context, envID, name, actor string, sp *spec.Service) (Service, error) {
+	ts := now()
+	id := NewID("svc")
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Service{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO services(id,env_id,name,kind,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+		id, envID, name, sp.Kind, ts, ts); err != nil {
+		if isUnique(err) {
+			return Service{}, ErrConflict
+		}
+		return Service{}, err
+	}
+	if err := s.putSpec(tx, id, 1, actor, sp); err != nil {
+		return Service{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Service{}, err
+	}
+	return s.Service(ctx, id)
+}
+
+func (s *Store) putSpec(tx *sql.Tx, id string, rev int, actor string, sp *spec.Service) error {
+	raw, err := json.Marshal(sp)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO service_specs(service_id,revision,sealed,actor,created_at) VALUES(?,?,?,?,?)`,
+		id, rev, s.box.Seal(raw), actor, now())
+	return err
+}
+
+// UpdateSpec stores sp as a new revision, unless it equals the current one.
+// expectRev guards against overwriting someone else's edit (0 = don't check).
+func (s *Store) UpdateSpec(ctx context.Context, id string, expectRev int, actor string, sp *spec.Service) (Service, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Service{}, err
+	}
+	defer tx.Rollback()
+	var rev int
+	if err := tx.QueryRow(`SELECT revision FROM services WHERE id=?`, id).Scan(&rev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Service{}, ErrNotFound
+		}
+		return Service{}, err
+	}
+	if expectRev != 0 && expectRev != rev {
+		return Service{}, fmt.Errorf("%w: spec is at revision %d, you edited %d", ErrStale, rev, expectRev)
+	}
+	if err := s.putSpec(tx, id, rev+1, actor, sp); err != nil {
+		return Service{}, err
+	}
+	if _, err := tx.Exec(`UPDATE services SET revision=?, updated_at=? WHERE id=?`, rev+1, now(), id); err != nil {
+		return Service{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Service{}, err
+	}
+	return s.Service(ctx, id)
+}
+
+var ErrStale = errors.New("stale revision")
+
+// Service returns a service with its current spec.
+// RenameService changes a service's name; ErrConflict when its environment
+// has one by that name already.
+func (s *Store) RenameService(ctx context.Context, id, name string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE services SET name=?, updated_at=? WHERE id=?`, name, now(), id)
+	if isUnique(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) Service(ctx context.Context, id string) (Service, error) {
+	v, err := scanService(s.db.QueryRowContext(ctx, `SELECT `+serviceCols+serviceFrom+` WHERE s.id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	v.Spec, err = s.Spec(ctx, id, v.Revision)
+	return v, err
+}
+
+// ServiceByPath resolves "project/env/name".
+func (s *Store) ServiceByPath(ctx context.Context, project, env, name string) (Service, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT s.id`+serviceFrom+` WHERE p.name=? AND e.name=? AND s.name=?`,
+		project, env, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Service{}, ErrNotFound
+	}
+	if err != nil {
+		return Service{}, err
+	}
+	return s.Service(ctx, id)
+}
+
+func (s *Store) Spec(ctx context.Context, id string, rev int) (*spec.Service, error) {
+	var sealed string
+	err := s.db.QueryRowContext(ctx, `SELECT sealed FROM service_specs WHERE service_id=? AND revision=?`, id, rev).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.box.Unseal(sealed)
+	if err != nil {
+		return nil, fmt.Errorf("unseal spec %s@%d: %w", id, rev, err)
+	}
+	var sp spec.Service
+	return &sp, json.Unmarshal(raw, &sp)
+}
+
+type Revision struct {
+	Revision  int    `json:"revision"`
+	Actor     string `json:"actor"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func (s *Store) Revisions(ctx context.Context, id string) ([]Revision, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT revision,actor,created_at FROM service_specs WHERE service_id=? ORDER BY revision DESC`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		var r Revision
+		if err := rows.Scan(&r.Revision, &r.Actor, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ServiceFilter narrows Services; empty fields match everything.
+type ServiceFilter struct{ ProjectID, EnvID string }
+
+// Services lists services without their specs; use Service for one spec.
+func (s *Store) Services(ctx context.Context, f ServiceFilter) ([]Service, error) {
+	q := `SELECT ` + serviceCols + serviceFrom + ` WHERE (?='' OR e.project_id=?) AND (?='' OR s.env_id=?) ORDER BY p.name, e.name, s.name`
+	rows, err := s.db.QueryContext(ctx, q, f.ProjectID, f.ProjectID, f.EnvID, f.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Service
+	for rows.Next() {
+		v, err := scanService(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// AllWithSpecs returns every service with its deployed spec, which is what
+// the proxy routes must reflect (not unapplied edits).
+func (s *Store) AllDeployed(ctx context.Context) ([]Service, error) {
+	all, err := s.Services(ctx, ServiceFilter{})
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, v := range all {
+		if v.DeployedRevision == 0 {
+			continue
+		}
+		if v.Spec, err = s.Spec(ctx, v.ID, v.DeployedRevision); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *Store) MarkDeployed(ctx context.Context, id string, rev int, image string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE services SET deployed_revision=?, live_image=?, desired='running', updated_at=? WHERE id=?`,
+		rev, image, now(), id)
+	return err
+}
+
+func (s *Store) SetDesired(ctx context.Context, id, desired string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE services SET desired=?, updated_at=? WHERE id=?`, desired, now(), id)
+	return err
+}
+
+func (s *Store) DeleteService(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM services WHERE id=?`, id)
+	return err
+}
+
+// ---- operations ----
+
+type Step struct {
+	Name     string `json:"name"`
+	State    string `json:"state"` // pending, running, done, failed, skipped
+	Started  string `json:"startedAt,omitempty"`
+	Finished string `json:"finishedAt,omitempty"`
+}
+
+type Operation struct {
+	ID         string `json:"id"`
+	ServiceID  string `json:"serviceId"`
+	ProjectID  string `json:"projectId"`
+	Target     string `json:"target"` // "project.environment.service", kept after deletes
+	Kind       string `json:"kind"`
+	State      string `json:"state"` // queued, running, succeeded, failed
+	Steps      []Step `json:"steps"`
+	Error      string `json:"error,omitempty"`
+	Actor      string `json:"actor"`
+	Revision   int    `json:"revision,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+}
+
+const opCols = `id,service_id,project_id,target,kind,state,steps,error,actor,revision,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')`
+
+func scanOp(r interface{ Scan(...any) error }) (Operation, error) {
+	var o Operation
+	var steps string
+	err := r.Scan(&o.ID, &o.ServiceID, &o.ProjectID, &o.Target, &o.Kind, &o.State, &steps, &o.Error, &o.Actor, &o.Revision, &o.CreatedAt, &o.StartedAt, &o.FinishedAt)
+	if err == nil {
+		err = json.Unmarshal([]byte(steps), &o.Steps)
+	}
+	return o, err
+}
+
+// InsertOp records a new operation. If idemKey was used before, the earlier
+// operation is returned instead, so retried requests never act twice.
+func (s *Store) InsertOp(ctx context.Context, o Operation, idemKey string) (Operation, bool, error) {
+	if idemKey != "" {
+		prev, err := scanOp(s.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM operations WHERE idem_key=?`, idemKey))
+		if err == nil {
+			return prev, false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return o, false, err
+		}
+	}
+	steps, _ := json.Marshal(o.Steps)
+	var key any
+	if idemKey != "" {
+		key = idemKey
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO operations(id,service_id,project_id,target,kind,state,steps,actor,revision,idem_key,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, o.ID, o.ServiceID, o.ProjectID, o.Target, o.Kind, o.State, string(steps), o.Actor, o.Revision, key, o.CreatedAt)
+	return o, true, err
+}
+
+func (s *Store) SaveOp(ctx context.Context, o Operation) error {
+	steps, _ := json.Marshal(o.Steps)
+	_, err := s.db.ExecContext(ctx, `UPDATE operations SET state=?, steps=?, error=?, started_at=NULLIF(?,''), finished_at=NULLIF(?,'') WHERE id=?`,
+		o.State, string(steps), o.Error, o.StartedAt, o.FinishedAt, o.ID)
+	return err
+}
+
+func (s *Store) OpByIdemKey(ctx context.Context, key string) (Operation, error) {
+	o, err := scanOp(s.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM operations WHERE idem_key=?`, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	return o, err
+}
+
+func (s *Store) Op(ctx context.Context, id string) (Operation, error) {
+	o, err := scanOp(s.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM operations WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	return o, err
+}
+
+// OpFilter narrows Ops; empty fields match everything.
+// OpFilter narrows Ops; Offset skips that many of the newest matches (paging).
+type OpFilter struct {
+	ServiceID, ProjectID string
+	Offset               int
+}
+
+func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
+		WHERE (?='' OR service_id=?) AND (?='' OR project_id=?) ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, limit, max(f.Offset, 0))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Operation{}
+	for rows.Next() {
+		o, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+type LogLine struct {
+	Seq  int    `json:"seq"`
+	TS   string `json:"ts"`
+	Line string `json:"line"`
+}
+
+func (s *Store) AppendLog(ctx context.Context, opID string, seq int, line string) (LogLine, error) {
+	l := LogLine{Seq: seq, TS: now(), Line: line}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO op_logs(op_id,seq,ts,line) VALUES(?,?,?,?)`, opID, seq, l.TS, line)
+	return l, err
+}
+
+func (s *Store) Logs(ctx context.Context, opID string, after int) ([]LogLine, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,ts,line FROM op_logs WHERE op_id=? AND seq>? ORDER BY seq`, opID, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LogLine{}
+	for rows.Next() {
+		var l LogLine
+		if err := rows.Scan(&l.Seq, &l.TS, &l.Line); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// Secret settings, sealed like specs (GitHub App keys and the like).
+
+func (s *Store) Setting(ctx context.Context, key string) ([]byte, error) {
+	var sealed string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, key).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.box.Unseal(sealed)
+}
+
+func (s *Store) SetSetting(ctx context.Context, key string, value []byte) error {
+	if value == nil {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, key)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, s.box.Seal(value))
+	return err
+}

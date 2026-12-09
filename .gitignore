@@ -1,0 +1,9 @@
+data/
+/passifyd
+*.exe
+web/node_modules/
+web/dist/
+*.log
+dist/
+*~
+*.tsbuildinfo

@@ -1,0 +1,317 @@
+// Package spec defines the desired state of a service. A spec is the only
+// thing the UI, CLI or an agent edits; the engine converges Docker to it.
+package spec
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+type Kind string
+
+const (
+	KindApp      Kind = "app"
+	KindCompose  Kind = "compose"
+	KindPostgres Kind = "postgres"
+)
+
+// Service is the full desired state of one deployable unit.
+type Service struct {
+	Kind Kind `json:"kind"`
+
+	// App: exactly one of Image or Git.
+	Image string `json:"image,omitempty"`
+	Git   *Git   `json:"git,omitempty"`
+	Build *Build `json:"build,omitempty"`
+
+	// Compose.
+	Compose *Compose `json:"compose,omitempty"`
+
+	// Postgres.
+	Postgres *Postgres `json:"postgres,omitempty"`
+
+	Env     map[string]string `json:"env,omitempty"`
+	Command []string          `json:"command,omitempty"`
+	Volumes []Volume          `json:"volumes,omitempty"`
+	// Files are written by Passify and mounted read-only: config files,
+	// certificates, keys. Their content lives in the (encrypted) spec, so
+	// nothing has to be placed on the server by hand.
+	Files   []File   `json:"files,omitempty"`
+	Domains []Domain `json:"domains,omitempty"`
+	Health  *Health  `json:"health,omitempty"`
+	// StopGrace is how long, in seconds, a container gets to exit after
+	// SIGTERM before it is killed. Default 10 (30 for Postgres).
+	StopGrace int `json:"stopGrace,omitempty"`
+
+	// AutoDeploy redeploys on a push to Git.Branch that touches WatchPaths.
+	AutoDeploy bool `json:"autoDeploy,omitempty"`
+}
+
+type Git struct {
+	Repo       string   `json:"repo"`   // https URL, owner/name (GitHub), or a local path for testing
+	Branch     string   `json:"branch"` // default "main"
+	WatchPaths []string `json:"watchPaths,omitempty"`
+}
+
+type Build struct {
+	Dockerfile string            `json:"dockerfile,omitempty"` // relative to repo root, default "Dockerfile"
+	Context    string            `json:"context,omitempty"`    // default "."
+	Target     string            `json:"target,omitempty"`     // multi-stage target
+	Args       map[string]string `json:"args,omitempty"`
+	Secrets    map[string]string `json:"secrets,omitempty"` // passed as BuildKit secrets, never baked in
+}
+
+type Compose struct {
+	// Either a file inside Git (Path) or an inline document (Inline).
+	Path   string `json:"path,omitempty"`
+	Inline string `json:"inline,omitempty"`
+}
+
+type Postgres struct {
+	Version  string `json:"version"`            // "16", "17-alpine", "18"
+	Database string `json:"database,omitempty"` // default: service name
+	User     string `json:"user,omitempty"`     // default "postgres"
+	Password string `json:"password,omitempty"` // generated on create if empty
+	// Databases are extra databases on the same server, each with its own
+	// owner. Passify creates them (and their users) on every deploy if they
+	// are missing, and keeps the passwords in step.
+	Databases []Database `json:"databases,omitempty"`
+}
+
+type Database struct {
+	Name     string `json:"name"`
+	User     string `json:"user,omitempty"`     // default: same as name
+	Password string `json:"password,omitempty"` // generated if empty
+}
+
+// File is one file mounted into the service's containers.
+type File struct {
+	Target  string `json:"target"`            // absolute path inside the container
+	Content string `json:"content"`           // the file itself
+	Secret  bool   `json:"secret,omitempty"`  // hide the content in the panel and in diffs
+	Service string `json:"service,omitempty"` // compose only: which service gets it; empty = all
+	Mode    string `json:"mode,omitempty"`    // octal, default "0444"
+}
+
+type Volume struct {
+	Name     string `json:"name,omitempty"`   // named volume, owned by Passify
+	Source   string `json:"source,omitempty"` // host path, for bind mounts
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+}
+
+// Domain routes Host (+ optional path prefixes) to a container port.
+type Domain struct {
+	Host  string   `json:"host"`
+	Paths []string `json:"paths,omitempty"` // prefixes like "/api"; empty = everything
+	Port  int      `json:"port"`
+	// Compose only: which service inside the stack receives the traffic.
+	Target string `json:"target,omitempty"`
+	// HTTPS defaults to true; set false for *.localhost and LAN names.
+	HTTPS *bool `json:"https,omitempty"`
+	// Proxied puts the domain behind Cloudflare's proxy (orange cloud)
+	// when Passify manages its DNS. Off by default: certificates are then
+	// issued directly, with nothing in between.
+	Proxied bool `json:"proxied,omitempty"`
+}
+
+func (d Domain) TLS() bool { return d.HTTPS == nil || *d.HTTPS }
+
+type Health struct {
+	Path      string `json:"path,omitempty"`      // HTTP GET path; empty = wait for a stable container
+	Port      int    `json:"port,omitempty"`      // defaults to the first domain's port
+	Timeout   int    `json:"timeout,omitempty"`   // seconds to become healthy, default 60
+	StableFor int    `json:"stableFor,omitempty"` // seconds running without restart, default 5
+}
+
+var (
+	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	pgIdent  = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
+)
+
+// ValidName reports whether s can be used as a project, environment or service name.
+func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+// Normalize fills defaults in place. It is idempotent.
+func (s *Service) Normalize(name string) {
+	if s.Git != nil && s.Git.Branch == "" {
+		s.Git.Branch = "main"
+	}
+	if s.Kind == KindApp && s.Git != nil {
+		if s.Build == nil {
+			s.Build = &Build{}
+		}
+		if s.Build.Dockerfile == "" {
+			s.Build.Dockerfile = "Dockerfile"
+		}
+		if s.Build.Context == "" {
+			s.Build.Context = "."
+		}
+	}
+	if s.Kind == KindPostgres && s.Postgres != nil {
+		if s.Postgres.User == "" {
+			s.Postgres.User = "postgres"
+		}
+		if s.Postgres.Database == "" {
+			s.Postgres.Database = strings.ReplaceAll(name, "-", "_")
+		}
+		if len(s.Volumes) == 0 {
+			s.Volumes = []Volume{{Name: "data", Target: PostgresDataDir(s.Postgres.Version)}}
+		}
+		for i := range s.Postgres.Databases {
+			d := &s.Postgres.Databases[i]
+			d.Name = strings.TrimSpace(d.Name)
+			if d.User == "" {
+				d.User = d.Name
+			}
+		}
+	}
+	for i := range s.Domains {
+		s.Domains[i].Host = strings.ToLower(strings.TrimSpace(s.Domains[i].Host))
+		sort.Strings(s.Domains[i].Paths)
+	}
+}
+
+// PostgresDataDir is where the official image keeps data. Postgres 18
+// moved it, which is exactly the kind of detail users should not need to know.
+func PostgresDataDir(version string) string {
+	major := strings.SplitN(version, "-", 2)[0]
+	major = strings.SplitN(major, ".", 2)[0]
+	if n := atoi(major); n >= 18 {
+		return "/var/lib/postgresql/" + major + "/docker"
+	}
+	return "/var/lib/postgresql/data"
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// Validate returns every problem at once, so an agent can fix them in one go.
+func (s *Service) Validate() error {
+	var errs []error
+	add := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
+	switch s.Kind {
+	case KindApp:
+		if (s.Image == "") == (s.Git == nil) {
+			add("app: set exactly one of image or git")
+		}
+	case KindCompose:
+		if s.Compose == nil || (s.Compose.Path == "") == (s.Compose.Inline == "") {
+			add("compose: set exactly one of compose.path or compose.inline")
+		}
+		if s.Compose != nil && s.Compose.Path != "" && s.Git == nil {
+			add("compose: compose.path needs git")
+		}
+	case KindPostgres:
+		if s.Postgres == nil || s.Postgres.Version == "" {
+			add("postgres: postgres.version is required")
+		}
+		if len(s.Domains) > 0 {
+			add("postgres: databases cannot have public domains")
+		}
+	default:
+		add("kind must be app, compose or postgres")
+	}
+	if s.Git != nil && s.Git.Repo == "" {
+		add("git.repo is required")
+	}
+	seen := map[string]bool{}
+	for i, d := range s.Domains {
+		if d.Host == "" {
+			add("domains[%d]: host is required", i)
+		}
+		if d.Port <= 0 || d.Port > 65535 {
+			add("domains[%d]: port must be 1-65535", i)
+		}
+		if s.Kind == KindCompose && d.Target == "" {
+			add("domains[%d]: target (compose service) is required", i)
+		}
+		paths := d.Paths
+		if len(paths) == 0 {
+			paths = []string{"/"}
+		}
+		for _, p := range paths {
+			if !strings.HasPrefix(p, "/") {
+				add("domains[%d]: path %q must start with /", i, p)
+			}
+			k := d.Host + p
+			if seen[k] {
+				add("domains[%d]: %s%s is listed twice", i, d.Host, p)
+			}
+			seen[k] = true
+		}
+	}
+	if s.Postgres != nil {
+		dbs := map[string]bool{s.Postgres.Database: true}
+		for i, d := range s.Postgres.Databases {
+			if !pgIdent.MatchString(d.Name) {
+				add("postgres.databases[%d]: name %q must be lowercase letters, digits and _", i, d.Name)
+			}
+			if !pgIdent.MatchString(d.User) {
+				add("postgres.databases[%d]: user %q must be lowercase letters, digits and _", i, d.User)
+			}
+			if d.User == s.Postgres.User {
+				add("postgres.databases[%d]: user %q is the server's admin user; give the database its own", i, d.User)
+			}
+			if dbs[d.Name] {
+				add("postgres.databases[%d]: %s is listed twice", i, d.Name)
+			}
+			dbs[d.Name] = true
+		}
+	}
+	files := map[string]bool{}
+	for i, f := range s.Files {
+		if !strings.HasPrefix(f.Target, "/") || strings.HasSuffix(f.Target, "/") {
+			add("files[%d]: target must be an absolute file path", i)
+		}
+		if f.Service != "" && s.Kind != KindCompose {
+			add("files[%d]: service is only for compose stacks", i)
+		}
+		if f.Mode != "" && !fileMode.MatchString(f.Mode) {
+			add("files[%d]: mode must be octal like 0444 or 0400", i)
+		}
+		if k := f.Service + ":" + f.Target; files[k] {
+			add("files[%d]: %s is listed twice", i, f.Target)
+		} else {
+			files[k] = true
+		}
+	}
+	for i, v := range s.Volumes {
+		if v.Target == "" || !strings.HasPrefix(v.Target, "/") {
+			add("volumes[%d]: target must be an absolute path", i)
+		}
+		if (v.Name == "") == (v.Source == "") {
+			add("volumes[%d]: set exactly one of name or source", i)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Stateful services cannot run two copies at once (a volume is in use,
+// or Postgres holds a lock), so they are replaced stop-then-start.
+func (s *Service) Stateful() bool {
+	return s.Kind == KindPostgres || len(s.Volumes) > 0
+}
+
+// Grace is the stop timeout in seconds.
+func (s *Service) Grace() int {
+	switch {
+	case s.StopGrace > 0:
+		return s.StopGrace
+	case s.Kind == KindPostgres:
+		return 30
+	}
+	return 10
+}

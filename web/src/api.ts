@@ -1,0 +1,277 @@
+// Typed client for the passifyd API. The panel has no private endpoints:
+// everything here is what the CLI and agents use too.
+
+export type Kind = "app" | "compose" | "postgres";
+
+export interface Domain {
+  host: string;
+  paths?: string[];
+  port: number;
+  target?: string;
+  https?: boolean; proxied?: boolean;
+}
+
+export interface Volume {
+  name?: string;
+  source?: string;
+  target: string;
+  readOnly?: boolean;
+}
+
+export interface Spec {
+  kind: Kind;
+  image?: string;
+  git?: { repo: string; branch: string; watchPaths?: string[] };
+  build?: { dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string> };
+  compose?: { path?: string; inline?: string };
+  postgres?: { version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
+  files?: SpecFile[];
+  env?: Record<string, string>;
+  command?: string[];
+  volumes?: Volume[];
+  domains?: Domain[];
+  health?: { path?: string; port?: number; timeout?: number; stableFor?: number };
+  autoDeploy?: boolean;
+  stopGrace?: number;
+}
+
+export interface PgDatabase { name: string; user?: string; password?: string }
+export interface SpecFile { target: string; content: string; secret?: boolean; service?: string; mode?: string }
+
+export interface Environment { id: string; projectId: string; name: string; createdAt: string }
+export interface Project { id: string; name: string; createdAt: string; environments: Environment[] }
+
+export interface Status { state: string; health?: string; container?: string; running: number; total: number }
+
+export interface Service {
+  id: string;
+  environmentId: string;
+  projectId: string;
+  project: string;
+  environment: string;
+  name: string;
+  kind: Kind;
+  revision: number;
+  deployedRevision: number;
+  liveImage?: string;
+  desired: "running" | "stopped";
+  createdAt: string;
+  updatedAt: string;
+  spec?: Spec;
+  status: Status;
+  activeOperationId?: string;
+  pendingChanges: boolean;
+  connection?: string;
+}
+
+export interface Step { name: string; state: "pending" | "running" | "done" | "failed" | "skipped"; startedAt?: string; finishedAt?: string }
+
+export interface Operation {
+  id: string;
+  serviceId: string;
+  projectId: string;
+  target: string;
+  kind: string;
+  state: "queued" | "running" | "succeeded" | "failed";
+  steps: Step[];
+  error?: string;
+  actor: string;
+  revision?: number;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface LogLine { seq: number; ts: string; line: string }
+export interface Change { path: string; from?: string; to?: string; op: "add" | "remove" | "change" }
+export interface ActivityItem {
+  serviceId: string; service: string; environment: string; revision: number; actor: string; createdAt: string;
+  created: boolean; summary: string; changes: Change[]; deployed: boolean; kind?: "service" | "variables";
+}
+export interface Plan { changes: Change[]; effect: "none" | "routes" | "redeploy" | "rebuild"; summary: string }
+export interface Route { host: string; paths?: string[]; upstream: string; tls: boolean; serviceId: string; stopped?: boolean }
+export interface Revision { revision: number; actor: string; createdAt: string }
+export interface ServerInfo {
+  id: string; name: string; os: string; docker: string; cpus: number; memoryBytes: number;
+  containers: number; containersRunning: number; images: number; status: string;
+  httpPort: number; httpsPort: number; github: boolean;
+}
+
+export interface ReleaseInfo {
+  repo: string; current: string; latest?: string; name?: string; url?: string; publishedAt?: string; notes?: string;
+  available: boolean; devBuild?: boolean; asset?: string; checkedAt: string; error?: string;
+}
+export interface GitHubInstallation { id: number; account: string; type: string; allRepos: boolean; manageUrl: string; suspended: boolean }
+export interface GitHubInfo {
+  connected: boolean; slug?: string; name?: string; htmlUrl?: string; owner?: string; installUrl?: string;
+  webhooks: boolean; hook?: GitHubHook; installations: GitHubInstallation[]; error?: string;
+}
+export interface GitHubHook {
+  url: string; push: boolean; settingsUrl: string; eventsUrl: string; error?: string;
+  lastDelivery?: { at: string; event: string; statusCode: number; status: string };
+}
+export interface GitHubRepo { fullName: string; private: boolean; defaultBranch: string; pushedAt: string }
+
+export interface Detection {
+  repo: string; branch: string; defaultBranch?: string; private: boolean; dockerfiles: string[]; composeFiles: string[];
+  framework?: string; port?: number; stages?: string[]; standalone?: boolean;
+}
+export interface ContainerStats {
+  name: string; service?: string; running: boolean; cpu: number; cpus: number; memory: number; memLimit: number;
+  blockRead: number; blockWrite: number; netRx: number; netTx: number; pids: number;
+}
+export interface MountInfo {
+  kind: "volume" | "bind"; name?: string; source: string; target: string; readOnly: boolean;
+  size: number; createdAt?: string; driver?: string; usedBy: string[];
+}
+export interface Certificate { host: string; issuer: string; notBefore: string; notAfter: string; staging?: boolean }
+export interface DNSConnection { id: string; provider: string; name: string; zones: string[]; error?: string; createdAt: string }
+export interface DNSHost {
+  host: string; serviceId: string; zone?: string; connection?: string;
+  state: "ok" | "created" | "updated" | "conflict" | "no_zone" | "local" | "no_address" | "error";
+  message: string; proxied: boolean; tunnel?: boolean; checkedAt: string;
+}
+export interface EnvVars { environmentId: string; revision: number; vars: Record<string, string>; actor?: string; updatedAt?: string; usedBy: Record<string, string[]> }
+export interface VarRef { var: string; ref: string; ok: boolean; err?: string }
+export interface Tunnel {
+  enabled: boolean; id?: string; name?: string; connection?: string; connectionId?: string; cname?: string; origin?: string;
+  status?: string; connections: { colo: string; originIp?: string; openedAt: string }[]; hosts: string[]; createdAt?: string; error?: string;
+}
+export interface ZoneRecord { id: string; type: string; name: string; content: string; proxied: boolean; comment?: string; managed: boolean; service?: string }
+export interface UpdateRecord { from: string; to: string; actor: string; source: string; sha256: string; state: string; at: string; doneAt?: string; message?: string }
+export interface SystemInfo {
+  version: string; os: string; arch: string; startedAt: string; binary: string; systemd: boolean; canUpdate: boolean; why?: string; lastUpdate?: UpdateRecord;
+  panelDomain?: string; panelDomainBlocked?: string;
+}
+export interface DNSOverview { connections: DNSConnection[]; address: { ipv4: string; ipv6: string }; hosts: DNSHost[] }
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string, public hint?: string, public operationId?: string) {
+    super(message);
+  }
+}
+
+// The panel signs people out when any request is refused.
+let onUnauthorized: () => void = () => {};
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+async function call<T>(method: string, path: string, body?: unknown, idempotent = false): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // A fresh key per user action: a retried request never acts twice.
+  if (idempotent) headers["Idempotency-Key"] = crypto.randomUUID();
+  const res = await fetch("/api/v1" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const e = data?.error ?? {};
+    if (res.status === 401 && e.code === "unauthorized") onUnauthorized();
+    throw new ApiError(res.status, e.code ?? "http_" + res.status, e.message ?? res.statusText, e.hint, e.operationId);
+  }
+  return data as T;
+}
+
+export const ref = (s: Pick<Service, "project" | "environment" | "name">) => `${s.project}.${s.environment}.${s.name}`;
+
+export const api = {
+  session: () => call<{ signedIn: boolean; methods: string[] }>("GET", "/auth/session"),
+  login: (secret: string) => call<{ signedIn: boolean }>("POST", "/auth/login", { secret }),
+  logout: () => call<void>("POST", "/auth/logout"),
+  projects: () => call<Project[]>("GET", "/projects"),
+  project: (name: string) => call<{ project: Project; services: Service[] }>("GET", `/projects/${name}`),
+  createProject: (name: string) => call<Project>("POST", "/projects", { name }),
+  activity: (project: string) => call<ActivityItem[]>("GET", `/projects/${project}/activity`),
+  envVars: (project: string, env: string) => call<EnvVars>("GET", `/projects/${project}/environments/${env}/variables`),
+  putEnvVars: (project: string, env: string, vars: Record<string, string>, revision: number) =>
+    call<{ variables: EnvVars; redeploy: string[] }>("PUT", `/projects/${project}/environments/${env}/variables`, { vars, revision }),
+  references: (id: string) => call<VarRef[]>("GET", `/services/${id}/references`),
+  tunnel: () => call<Tunnel>("GET", "/dns/tunnel"),
+  enableTunnel: (connectionId: string) => call<Tunnel>("POST", "/dns/tunnel", { connectionId }),
+  disableTunnel: () => call<Tunnel>("DELETE", "/dns/tunnel"),
+  restartTunnelAgent: () => call<Tunnel>("POST", "/dns/tunnel/agent"),
+  zoneRecords: (zone: string) => call<ZoneRecord[]>("GET", `/dns/zones/${zone}/records`),
+  deleteZoneRecord: (zone: string, id: string) => call<ZoneRecord>("DELETE", `/dns/zones/${zone}/records/${id}`),
+  system: () => call<SystemInfo>("GET", "/system"),
+  release: (fresh = false) => call<ReleaseInfo>("GET", `/system/release${fresh ? "?fresh=1" : ""}`),
+  setReleaseRepo: (repo: string) => call<ReleaseInfo>("PUT", "/system/release-repo", { repo }),
+  installRelease: (release: string) => call<UpdateRecord>("POST", "/system/update", { release }),
+  setPanelDomain: (host: string) => call<SystemInfo>("PUT", "/system/panel-domain", { host }),
+  updatePassify: async (file: File) => {
+    const res = await fetch("/api/v1/system/update", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const e = data?.error ?? {};
+      throw new ApiError(res.status, e.code ?? "http_" + res.status, e.message ?? res.statusText, e.hint);
+    }
+    return data as UpdateRecord;
+  },
+  createEnvironment: (project: string, name: string) => call<Environment>("POST", `/projects/${project}/environments`, { name }),
+
+  services: () => call<Service[]>("GET", "/services"),
+  service: (id: string) => call<Service>("GET", `/services/${id}`),
+  createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean }) =>
+    call<{ service: Service; operation?: Operation }>("POST", "/services", body, true),
+  plan: (id: string, spec: Spec) => call<Plan>("POST", `/services/${id}/plan`, { spec }),
+  putSpec: (id: string, spec: Spec, revision: number, deploy: boolean) =>
+    call<{ plan: Plan; service: Service; operation?: Operation }>("PUT", `/services/${id}/spec${deploy ? "?deploy=1" : ""}`, { spec, revision }, true),
+  dns: () => call<DNSOverview>("GET", "/dns"),
+  addDNSConnection: (provider: string, name: string, token: string) => call<DNSOverview>("POST", "/dns/connections", { provider, name, token }),
+  removeDNSConnection: (id: string) => call<DNSOverview>("DELETE", `/dns/connections/${id}`),
+  setDNSAddress: (ipv4: string, ipv6: string) => call<DNSOverview>("PUT", "/dns/address", { ipv4, ipv6 }),
+  detectDNSAddress: () => call<{ ipv4: string }>("POST", "/dns/address/detect"),
+  syncDNS: () => call<DNSOverview>("POST", "/dns/sync"),
+  takeOverDNS: (host: string) => call<DNSOverview>("POST", "/dns/takeover", { host }),
+  github: () => call<GitHubInfo>("GET", "/github"),
+  githubFresh: () => call<GitHubInfo>("GET", "/github?fresh=1"),
+  githubWebhook: (publicUrl = "") => call<GitHubInfo>("PUT", "/github/webhook", { publicUrl }),
+  githubManifest: (body: { origin: string; name: string; org: string; publicUrl: string }) =>
+    call<{ action: string; manifest: string }>("POST", "/github/manifest", body),
+  githubConnect: (code: string, state: string) => call<GitHubInfo>("POST", "/github/connect", { code, state }),
+  githubRepos: () => call<GitHubRepo[]>("GET", "/github/repos"),
+  githubDisconnect: () => call<void>("DELETE", "/github"),
+  composeFile: (id: string) => call<{ source: "inline" | "repo"; path: string; content: string; commit?: string }>("GET", `/services/${id}/compose`),
+  revisions: (id: string) => call<{ current: number; deployed: number; revisions: Revision[] }>("GET", `/services/${id}/revisions`),
+  action: (id: string, action: "deploy" | "stop" | "start" | "restart") => call<Operation>("POST", `/services/${id}/${action}`, undefined, true),
+  detect: (repo: string, branch = "") => call<Detection>("GET", `/github/detect?repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`),
+  rebuild: (id: string) => call<Operation>("POST", `/services/${id}/deploy?rebuild=1`, undefined, true),
+  stats: (id: string) => call<{ at: string; containers: ContainerStats[] }>("GET", `/services/${id}/stats`),
+  volumes: (id: string, size = false) => call<MountInfo[]>("GET", `/services/${id}/volumes${size ? "?size=1" : ""}`),
+  containers: (id: string) => call<string[]>("GET", `/services/${id}/containers`),
+  certificates: () => call<Record<string, Certificate>>("GET", "/certificates"),
+  renameService: (id: string, name: string) =>
+    call<{ service: string; previous?: string; operation?: Operation }>("POST", `/services/${id}/rename`, { name }),
+  rollback: (id: string, revision: number) => call<Operation>("POST", `/services/${id}/rollback`, { revision }, true),
+  deleteService: (id: string, purge: boolean) => call<Operation>("DELETE", `/services/${id}${purge ? "?purge=1" : ""}`, undefined, true),
+
+  operations: (q: { service?: string; project?: string; limit?: number; offset?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (q.service) p.set("service", q.service);
+    if (q.project) p.set("project", q.project);
+    if (q.limit) p.set("limit", String(q.limit));
+    if (q.offset) p.set("offset", String(q.offset));
+    return call<Operation[]>("GET", `/operations?${p}`);
+  },
+  operation: (id: string) => call<Operation>("GET", `/operations/${id}`),
+  operationLogs: (id: string, after = 0) => call<LogLine[]>("GET", `/operations/${id}/logs?after=${after}`),
+  cancel: (id: string) => call<unknown>("POST", `/operations/${id}/cancel`),
+
+  routes: () => call<Route[]>("GET", "/routes"),
+  servers: () => call<ServerInfo[]>("GET", "/servers"),
+};
+
+// streamLogs follows a service's container output until aborted.
+export async function streamLogs(id: string, tail: number, onChunk: (text: string) => void, signal: AbortSignal) {
+  const res = await fetch(`/api/v1/services/${id}/logs?tail=${tail}&follow=1`, { signal });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new ApiError(res.status, data?.error?.code ?? "http", data?.error?.message ?? res.statusText, data?.error?.hint);
+  }
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    onChunk(value);
+  }
+}

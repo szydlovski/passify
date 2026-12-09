@@ -1,0 +1,294 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"passify/internal/ops"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+func composeProject(s store.Service) string { return slug(s.Project, s.Environment, s.Name) }
+
+// StackAliases are the names other services of the environment use for one
+// service of a compose stack: always "<stack>-<service>", and plain
+// "<stack>" when the stack has a single service or one named like it.
+func StackAliases(stack, service string, count int) []string {
+	out := []string{stack + "-" + service}
+	if count == 1 || service == stack {
+		out = append(out, stack)
+	}
+	return out
+}
+
+// composeAlias is the DNS name the proxy uses to reach one service of a stack.
+func composeAlias(serviceID, target string) string {
+	return strings.ReplaceAll(serviceID, "_", "-") + "-" + target
+}
+
+// composeRoot is a stable, persistent directory per stack. Relative bind
+// mounts in a compose file (./data:/data) live here, so it is updated in
+// place, never deleted and re-cloned.
+func (e *Engine) composeRoot(s store.Service) string {
+	return filepath.Join(e.cfg.DataDir, "compose", s.ID)
+}
+
+// composePaths returns the project directory and compose file of a stack.
+func (e *Engine) composePaths(s store.Service) (string, string, error) {
+	sp := s.Spec
+	if sp == nil || sp.Compose == nil {
+		return "", "", fmt.Errorf("service %s has no compose spec", s.ID)
+	}
+	root := e.composeRoot(s)
+	if sp.Compose.Inline != "" {
+		return root, filepath.Join(root, "docker-compose.yml"), nil
+	}
+	file := filepath.Join(root, "repo", filepath.FromSlash(strings.TrimPrefix(sp.Compose.Path, "./")))
+	return filepath.Dir(file), file, nil
+}
+
+func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	root := e.composeRoot(s)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	if sp.Compose.Inline != "" {
+		return os.WriteFile(filepath.Join(root, "docker-compose.yml"), []byte(sp.Compose.Inline), 0o600)
+	}
+	repo := filepath.Join(root, "repo")
+	url := repoURL(sp.Git.Repo)
+	env := e.gitEnv(ctx, url)
+	w := rep.Writer()
+	defer w.Flush()
+	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
+		rep.Logf("git clone %s (%s)", sp.Git.Repo, sp.Git.Branch)
+		if err := run(ctx, w, "", env, "git", "clone", "--depth", "1", "--branch", sp.Git.Branch, "--single-branch", url, repo); err != nil {
+			return err
+		}
+	} else {
+		rep.Logf("git fetch %s (%s)", sp.Git.Repo, sp.Git.Branch)
+		if err := run(ctx, w, repo, env, "git", "remote", "set-url", "origin", url); err != nil {
+			return err
+		}
+		if err := run(ctx, w, repo, env, "git", "fetch", "--depth", "1", "origin", sp.Git.Branch); err != nil {
+			return err
+		}
+		// reset keeps untracked files, which is where bind-mounted data lives.
+		if err := run(ctx, w, repo, env, "git", "reset", "--hard", "FETCH_HEAD"); err != nil {
+			return err
+		}
+	}
+	sha, _ := output(ctx, repo, nil, "git", "log", "-1", "--format=%h %s")
+	rep.Logf("at %s", sha)
+	return nil
+}
+
+func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+	s.Spec = sp
+	if sp.Git != nil {
+		rep.Step("Fetch source")
+	}
+	if err := e.syncComposeSource(ctx, rep, s, sp); err != nil {
+		return err
+	}
+	dir, file, err := e.composePaths(s)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(file); err != nil {
+		return fmt.Errorf("compose file %s not found in the repository", sp.Compose.Path)
+	}
+
+	rep.Step("Compose up")
+	if err := e.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+		return err
+	}
+	// The stack reads .env next to its compose file, as with Dokploy.
+	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
+		return err
+	}
+	override, err := e.composeOverride(ctx, s, file, rev)
+	if err != nil {
+		return err
+	}
+	proj := composeProject(s)
+	w := rep.Writer()
+	if NoCache(ctx) {
+		rep.Logf("rebuilding without cache and pulling fresh images")
+		if err := run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable"); err != nil {
+			rep.Logf("pull: %v", err)
+		}
+		if err := run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build", "--no-cache", "--pull"); err != nil {
+			w.Flush()
+			return err
+		}
+	}
+	err = run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override,
+		"up", "-d", "--build", "--remove-orphans", "--pull", "missing")
+	w.Flush()
+	if err != nil {
+		return err
+	}
+	_ = run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
+		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
+	w.Flush()
+
+	rep.Step("Switch traffic")
+	if err := e.st.MarkDeployed(ctx, s.ID, rev, ""); err != nil {
+		return err
+	}
+	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
+		rep.Logf("warning: proxy update failed: %v", err)
+	}
+	e.pruneFiles(s.ID, rev)
+	return nil
+}
+
+// composeOverride writes a second compose file that joins every service to
+// the edge network (with a stable alias the proxy can dial) and labels
+// containers so Passify can find them. The user's file is never modified.
+func (e *Engine) composeOverride(ctx context.Context, s store.Service, file string, rev int) (string, error) {
+	raw, err := output(ctx, filepath.Dir(file), nil, "docker", "compose", "-f", file, "config", "--format", "json", "--no-interpolate")
+	if err != nil {
+		return "", fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+	}
+	var parsed struct {
+		Services map[string]struct {
+			NetworkMode string         `json:"network_mode"`
+			Networks    map[string]any `json:"networks"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return "", fmt.Errorf("compose config: %w", err)
+	}
+	services := map[string]any{}
+	lbls := labels(s, rev)
+	files, err := e.writeFiles(s, s.Spec, rev)
+	if err != nil {
+		return "", err
+	}
+	envNet := envNetwork(s.EnvID)
+	for name, svc := range parsed.Services {
+		o := map[string]any{"labels": lbls}
+		if svc.NetworkMode == "" {
+			nets := map[string]any{
+				EdgeNetwork: map[string]any{"aliases": []string{composeAlias(s.ID, name)}},
+				// Other services of the environment reach this stack by name.
+				envNet: map[string]any{"aliases": StackAliases(s.Name, name, len(parsed.Services))},
+			}
+			if len(svc.Networks) == 0 {
+				// Naming any network drops the implicit default one, which
+				// the stack's own services use to find each other.
+				nets["default"] = map[string]any{}
+			}
+			o["networks"] = nets
+		}
+		var vols []string
+		for _, f := range files {
+			if f.service == "" || f.service == name {
+				vols = append(vols, f.host+":"+f.target+":ro")
+			}
+		}
+		if len(vols) > 0 {
+			o["volumes"] = vols
+		}
+		services[name] = o
+	}
+	doc := map[string]any{
+		"services": services,
+		"networks": map[string]any{
+			EdgeNetwork: map[string]any{"external": true, "name": EdgeNetwork},
+			envNet:      map[string]any{"external": true, "name": envNet},
+		},
+	}
+	b, _ := json.MarshalIndent(doc, "", "  ")
+	path := filepath.Join(e.composeRoot(s), "passify.override.json")
+	return path, os.WriteFile(path, b, 0o600)
+}
+
+func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
+	dir, file, err := e.composePaths(s)
+	if err != nil {
+		return err
+	}
+	rep.Step("compose " + args[0])
+	full := []string{"compose", "-p", composeProject(s), "-f", file}
+	if o := filepath.Join(e.composeRoot(s), "passify.override.json"); fileExists(o) {
+		full = append(full, "-f", o)
+	}
+	w := rep.Writer()
+	defer w.Flush()
+	if err := run(ctx, w, dir, nil, "docker", append(full, args...)...); err != nil {
+		return err
+	}
+	switch args[0] {
+	case "stop":
+		_ = e.st.SetDesired(ctx, s.ID, "stopped")
+	case "start", "restart":
+		_ = e.st.SetDesired(ctx, s.ID, "running")
+	}
+	return e.SyncRoutes(ctx)
+}
+
+func writeEnvFile(path string, env map[string]string) error {
+	var b strings.Builder
+	for _, k := range sortedKeys(env) {
+		v := env[k]
+		if strings.ContainsAny(v, " #\"'\n$") {
+			v = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "$", "$$").Replace(v) + `"`
+		}
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, "\n"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// ComposeFile is what the panel shows for a compose service.
+type ComposeFile struct {
+	Source  string `json:"source"` // "inline" or "repo"
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	// Commit is the checked-out commit a repo file was read from; empty
+	// before the first deploy.
+	Commit string `json:"commit,omitempty"`
+}
+
+// ComposeFile returns the compose file of a service: the saved YAML for an
+// inline stack, or the file as last checked out for one from a repository.
+func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile, error) {
+	sp := s.Spec
+	if sp == nil || sp.Compose == nil {
+		return ComposeFile{}, fmt.Errorf("service %s is not a compose stack", s.ID)
+	}
+	if sp.Compose.Inline != "" {
+		return ComposeFile{Source: "inline", Path: "docker-compose.yml", Content: sp.Compose.Inline}, nil
+	}
+	out := ComposeFile{Source: "repo", Path: sp.Compose.Path}
+	_, file, err := e.composePaths(s)
+	if err != nil {
+		return out, err
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return out, nil // not deployed yet
+	}
+	out.Content = string(b)
+	if head, err := output(ctx, filepath.Join(e.composeRoot(s), "repo"), nil, "git", "rev-parse", "--short", "HEAD"); err == nil {
+		out.Commit = strings.TrimSpace(head)
+	}
+	return out, nil
+}

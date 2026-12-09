@@ -1,0 +1,513 @@
+// Package engine converges Docker to the desired state in a spec: builds
+// images, replaces containers without dropping traffic, runs Compose
+// stacks and keeps the proxy's routes in step.
+package engine
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"passify/internal/dns"
+	"passify/internal/ops"
+	"passify/internal/proxy"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+const (
+	EdgeNetwork = "passify"
+	CaddyName   = "passify-caddy"
+
+	LabelManaged  = "dev.passify.managed"
+	LabelService  = "dev.passify.service"
+	LabelRevision = "dev.passify.revision"
+	LabelKind     = "dev.passify.kind"
+	LabelProject  = "dev.passify.project"
+	LabelEnv      = "dev.passify.environment"
+	LabelName     = "dev.passify.name"
+)
+
+type Config struct {
+	DataDir     string
+	CaddyImage  string
+	HTTPPort    int
+	HTTPSPort   int
+	AdminPort   int
+	GitHubToken string
+	// GitHubTokens returns a token for a repository owner (the GitHub App).
+	GitHubTokens func(ctx context.Context, owner string) string
+	// DNS keeps provider records for routed domains; nil turns it off.
+	DNS *dns.Manager
+	// ProbeDirect makes the daemon dial containers by IP for HTTP health
+	// checks. True when the daemon runs inside Docker (production); on
+	// Docker Desktop the host cannot reach container IPs.
+	ProbeDirect bool
+	// Listen is passifyd's own address (PASSIFY_LISTEN), for the panel's
+	// optional domain.
+	Listen string
+}
+
+type Engine struct {
+	cfg    Config
+	docker *client.Client
+	st     *store.Store
+	caddy  *proxy.Caddy
+	log    *slog.Logger
+
+	mu   sync.Mutex
+	live map[string]string // service id → container name serving traffic
+}
+
+func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
+	dc, err := client.New(client.FromEnv)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log, live: map[string]string{}}, nil
+}
+
+// Boot prepares shared infrastructure, learns which containers are live
+// and pushes routes. Safe to run on every boot.
+func (e *Engine) Boot(ctx context.Context) error {
+	if _, err := e.docker.Ping(ctx, client.PingOptions{}); err != nil {
+		return fmt.Errorf("docker is not reachable: %w", err)
+	}
+	if err := e.ensureNetwork(ctx, EdgeNetwork); err != nil {
+		return err
+	}
+	if err := e.ensureCaddy(ctx); err != nil {
+		return err
+	}
+	if err := e.discoverLive(ctx); err != nil {
+		return err
+	}
+	// Measuring volumes is slow; do it once in the background so the
+	// Volumes tab has sizes when someone opens it.
+	go e.volumeSizes(context.Background())
+	if err := e.SyncTunnelAgent(ctx); err != nil {
+		e.log.Warn("cloudflare tunnel", "err", err)
+	}
+	return e.SyncRoutes(ctx)
+}
+
+func (e *Engine) ensureNetwork(ctx context.Context, name string) error {
+	if _, err := e.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{}); err == nil {
+		return nil
+	}
+	_, err := e.docker.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+		Driver: "bridge", Attachable: true, Labels: map[string]string{LabelManaged: "true"},
+	})
+	if err != nil && !strings.Contains(err.Error(), "already exists") {
+		return fmt.Errorf("create network %s: %w", name, err)
+	}
+	return nil
+}
+
+// envNetwork is private to one environment: its services reach each other
+// by service name, and nothing else can.
+func envNetwork(envID string) string { return "pfy-" + envID }
+
+func (e *Engine) ensureCaddy(ctx context.Context) error {
+	if c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{}); err == nil && !hasHostGateway(c.Container.HostConfig) {
+		// Made by an older Passify: recreate it so it can reach the panel.
+		// Its data and config volumes stay, so certificates are kept.
+		e.log.Info("recreating the proxy so it can reach passifyd")
+		if _, err := e.docker.ContainerRemove(ctx, CaddyName, client.ContainerRemoveOptions{Force: true}); err != nil {
+			return fmt.Errorf("recreate caddy: %w", err)
+		}
+	} else if err == nil {
+		if !c.Container.State.Running {
+			if _, err := e.docker.ContainerStart(ctx, CaddyName, client.ContainerStartOptions{}); err != nil {
+				return fmt.Errorf("start caddy: %w", err)
+			}
+		}
+		return e.waitCaddy(ctx)
+	}
+	if err := e.pull(ctx, e.cfg.CaddyImage, io.Discard); err != nil {
+		return err
+	}
+	bind := func(host, ctr int) (network.Port, []network.PortBinding) {
+		p := network.MustParsePort(strconv.Itoa(ctr) + "/tcp")
+		return p, []network.PortBinding{{HostPort: strconv.Itoa(host)}}
+	}
+	ports := network.PortMap{}
+	exposed := network.PortSet{}
+	for _, pp := range [][2]int{{e.cfg.HTTPPort, e.cfg.HTTPPort}, {e.cfg.HTTPSPort, e.cfg.HTTPSPort}} {
+		p, b := bind(pp[0], pp[1])
+		ports[p] = b
+		exposed[p] = struct{}{}
+	}
+	admin := network.MustParsePort("2019/tcp")
+	ports[admin] = []network.PortBinding{{HostIP: mustAddr("127.0.0.1"), HostPort: strconv.Itoa(e.cfg.AdminPort)}}
+	exposed[admin] = struct{}{}
+
+	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: CaddyName,
+		Config: &container.Config{
+			Image:        e.cfg.CaddyImage,
+			Cmd:          []string{"caddy", "run", "--config", "/etc/caddy/passify.json", "--resume"},
+			Labels:       map[string]string{LabelManaged: "true", LabelKind: "proxy"},
+			ExposedPorts: exposed,
+		},
+		HostConfig: &container.HostConfig{
+			PortBindings:  ports,
+			ExtraHosts:    []string{hostGateway + ":host-gateway"},
+			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+			Mounts: []mountT{
+				namedVolume("passify_caddy_data", "/data"),
+				namedVolume("passify_caddy_config", "/config"),
+			},
+			LogConfig: logConfig(),
+		},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{EdgeNetwork: {}}},
+	})
+	if err != nil {
+		return fmt.Errorf("create caddy: %w", err)
+	}
+	// Seed a config that only opens the admin API; real routes follow.
+	seed, _ := jsonMarshal(e.caddy.Render(nil))
+	if err := copyFile(ctx, e.docker, res.ID, "/etc/caddy", "passify.json", seed); err != nil {
+		return fmt.Errorf("seed caddy config: %w", err)
+	}
+	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("start caddy: %w", err)
+	}
+	return e.waitCaddy(ctx)
+}
+
+func (e *Engine) waitCaddy(ctx context.Context) error {
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		err := e.caddy.Ready(ctx)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("caddy admin API not ready: %w", err)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// discoverLive rebuilds the live map from Docker: for each service the
+// newest running container wins.
+func (e *Engine) discoverLive(ctx context.Context) error {
+	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
+		Filters: make(client.Filters).Add("label", LabelService),
+	})
+	if err != nil {
+		return err
+	}
+	type cand struct {
+		name    string
+		rev     int
+		created int64
+	}
+	best := map[string]cand{}
+	for _, c := range res.Items {
+		if c.Labels[LabelKind] == string(spec.KindCompose) {
+			continue
+		}
+		id := c.Labels[LabelService]
+		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
+		cur := cand{strings.TrimPrefix(c.Names[0], "/"), rev, c.Created}
+		if b, ok := best[id]; !ok || cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
+			best[id] = cur
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id, c := range best {
+		e.live[id] = c.name
+	}
+	return nil
+}
+
+func (e *Engine) setLive(serviceID, name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if name == "" {
+		delete(e.live, serviceID)
+	} else {
+		e.live[serviceID] = name
+	}
+}
+
+func (e *Engine) Live(serviceID string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.live[serviceID]
+}
+
+var routesMu sync.Mutex
+
+// SyncRoutes renders routes for every deployed service and loads them.
+func (e *Engine) SyncRoutes(ctx context.Context) error {
+	_, err := e.syncRoutes(ctx, false)
+	return err
+}
+
+// SyncRoutesLogged syncs routes and DNS and logs what DNS did for one
+// service into its operation.
+func (e *Engine) SyncRoutesLogged(ctx context.Context, rep *ops.Reporter, serviceID string) error {
+	changes, err := e.syncRoutes(ctx, false)
+	for _, c := range changes {
+		if c.ServiceID != serviceID && c.ServiceID != "" {
+			continue
+		}
+		if c.Warning {
+			rep.Logf("DNS: %s: %s", c.Host, c.Message)
+		} else {
+			rep.Logf("DNS: %s", c.Message)
+		}
+	}
+	return err
+}
+
+// SyncDNS reconciles DNS now, skipping nothing.
+func (e *Engine) SyncDNS(ctx context.Context) ([]dns.Change, error) {
+	if e.cfg.DNS == nil {
+		return nil, nil
+	}
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	wants, err := e.dnsWants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e.cfg.DNS.Sync(ctx, wants, true)
+}
+
+func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, error) {
+	routesMu.Lock()
+	defer routesMu.Unlock()
+	routes, err := e.Routes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.caddy.Load(ctx, routes); err != nil {
+		return nil, err
+	}
+	if e.cfg.DNS == nil {
+		return nil, nil
+	}
+	wants, err := e.dnsWants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	changes, err := e.cfg.DNS.Sync(dctx, wants, forceDNS)
+	if err != nil {
+		// DNS trouble never fails a deploy: traffic already moved.
+		e.log.Warn("dns sync failed", "err", err)
+	}
+	return changes, nil
+}
+
+// dnsWants is every domain of every deployed service, running or stopped.
+// It follows saved specs, not container state, so a crashed container never
+// makes Passify delete a record.
+func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
+	svcs, err := e.st.AllDeployed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []dns.Want
+	for _, s := range svcs {
+		for _, d := range s.Spec.Domains {
+			out = append(out, dns.Want{Host: d.Host, ServiceID: s.ID, Proxied: d.Proxied})
+		}
+	}
+	if h := e.PanelHost(ctx); h != "" {
+		out = append(out, dns.Want{Host: h, ServiceID: PanelServiceID, Proxied: true})
+	}
+	return out, nil
+}
+
+func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
+	svcs, err := e.st.AllDeployed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var routes []proxy.Route
+	for _, s := range svcs {
+		stopped := s.Desired != "running"
+		for _, d := range s.Spec.Domains {
+			var up string
+			if stopped {
+				up = "stopped"
+			} else if s.Kind == spec.KindCompose {
+				up = composeAlias(s.ID, d.Target)
+			} else if live := e.Live(s.ID); live != "" {
+				up = live
+			} else {
+				continue
+			}
+			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
+			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, d.Host)
+			tls := d.TLS() && !edge
+			routes = append(routes, proxy.Route{
+				Host: d.Host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped,
+				Upstream: fmt.Sprintf("%s:%d", up, d.Port),
+			})
+		}
+	}
+	if r, ok := e.panelRoute(ctx); ok {
+		routes = append(routes, r)
+	}
+	sort.SliceStable(routes, func(i, j int) bool { return routes[i].Host < routes[j].Host })
+	return routes, nil
+}
+
+// ---- small helpers ----
+
+var unsafeChars = regexp.MustCompile(`[^a-z0-9-]+`)
+
+func slug(parts ...string) string {
+	s := strings.ToLower(strings.Join(parts, "-"))
+	return strings.Trim(unsafeChars.ReplaceAllString(s, "-"), "-")
+}
+
+func imageRepo(s store.Service) string {
+	return "passify/" + slug(s.Project, s.Environment, s.Name)
+}
+
+func labels(s store.Service, rev int) map[string]string {
+	return map[string]string{
+		LabelManaged: "true", LabelService: s.ID, LabelRevision: strconv.Itoa(rev),
+		LabelKind: string(s.Kind), LabelProject: s.Project, LabelEnv: s.Environment,
+	}
+}
+
+// LabelSwarmService is the label log shippers (the Pipeville Logs agent,
+// Promtail's Docker discovery…) read for a container's stable app name; a
+// standalone container has no other. Docker itself ignores it outside swarm.
+const LabelSwarmService = "com.docker.swarm.service.name"
+
+// containerLabels are an app container's labels: Passify's, plus a name
+// that stays the same across deploys (the container's own name does not).
+// Compose containers keep compose's project and service labels instead.
+func containerLabels(s store.Service, rev int) map[string]string {
+	l := labels(s, rev)
+	l[LabelName] = s.Name
+	l[LabelSwarmService] = slug(s.Project, s.Environment, s.Name)
+	return l
+}
+
+func logConfig() container.LogConfig {
+	// Rotated logs: an unbounded json log is how small servers run out of disk.
+	return container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}}
+}
+
+// run executes a CLI command (git, docker build, docker compose), streaming
+// combined output to w. Extra env is appended to the daemon's environment.
+func run(ctx context.Context, w io.Writer, dir string, env []string, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = w, w
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s %s: %w", name, firstArg(args), err)
+	}
+	return nil
+}
+
+func firstArg(a []string) string {
+	if len(a) == 0 {
+		return ""
+	}
+	return a[0]
+}
+
+func output(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	var buf bytes.Buffer
+	err := run(ctx, &buf, dir, env, name, args...)
+	return strings.TrimSpace(buf.String()), err
+}
+
+func copyFile(ctx context.Context, dc *client.Client, ctr, dir, name string, data []byte) error {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: time.Now()}); err != nil {
+		return err
+	}
+	if _, err := tw.Write(data); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	_, err := dc.CopyToContainer(ctx, ctr, client.CopyToContainerOptions{DestinationPath: dir, Content: &buf})
+	return err
+}
+
+func (e *Engine) workDir(parts ...string) (string, error) {
+	dir := filepath.Join(append([]string{e.cfg.DataDir}, parts...)...)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+var errNoLive = errors.New("service has no running container")
+
+type ServerInfo struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	OS                string `json:"os"`
+	Docker            string `json:"docker"`
+	CPUs              int    `json:"cpus"`
+	MemoryBytes       int64  `json:"memoryBytes"`
+	Containers        int    `json:"containers"`
+	ContainersRunning int    `json:"containersRunning"`
+	Images            int    `json:"images"`
+	Status            string `json:"status"`
+	// The proxy's public ports, so links to domains can include them.
+	HTTPPort  int `json:"httpPort"`
+	HTTPSPort int `json:"httpsPort"`
+	// GitHub says whether private repositories can be read.
+	GitHub bool `json:"github"`
+}
+
+func (e *Engine) ServerInfo(ctx context.Context) (ServerInfo, error) {
+	res, err := e.docker.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return ServerInfo{ID: "local", Name: "local", Status: "unreachable", HTTPPort: e.cfg.HTTPPort, HTTPSPort: e.cfg.HTTPSPort, GitHub: e.cfg.GitHubToken != "" || e.githubToken(ctx, "") != ""}, nil
+	}
+	i := res.Info
+	return ServerInfo{ID: "local", Name: i.Name, OS: i.OperatingSystem, Docker: i.ServerVersion, CPUs: i.NCPU,
+		MemoryBytes: i.MemTotal, Containers: i.Containers, ContainersRunning: i.ContainersRunning, Images: i.Images, Status: "online",
+		HTTPPort: e.cfg.HTTPPort, HTTPSPort: e.cfg.HTTPSPort, GitHub: e.cfg.GitHubToken != "" || e.githubToken(ctx, "") != ""}, nil
+}
+
+func hasHostGateway(hc *container.HostConfig) bool {
+	if hc == nil {
+		return false
+	}
+	for _, h := range hc.ExtraHosts {
+		if strings.HasPrefix(h, hostGateway+":") {
+			return true
+		}
+	}
+	return false
+}
