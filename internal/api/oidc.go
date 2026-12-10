@@ -150,7 +150,7 @@ func (s *Server) publicOrigin(r *http.Request) string {
 		}
 	}
 	scheme := "http"
-	if isHTTPS(r) {
+	if s.isHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -213,7 +213,7 @@ func pkceChallenge(verifier string) string {
 
 // signinFailed sends the browser back to the sign-in screen with a reason.
 func (s *Server) signinFailed(w http.ResponseWriter, r *http.Request, msg string) {
-	s.log.Warn("provider sign-in failed", "reason", msg, "ip", clientIP(r))
+	s.log.Warn("provider sign-in failed", "reason", msg, "ip", s.clientIP(r))
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: oidcPath, MaxAge: -1, HttpOnly: true})
 	http.Redirect(w, r, "/?signin_error="+url.QueryEscape(msg), http.StatusSeeOther)
 }
@@ -239,7 +239,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		Redirect: s.redirectURI(r), Exp: time.Now().Add(oidcFlowTTL).Unix()}
 	// Lax, not Strict: the provider's redirect back is a cross-site navigation.
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: s.sealFlow(f), Path: oidcPath,
-		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r)})
+		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.isHTTPS(r)})
 
 	scope := []string{"openid", "email", "profile"}
 	if len(c.Groups) > 0 || slices.Contains(d.Scopes, "groups") {
@@ -376,8 +376,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		who = cl.Sub
 	}
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: oidcPath, MaxAge: -1, HttpOnly: true})
-	s.setSession(w, r, who)
-	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", clientIP(r))
+	if err := s.setSession(w, r, "oidc", who); err != nil {
+		s.signinFailed(w, r, "can't save the session: "+err.Error())
+		return nil
+	}
+	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", s.clientIP(r))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 	return nil
 }

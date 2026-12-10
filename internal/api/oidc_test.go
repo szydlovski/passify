@@ -35,7 +35,7 @@ func TestOIDCFlow(t *testing.T) {
 	defer idp.Close()
 	issuer = idp.URL
 
-	s := testServer()
+	s := testServer(t)
 	cfg := &oidcSettings{Name: "Pipeville ID", Issuer: issuer, ClientID: "passify", ClientSecret: "shh", Groups: []string{"admin"}}
 
 	// start

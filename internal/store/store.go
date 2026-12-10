@@ -66,7 +66,7 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: one writer; keeps ordering simple
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	// Additive migrations: ignore "duplicate column" on databases that have them.

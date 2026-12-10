@@ -80,7 +80,9 @@ multipass transfer $Binary "${Name}:/tmp/passifyd"
 multipass transfer (Join-Path $root "scripts\install.sh") "${Name}:/tmp/install.sh"
 multipass transfer $tokenFile "${Name}:/tmp/api-token"
 multipass exec $Name -- sudo sh -c "install -d -m 0755 /opt/passify/data && [ -f /opt/passify/data/api-token ] || install -m 0600 /tmp/api-token /opt/passify/data/api-token; rm -f /tmp/api-token"
-multipass exec $Name -- sudo bash /tmp/install.sh /tmp/passifyd
+# The VM sits on a private host-only network, so the panel may listen on it
+# directly; on a real server install.sh keeps it on 127.0.0.1.
+multipass exec $Name -- sudo PASSIFY_LISTEN=0.0.0.0:7171 bash /tmp/install.sh /tmp/passifyd
 if ($LASTEXITCODE -ne 0) { throw "install.sh failed" }
 
 $ip = (multipass info $Name --format json | ConvertFrom-Json).info.$Name.ipv4[0]

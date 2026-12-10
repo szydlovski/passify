@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -156,6 +158,22 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("boot: %w", err)
 	}
 
+	// The proxy container can't reach loopback: give it a listener of its
+	// own on the Docker bridge, which only containers on this host reach.
+	var proxyLn net.Listener
+	if addr := proxyListenAddr(ctx, eng, listen, log); addr != "" {
+		if ln, err := net.Listen("tcp", addr); err != nil {
+			log.Warn("can't open the proxy listener; the panel domain won't work", "addr", addr, "err", err)
+		} else {
+			proxyLn = ln
+			eng.SetProxyListen(addr)
+		}
+	}
+	trusted, err := parseCIDRs(os.Getenv("PASSIFY_TRUSTED_PROXIES"))
+	if err != nil {
+		return fmt.Errorf("PASSIFY_TRUSTED_PROXIES: %w", err)
+	}
+
 	hub := ops.NewHub()
 	runner := ops.NewRunner(st, hub, log)
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
@@ -163,6 +181,14 @@ func run(log *slog.Logger) error {
 		Panel:    panel(),
 		DNS:      dnsm,
 		Version:  version,
+		TrustedProxy: func(ip netip.Addr) bool {
+			for _, p := range trusted {
+				if p.Contains(ip) {
+					return true
+				}
+			}
+			return eng.IsProxy(ip)
+		},
 	})
 	apiSrv.FinishUpdate(ctx)
 	srv := &http.Server{
@@ -194,7 +220,15 @@ func run(log *slog.Logger) error {
 		_ = srv.Shutdown(shutdown)
 	}()
 
-	log.Info("passifyd ready", "version", version, "api", "http://"+srv.Addr, "data", dataDir, "token_file", filepath.Join(dataDir, "api-token"),
+	if proxyLn != nil {
+		go func() {
+			if err := srv.Serve(proxyLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("proxy listener stopped", "err", err)
+			}
+		}()
+	}
+	log.Info("passifyd ready", "version", version, "api", "http://"+srv.Addr, "proxy_listener", proxyAddr(proxyLn),
+		"data", dataDir, "token_file", filepath.Join(dataDir, "api-token"),
 		"http_port", pcfg.HTTPPort, "https_port", pcfg.HTTPSPort)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -202,6 +236,64 @@ func run(log *slog.Logger) error {
 	log.Info("waiting for running operations")
 	runner.Wait()
 	return nil
+}
+
+// proxyListenAddr is where the proxy container reaches passifyd:
+// PASSIFY_PROXY_LISTEN ("off" for none), or, when PASSIFY_LISTEN is
+// loopback only, the Docker bridge gateway on the same port.
+func proxyListenAddr(ctx context.Context, eng *engine.Engine, listen string, log *slog.Logger) string {
+	v := strings.TrimSpace(os.Getenv("PASSIFY_PROXY_LISTEN"))
+	switch {
+	case v == "off":
+		return ""
+	case v != "":
+		return v
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return "" // already reachable from containers
+	}
+	gw, err := eng.HostGatewayIP(ctx)
+	if err != nil {
+		log.Warn("can't find Docker's bridge gateway; the panel domain won't work", "err", err)
+		return ""
+	}
+	return net.JoinHostPort(gw.String(), port)
+}
+
+func proxyAddr(ln net.Listener) string {
+	if ln == nil {
+		return ""
+	}
+	return ln.Addr().String()
+}
+
+// parseCIDRs reads a comma-separated list of addresses or CIDRs.
+func parseCIDRs(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.Split(v, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if !strings.Contains(f, "/") {
+			a, err := netip.ParseAddr(f)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+			continue
+		}
+		p, err := netip.ParsePrefix(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 func loadOrCreate(path string) (string, error) {

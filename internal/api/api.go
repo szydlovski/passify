@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ type Server struct {
 	limit    *limiter
 	oidc     oidcCache
 	withOIDC *oidcSettings // tests: provider settings without a store
+
+	sessions   sessionStore
+	trustProxy func(netip.Addr) bool
 }
 
 // Options are the panel-facing settings of the API server.
@@ -52,16 +56,25 @@ type Options struct {
 	Panel    fs.FS
 	DNS      *dns.Manager
 	Version  string
+	// TrustedProxy says whether a peer (besides loopback) may set
+	// X-Forwarded-For and X-Forwarded-Proto: Passify's proxy containers and
+	// PASSIFY_TRUSTED_PROXIES.
+	TrustedProxy func(netip.Addr) bool
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
-	return &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
+	s := &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
 		limit: &limiter{fails: map[string]*failState{}}}
+	if st != nil {
+		s.sessions = st
+	}
+	return s
 }
 
 // With applies panel options.
 func (s *Server) With(o Options) *Server {
 	s.password, s.panel, s.dns, s.version, s.started = o.Password, o.Panel, o.DNS, o.Version, time.Now().UTC()
+	s.trustProxy = o.TrustedProxy
 	return s
 }
 
@@ -77,6 +90,9 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/v1/auth/logout", s.wrap(s.logout))
 	m.Handle("GET /api/v1/auth/oidc/start", s.wrap(s.oidcStart))
 	m.Handle("GET /api/v1/auth/oidc/callback", s.wrap(s.oidcCallback))
+	h("GET /api/v1/auth/sessions", s.listSessions)
+	h("DELETE /api/v1/auth/sessions/{id}", s.revokeSession)
+	h("POST /api/v1/auth/sessions/revoke", s.revokeSessions)
 	h("GET /api/v1/auth/oidc", s.getOIDC)
 	h("PUT /api/v1/auth/oidc", s.putOIDC)
 	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)

@@ -32,15 +32,20 @@ func (e *Engine) PanelHost(ctx context.Context) string {
 	return string(b)
 }
 
-// PanelReachable says whether the proxy can reach passifyd: it must listen
-// on more than loopback, since the proxy runs in a container.
+// PanelReachable says whether the proxy can reach passifyd. The proxy runs
+// in a container, so loopback alone isn't enough: passifyd needs its proxy
+// listener on the Docker bridge (PASSIFY_PROXY_LISTEN), or a main listener
+// on more than loopback.
 func (e *Engine) PanelReachable() error {
-	host, _, err := net.SplitHostPort(e.cfg.Listen)
-	if err != nil {
+	if e.cfg.ProxyListen != "" {
+		return nil
+	}
+	if _, _, err := net.SplitHostPort(e.cfg.Listen); err != nil {
 		return fmt.Errorf("can't tell where passifyd listens (%q)", e.cfg.Listen)
 	}
-	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
-		return errors.New("passifyd listens on " + e.cfg.Listen + " only; set PASSIFY_LISTEN=0.0.0.0:<port> so the proxy can reach it")
+	if isLoopback(e.cfg.Listen) {
+		return errors.New("passifyd listens on " + e.cfg.Listen + " only and has no proxy listener on the Docker bridge; " +
+			"check that Docker's default bridge network exists, or set PASSIFY_PROXY_LISTEN=<bridge-ip>:7171, then restart passify")
 	}
 	return nil
 }
@@ -69,9 +74,8 @@ func (e *Engine) panelRoute(ctx context.Context) (proxy.Route, bool) {
 	if h == "" || e.PanelReachable() != nil {
 		return proxy.Route{}, false
 	}
-	_, port, _ := net.SplitHostPort(e.cfg.Listen)
 	edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, h)
-	return proxy.Route{Host: h, TLS: !edge, Edge: edge, ServiceID: PanelServiceID, Upstream: hostGateway + ":" + port}, true
+	return proxy.Route{Host: h, TLS: !edge, Edge: edge, ServiceID: PanelServiceID, Upstream: hostGateway + ":" + e.proxyUpstreamPort()}, true
 }
 
 // PanelClash reports a service already using the host.

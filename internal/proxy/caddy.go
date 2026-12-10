@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,6 +41,18 @@ type Config struct {
 type Caddy struct {
 	cfg    Config
 	client *http.Client
+
+	mu      sync.Mutex
+	trusted []string // CIDRs whose X-Forwarded-For Caddy keeps (cloudflared)
+}
+
+// SetTrustedProxies names the peers (CIDRs) that may tell Caddy the real
+// client address in X-Forwarded-For: the tunnel agent, which forwards
+// Cloudflare's. Anyone else's X-Forwarded-For is replaced by Caddy.
+func (c *Caddy) SetTrustedProxies(cidrs []string) {
+	c.mu.Lock()
+	c.trusted = append([]string(nil), cidrs...)
+	c.mu.Unlock()
 }
 
 func New(cfg Config) *Caddy {
@@ -79,9 +92,17 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	// Without a fallback Caddy answers unmatched requests with an empty 200,
 	// which looks like success.
 	fallback := map[string]any{"handle": []any{staticResponse(404, "No service is routed here.\n")}}
+	plain := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)}
+	c.mu.Lock()
+	if len(c.trusted) > 0 {
+		// Tunnel traffic arrives from cloudflared over plain HTTP: keep the
+		// visitor's address it forwards, so upstreams see who connected.
+		plain["trusted_proxies"] = map[string]any{"source": "static", "ranges": append([]string(nil), c.trusted...)}
+	}
+	c.mu.Unlock()
 	servers := map[string]any{
 		// Caddy adds HTTP→HTTPS redirects for TLS hosts to this server itself.
-		"http": map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)},
+		"http": plain,
 	}
 	if len(tlsRoutes) > 0 {
 		servers["https"] = map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPSPort)}, "routes": append(tlsRoutes, fallback)}

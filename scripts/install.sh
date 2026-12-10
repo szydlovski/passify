@@ -14,6 +14,10 @@
 set -euo pipefail
 
 SRC="${1:-./passifyd}"
+# Where the panel listens on a new install. Keep loopback on any server the
+# internet can reach; a VM on a private network may pass
+#   sudo PASSIFY_LISTEN=0.0.0.0:7171 ./install.sh
+LISTEN_DEFAULT="${PASSIFY_LISTEN:-127.0.0.1:7171}"
 DIR=/opt/passify
 ENV_FILE=/etc/passify/passify.env
 
@@ -50,9 +54,14 @@ if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<CONF
 # Passify settings. Restart after changing: systemctl restart passify
 PASSIFY_DATA=$DIR/data
-# The panel and API. 0.0.0.0 makes them reachable from your network;
-# keep 127.0.0.1 and use an SSH tunnel if the server is on the internet.
-PASSIFY_LISTEN=0.0.0.0:7171
+# The panel and API listen on loopback only, so nothing on the internet
+# reaches them over plain HTTP. Open them through an SSH tunnel
+# (ssh -L 7171:127.0.0.1:7171 you@server, then http://localhost:7171),
+# or give the panel an HTTPS domain in Settings: the proxy reaches
+# passifyd on the Docker bridge (PASSIFY_PROXY_LISTEN, set automatically).
+# Only use 0.0.0.0 on a private network you trust: the panel controls
+# Docker, so whoever signs in to it owns this server.
+PASSIFY_LISTEN=$LISTEN_DEFAULT
 PASSIFY_HTTP_PORT=80
 PASSIFY_HTTPS_PORT=443
 # Let's Encrypt account email (not needed behind a Cloudflare Tunnel).
@@ -61,6 +70,10 @@ PASSIFY_HTTPS_PORT=443
 #PASSIFY_PASSWORD=
 CONF
   chmod 0600 "$ENV_FILE"
+elif grep -q '^PASSIFY_LISTEN=0\.0\.0\.0' "$ENV_FILE"; then
+  echo "⚠ $ENV_FILE has PASSIFY_LISTEN=0.0.0.0: the panel is open over plain HTTP." >&2
+  echo "  On an internet-facing server set PASSIFY_LISTEN=127.0.0.1:7171 and use" >&2
+  echo "  an SSH tunnel or the panel's HTTPS domain." >&2
 fi
 
 cat > /etc/systemd/system/passify.service <<UNIT
@@ -112,9 +125,20 @@ for _ in $(seq 1 30); do
 done
 systemctl --no-pager --lines=0 status passify.service | head -3 || true
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+LISTEN="$(sed -n 's/^PASSIFY_LISTEN=//p' "$ENV_FILE" | tail -1)"
 echo
 echo "Passify $("$DIR/passifyd" --version) is running."
-echo "  Panel:     http://${IP:-<server-ip>}:7171"
+case "$LISTEN" in
+  127.*|localhost:*|\[::1\]:*|"")
+    echo "  Panel:     only on this server (${LISTEN:-127.0.0.1:7171}). From your computer:"
+    echo "               ssh -L 7171:127.0.0.1:7171 ${SUDO_USER:-you}@${IP:-<server-ip>}"
+    echo "             then open http://localhost:7171, and set a panel domain in"
+    echo "             Settings to reach it over HTTPS."
+    ;;
+  *)
+    echo "  Panel:     http://${IP:-<server-ip>}:${LISTEN##*:}  (plain HTTP: keep it off the internet)"
+    ;;
+esac
 echo "  Sign in:   sudo cat $DIR/data/api-token"
 echo "  Settings:  $ENV_FILE"
 echo "  Logs:      journalctl -u passify -f"
