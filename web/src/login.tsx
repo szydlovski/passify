@@ -52,6 +52,8 @@ function Login({ session }: { session: Session }) {
   const [sending, setSending] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState<string | null>(() => takeSigninError());
+  // With a provider, the token form waits behind a small text button.
+  const [showSecret, setShowSecret] = useState(!provider);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,23 +77,30 @@ function Login({ session }: { session: Session }) {
       <form className="login-card" onSubmit={submit}>
         <Brand />
         {provider && (
+          <a className={"btn primary" + (redirecting ? " busy" : "")} href={"/api/v1/auth/oidc/start" + (location.pathname === "/" ? "" : "?next=" + encodeURIComponent(location.pathname + location.search))}
+            onClick={() => setRedirecting(true)} style={{ justifyContent: "center", textDecoration: "none" }}>
+            {redirecting ? <><span className="spinner" /> Opening {provider.name}…</> : <>Sign in with {provider.name}</>}
+          </a>
+        )}
+        {error && <div className="error-box">{error}</div>}
+        {provider && !showSecret && (
+          <button type="button" className="link-btn login-alt" onClick={() => setShowSecret(true)}>
+            Log in with token
+          </button>
+        )}
+        {showSecret && (
           <>
-            <a className={"btn primary" + (redirecting ? " busy" : "")} href={"/api/v1/auth/oidc/start" + (location.pathname === "/" ? "" : "?next=" + encodeURIComponent(location.pathname + location.search))}
-              onClick={() => setRedirecting(true)} style={{ justifyContent: "center", textDecoration: "none" }}>
-              {redirecting ? <><span className="spinner" /> Opening {provider.name}…</> : <>Sign in with {provider.name}</>}
-            </a>
-            <div className="login-or faint"><span>or, if {provider.name} is down</span></div>
+            {provider && <hr className="login-sep" />}
+            <label className="field">
+              <span>API token</span>
+              <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
+                onChange={(e) => setSecret(e.target.value)} />
+            </label>
+            <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>
+              {sending ? <><span className="spinner" /> Signing in…</> : "Sign in"}
+            </button>
           </>
         )}
-        <label className="field">
-          <span>API token</span>
-          <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
-            onChange={(e) => setSecret(e.target.value)} />
-        </label>
-        {error && <div className="error-box">{error}</div>}
-        <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>
-          {sending ? <><span className="spinner" /> Signing in…</> : "Sign in"}
-        </button>
       </form>
     </div>
   );

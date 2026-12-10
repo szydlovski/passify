@@ -238,8 +238,9 @@ a.project-card:hover { border-color: var(--line-2); background: var(--surface-2)
   padding: 28px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
 }
 
-.login-or { display: flex; align-items: center; gap: 10px; font-size: 12px; margin: -4px 0; }
-.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.link-btn.login-alt { align-self: center; font-size: 13px; color: var(--muted); margin-top: -6px; }
+.link-btn.login-alt:hover { color: var(--text-2); }
+.login-sep { border: 0; height: 1px; background: var(--line); margin: 0; width: 100%; }
 
 /* combobox */
 .combo { position: relative; }
