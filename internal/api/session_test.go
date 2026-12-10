@@ -295,7 +295,7 @@ func idToken(claims string) string {
 }
 
 func TestCheckIDToken(t *testing.T) {
-	c := &oidcSettings{Issuer: "https://id.example", ClientID: "passify"}
+	c := &oidcSettings{Name: "Pipeville ID", Issuer: "https://id.example", ClientID: "passify", AllowAnyone: true}
 	now := time.Unix(1000, 0)
 	good := `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":2000,"nonce":"n1","email":"a@b.c","groups":["admin"]}`
 	if cl, err := checkIDToken(idToken(good), c, "n1", now); err != nil || cl.Email != "a@b.c" {
@@ -316,6 +316,26 @@ func TestCheckIDToken(t *testing.T) {
 	c.Groups = []string{"ops"}
 	if _, err := checkIDToken(idToken(good), c, "n1", now); err == nil {
 		t.Error("user outside the allowed groups accepted")
+	}
+	// Neither groups nor an explicit "anyone": nobody gets in.
+	c.Groups, c.AllowAnyone = nil, false
+	if _, err := checkIDToken(idToken(good), c, "n1", now); err == nil || !strings.Contains(err.Error(), "no groups") {
+		t.Errorf("provider without groups let someone in: %v", err)
+	}
+}
+
+func TestSavingProviderNeedsGroups(t *testing.T) {
+	s := testServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/auth/oidc", strings.NewReader(
+		`{"issuer":"https://id.example","clientId":"passify","clientSecret":"x","groups":[" "]}`))
+	s.wrap(s.putOIDC).ServeHTTP(rec, req)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "groups_required") {
+		t.Fatalf("saved without groups: %d %s", rec.Code, rec.Body)
+	}
+	v := s.oidcView(httptest.NewRequest("GET", "/", nil), &oidcSettings{Name: "Pipeville ID"})
+	if v.Warning == "" {
+		t.Fatal("no warning for a stored provider without groups")
 	}
 }
 

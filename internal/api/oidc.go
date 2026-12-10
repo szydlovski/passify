@@ -42,8 +42,16 @@ type oidcSettings struct {
 	Issuer       string   `json:"issuer"`
 	ClientID     string   `json:"clientId"`
 	ClientSecret string   `json:"clientSecret"`
-	Groups       []string `json:"groups,omitempty"` // empty: anyone the provider lets through
+	Groups       []string `json:"groups,omitempty"`
+	// AllowAnyone lets in everyone the provider lets through when Groups
+	// is empty. It must be chosen on purpose: without it and without
+	// groups, nobody signs in through the provider.
+	AllowAnyone bool `json:"allowAnyone,omitempty"`
 }
+
+// errNoGroups is why a provider with neither groups nor allowAnyone signs
+// nobody in.
+const errNoGroups = "no groups are set for sign-in with %s, so it lets nobody in; set the groups that may use this panel in Settings (or allow anyone %s lets through)"
 
 type oidcDiscovery struct {
 	Issuer           string   `json:"issuer"`
@@ -312,6 +320,9 @@ func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idC
 	case cl.Sub == "":
 		return cl, errors.New("the ID token names nobody")
 	}
+	if len(c.Groups) == 0 && !c.AllowAnyone {
+		return cl, fmt.Errorf(errNoGroups, c.Name, c.Name)
+	}
 	if len(c.Groups) > 0 && !slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(c.Groups, g) }) {
 		who := cl.Email
 		if who == "" {
@@ -448,8 +459,11 @@ type oidcView struct {
 	ClientID    string   `json:"clientId,omitempty"`
 	HasSecret   bool     `json:"hasSecret"`
 	Groups      []string `json:"groups"`
+	AllowAnyone bool     `json:"allowAnyone"`
 	RedirectURI string   `json:"redirectUri"`
 	SignedInAs  string   `json:"signedInAs,omitempty"`
+	// Warning says why the setup is risky or doesn't work as it stands.
+	Warning string `json:"warning,omitempty"`
 }
 
 func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
@@ -459,6 +473,13 @@ func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
 		v.Configured, v.Name, v.Issuer, v.ClientID, v.HasSecret = true, c.Name, c.Issuer, c.ClientID, c.ClientSecret != ""
 		if c.Groups != nil {
 			v.Groups = c.Groups
+		}
+		v.AllowAnyone = c.AllowAnyone && len(c.Groups) == 0
+		switch {
+		case len(c.Groups) == 0 && !c.AllowAnyone:
+			v.Warning = fmt.Sprintf(errNoGroups, c.Name, c.Name)
+		case v.AllowAnyone:
+			v.Warning = "anyone " + c.Name + " lets into this app can sign in and control this server; limit it to a group"
 		}
 	}
 	return v
@@ -492,6 +513,12 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	req.Groups = groups
+	if len(groups) > 0 {
+		req.AllowAnyone = false
+	} else if !req.AllowAnyone {
+		return errf(400, "groups_required", "name the groups that may use this panel (e.g. admin), or set allowAnyone to let in everyone the provider lets through",
+			"choose who may sign in with %s", req.Name)
+	}
 	if err := validIssuer(req.Issuer); err != nil {
 		return errf(400, "bad_issuer", "for Pipeville ID use https://id.pipeville.dev", "%s", err)
 	}
