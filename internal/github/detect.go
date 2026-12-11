@@ -23,6 +23,69 @@ type Detection struct {
 	Stages        []string `json:"stages,omitempty"`
 	Standalone    bool     `json:"standalone,omitempty"` // Next.js output: "standalone"
 	Notes         []string `json:"notes,omitempty"`
+	// EnvFile and Env come from .env.example (or a similar file): the
+	// variables the app expects, proposed as inputs.
+	EnvFile string    `json:"envFile,omitempty"`
+	Env     []EnvHint `json:"env,omitempty"`
+}
+
+// EnvHint is one variable from an example env file. Example is its value
+// there, usually a placeholder; Description comes from the comment above
+// or beside it.
+type EnvHint struct {
+	Name        string `json:"name"`
+	Example     string `json:"example,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+var envExampleFiles = []string{".env.example", ".env.sample", ".env.template", ".env.dist", "example.env", "env.example"}
+
+// ParseEnvExample reads KEY=value lines; comment lines directly above a
+// variable, or a # comment after its value, describe it.
+func ParseEnvExample(text string) []EnvHint {
+	var out []EnvHint
+	seen := map[string]bool{}
+	var note []string
+	line := regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$`)
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			note = nil
+			continue
+		}
+		if strings.HasPrefix(t, "#") {
+			c := strings.TrimSpace(strings.TrimLeft(t, "#"))
+			// A commented-out assignment is not a description.
+			if c != "" && !line.MatchString(c) {
+				note = append(note, c)
+			}
+			continue
+		}
+		m := line.FindStringSubmatch(t)
+		if m == nil {
+			note = nil
+			continue
+		}
+		val := strings.TrimSpace(m[2])
+		desc := strings.Join(note, " ")
+		note = nil
+		if len(val) > 0 && (val[0] == '"' || val[0] == '\'') {
+			if end := strings.IndexByte(val[1:], val[0]); end >= 0 {
+				val = val[1 : end+1]
+			}
+		} else if i := strings.Index(val, " #"); i >= 0 {
+			if desc == "" {
+				desc = strings.TrimSpace(val[i+2:])
+			}
+			val = strings.TrimSpace(val[:i])
+		}
+		if seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
+		out = append(out, EnvHint{Name: m[1], Example: val, Description: desc})
+	}
+	return out
 }
 
 type entry struct {
@@ -116,6 +179,15 @@ func (c *Client) Detect(ctx context.Context, repo, branch string) (Detection, er
 		d.Framework, d.Port = "python", 8000
 	} else if has["index.html"] {
 		d.Framework, d.Port = "static", 80
+	}
+
+	for _, f := range envExampleFiles {
+		if has[f] {
+			if hints := ParseEnvExample(file(f)); len(hints) > 0 {
+				d.EnvFile, d.Env = f, hints
+			}
+			break
+		}
 	}
 
 	// The Dockerfile knows best: EXPOSE and named stages.

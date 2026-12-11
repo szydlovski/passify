@@ -487,6 +487,8 @@ a.chip:hover { color: #fff; }
   .page-head .actions > .btn:not(.icon-only) { flex: 1 1 auto; }
   .search { width: 100%; }
   .card-pad { padding: 16px; }
+  .card-head { flex-wrap: wrap; }
+  .card-head > .actions { flex-wrap: wrap !important; }
   .choice-grid { grid-template-columns: 1fr; }
   .row { flex-wrap: wrap; }
   .row > * { flex: 1 1 100%; }
@@ -547,3 +549,11 @@ a.chip:hover { color: #fff; }
   .svc-sub { max-width: none; white-space: normal; }
 }
 .settings-body { max-width: 760px; display: flex; flex-direction: column; gap: 16px; }
+
+/* project variables */
+.var-set { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.vars-t td { vertical-align: top; }
+.sheet-section { display: flex; flex-direction: column; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+.sheet-section:first-child { padding-top: 0; border-top: 0; }
+.sheet-body > .field + .sheet-section { padding-top: 16px; }
+.sheet .save-bar { position: sticky; left: auto; bottom: 0; transform: none; width: 100%; animation: none; }

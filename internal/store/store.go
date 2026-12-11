@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS env_vars (
   env_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL, sealed TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(env_id, revision));
+CREATE TABLE IF NOT EXISTS var_inputs (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(project_id, name));
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
