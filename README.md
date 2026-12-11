@@ -1,7 +1,7 @@
 # Passify
 
 A small, opinionated deploy panel for your own servers: Git → Dockerfile →
-container → HTTPS domain, plus Compose stacks and databases (Postgres, MySQL, MariaDB, Redis). The HTTP API is
+container → HTTPS domain, plus Compose stacks and databases (Postgres, MySQL, MariaDB, MongoDB, Redis). The HTTP API is
 the product; the panel, CLI and MCP server are clients of it.
 
 See [docs/PLAN.md](docs/PLAN.md) for scope and decisions.
@@ -71,7 +71,7 @@ without it the backups can't be read.
   `data/backups/system/` as a best effort; add S3 storage so they survive
   losing the server (14 days by default). No app data is in it.
 - **Client apps**, opt-in: nothing is backed up until you pick, per service,
-  which databases (`pg_dump`, `mysqldump`; Redis as its volume) and named volumes (a tar of the
+  which databases (`pg_dump`, `mysqldump`, `mongodump`; Redis as its volume) and named volumes (a tar of the
   volume) to keep and at what hour. Large volumes you don't need stay out.
   They go to `data/backups/apps/`, S3, or both, with their own settings.
 

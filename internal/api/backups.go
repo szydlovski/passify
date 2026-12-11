@@ -404,12 +404,12 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	switch {
-	case strings.HasPrefix(req.File, "pg-"), strings.HasPrefix(req.File, "my-"):
+	case spec.DumpFamily(req.File) != "":
 		return s.restoreDatabase(w, r, v, sp, req.Run, req.File, req.Database, req.NewDatabase)
 	case strings.HasPrefix(req.File, "vol-"):
 		return s.restoreVolume(w, r, v, sp, req.Run, req.File, req.Volume)
 	}
-	return errf(400, "invalid", "pick a database dump (pg-… or my-…) or a volume archive (vol-…) from an app backup; Passify's own backup is restored with `passifyd backup restore-data`",
+	return errf(400, "invalid", "pick a database dump (pg-…, my-… or mg-…) or a volume archive (vol-…) from an app backup; Passify's own backup is restored with `passifyd backup restore-data`",
 		"%s can't be restored here", req.File)
 }
 
@@ -417,11 +417,11 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 	if !engine.ValidPGName(db) {
 		return errf(400, "invalid", "letters, digits and underscores", "%q is not a database name", db)
 	}
-	if sp.Kind != spec.KindDatabase || sp.Database == nil || !sp.Database.SQL() {
-		return errf(400, "invalid", "", "%s is not a SQL database service", target(v))
+	if sp.Kind != spec.KindDatabase || sp.Database == nil || !sp.Database.HasDatabases() {
+		return errf(400, "invalid", "", "%s is not a database service with databases", target(v))
 	}
-	if strings.HasPrefix(file, "pg-") != (sp.Database.Engine == spec.EnginePostgres) {
-		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", file, map[bool]string{true: "Postgres", false: "MySQL"}[strings.HasPrefix(file, "pg-")], target(v), sp.Database.Engine)
+	if f := spec.DumpFamily(file); f != sp.Database.Family() {
+		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", file, f, target(v), sp.Database.Engine)
 	}
 	known := []string{sp.Database.Database}
 	for _, d := range sp.Database.Databases {

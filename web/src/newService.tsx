@@ -27,7 +27,7 @@ const SOURCES: { id: Source; title: string; sub: string }[] = [
   { id: "github", title: "GitHub repository", sub: "Built from its Dockerfile, redeployed on push" },
   { id: "image", title: "Docker image", sub: "Run a published image as it is" },
   { id: "compose", title: "Compose stack", sub: "Several containers from one compose file" },
-  { id: "database", title: "Database", sub: "Postgres, MySQL, MariaDB or Redis, with a volume and a generated password" },
+  { id: "database", title: "Database", sub: "Postgres, MySQL, MariaDB, MongoDB or Redis, with a volume and a generated password" },
 ];
 
 // Image tags offered per engine, newest first.
@@ -35,12 +35,14 @@ const ENGINE_VERSIONS: Record<Engine, string[]> = {
   postgres: ["18-alpine", "17-alpine", "16-alpine"],
   mysql: ["8.4", "9"],
   mariadb: ["11", "10.11"],
+  mongo: ["8.0", "7.0"],
   redis: ["8-alpine", "7-alpine"],
 };
 const ENGINE_SUB: Record<Engine, string> = {
   postgres: "Extra databases, pg_dump backups",
   mysql: "Extra databases, mysqldump backups",
   mariadb: "Extra databases, dump backups",
+  mongo: "Extra databases, mongodump backups",
   redis: "Cache and queues, with persistence",
 };
 

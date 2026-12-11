@@ -36,7 +36,7 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 	switch s.Spec.Kind {
 	case spec.KindDatabase:
 		// SQL databases are dumped instead; Redis keeps its data volume.
-		if s.Spec.Database == nil || s.Spec.Database.SQL() {
+		if s.Spec.Database == nil || s.Spec.Database.HasDatabases() {
 			return out, nil
 		}
 		out["data"] = volumeName(s.ID, "data")

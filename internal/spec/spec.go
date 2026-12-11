@@ -29,10 +29,11 @@ const (
 	EngineMySQL    = "mysql"
 	EngineMariaDB  = "mariadb"
 	EngineRedis    = "redis"
+	EngineMongo    = "mongo"
 )
 
 // Engines lists the supported engines in the order the panel offers them.
-var Engines = []string{EnginePostgres, EngineMySQL, EngineMariaDB, EngineRedis}
+var Engines = []string{EnginePostgres, EngineMySQL, EngineMariaDB, EngineMongo, EngineRedis}
 
 // Service is the full desired state of one deployable unit.
 type Service struct {
@@ -89,13 +90,13 @@ type Compose struct {
 }
 
 // DB is a database server. Every engine has a version and an admin
-// password; SQL engines also have a first database, an admin user and
+// password; all but Redis also have a first database, an admin user and
 // extra databases.
 type DB struct {
-	Engine   string `json:"engine,omitempty"`   // postgres (default), mysql, mariadb, redis
+	Engine   string `json:"engine,omitempty"`   // postgres (default), mysql, mariadb, mongo, redis
 	Version  string `json:"version"`            // image tag: "17", "8.4", "11", "7-alpine"
 	Database string `json:"database,omitempty"` // default: service name (not for redis)
-	User     string `json:"user,omitempty"`     // default "postgres" / "root"; not for redis
+	User     string `json:"user,omitempty"`     // default "postgres", else "root"; not for redis
 	Password string `json:"password,omitempty"` // generated on create if empty
 	// Databases are extra databases on the same server, each with its own
 	// owner. Passify creates them (and their users) on every deploy if they
@@ -104,7 +105,7 @@ type DB struct {
 }
 
 // SQL reports whether the engine has databases and users.
-func (d *DB) SQL() bool { return d.Engine != EngineRedis }
+func (d *DB) HasDatabases() bool { return d.Engine != EngineRedis }
 
 // Upgrade rewrites a pre-engine Postgres spec as a database spec. Stored
 // revisions are upgraded when read, so old and new compare equal.
@@ -129,6 +130,8 @@ func (d *DB) Image() string {
 		return "mariadb:" + d.Version
 	case EngineRedis:
 		return "redis:" + d.Version
+	case EngineMongo:
+		return "mongo:" + d.Version
 	}
 	return "postgres:" + d.Version
 }
@@ -140,17 +143,26 @@ func (d *DB) Port() int {
 		return 3306
 	case EngineRedis:
 		return 6379
+	case EngineMongo:
+		return 27017
 	}
 	return 5432
 }
 
 // URL is a connection URL to one of the server's databases (db) as user.
 // Redis has no databases or users: its URL carries only the password.
+// Mongo's admin user lives in the admin database, so its URLs say so.
 func (d *DB) URL(host, db, user, password string) string {
 	hostport := fmt.Sprintf("%s:%d", host, d.Port())
 	switch d.Engine {
 	case EngineRedis:
 		return (&url.URL{Scheme: "redis", User: url.UserPassword("default", password), Host: hostport}).String()
+	case EngineMongo:
+		u := &url.URL{Scheme: "mongodb", User: url.UserPassword(user, password), Host: hostport, Path: "/" + db}
+		if user == d.User {
+			u.RawQuery = "authSource=admin"
+		}
+		return u.String()
 	case EngineMySQL, EngineMariaDB:
 		return (&url.URL{Scheme: "mysql", User: url.UserPassword(user, password), Host: hostport, Path: "/" + db}).String()
 	}
@@ -164,6 +176,8 @@ func (d *DB) DataDir() string {
 		return "/var/lib/mysql"
 	case EngineRedis:
 		return "/data"
+	case EngineMongo:
+		return "/data/db"
 	}
 	return PostgresDataDir(d.Version)
 }
@@ -242,7 +256,7 @@ func (s *Service) Normalize(name string) {
 	s.Upgrade()
 	if s.Kind == KindDatabase && s.Database != nil {
 		db := s.Database
-		if db.SQL() {
+		if db.HasDatabases() {
 			if db.User == "" {
 				db.User = "postgres"
 				if db.Engine != EnginePostgres {
@@ -270,6 +284,45 @@ func (s *Service) Normalize(name string) {
 		s.Domains[i].Host = strings.ToLower(strings.TrimSpace(s.Domains[i].Host))
 		sort.Strings(s.Domains[i].Paths)
 	}
+}
+
+// Dump is how one database of the server is backed up: the backup item
+// kind and its file name. The prefix says which family can restore it.
+func (d *DB) Dump(target, db string) (kind, name string) {
+	switch d.Engine {
+	case EngineMySQL, EngineMariaDB:
+		return d.Engine, "my-" + target + "-" + db + ".sql.pfyb"
+	case EngineMongo:
+		return EngineMongo, "mg-" + target + "-" + db + ".archive.gz.pfyb"
+	}
+	return EnginePostgres, "pg-" + target + "-" + db + ".dump.pfyb"
+}
+
+// DumpFamily names the engines that can restore a dump file, by its
+// prefix, or "" for a file that isn't a database dump.
+func DumpFamily(file string) string {
+	switch {
+	case strings.HasPrefix(file, "pg-"):
+		return "Postgres"
+	case strings.HasPrefix(file, "my-"):
+		return "MySQL"
+	case strings.HasPrefix(file, "mg-"):
+		return "MongoDB"
+	}
+	return ""
+}
+
+// Family is DumpFamily's name for the engine.
+func (d *DB) Family() string {
+	switch d.Engine {
+	case EngineMySQL, EngineMariaDB:
+		return "MySQL"
+	case EngineMongo:
+		return "MongoDB"
+	case EngineRedis:
+		return "Redis"
+	}
+	return "Postgres"
 }
 
 // PostgresDataDir is where the official image keeps data. Postgres 18
@@ -316,7 +369,7 @@ func (s *Service) Validate() error {
 			add("database: database.version is required")
 		case !slices.Contains(Engines, s.Database.Engine) && s.Database.Engine != "":
 			add("database: engine must be one of %s", strings.Join(Engines, ", "))
-		case !s.Database.SQL() && len(s.Database.Databases) > 0:
+		case !s.Database.HasDatabases() && len(s.Database.Databases) > 0:
 			add("database: redis has no extra databases")
 		}
 		if len(s.Domains) > 0 {

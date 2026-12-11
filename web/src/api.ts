@@ -2,7 +2,7 @@
 // everything here is what the CLI and agents use too.
 
 export type Kind = "app" | "compose" | "database";
-export type Engine = "postgres" | "mysql" | "mariadb" | "redis";
+export type Engine = "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
 
 export interface Domain {
   host: string;
@@ -181,7 +181,7 @@ export interface PanelSession {
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
 export type BackupKind = "system" | "apps";
 export interface BackupItem {
-  kind: "data" | "postgres" | "mysql" | "mariadb" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
+  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
   size: number; verified: boolean; uploaded: boolean; error?: string;
 }
 export interface BackupRun {
