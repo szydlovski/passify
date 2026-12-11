@@ -118,6 +118,18 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 		}
 	}
 	out := map[string]any{"projects": ps, "services": services}
+	var m struct {
+		Latest map[string]any `json:"latest"`
+	}
+	if err := t.c.JSON(ctx, "GET", "/servers/local/metrics", url.Values{"range": {"1h"}}, nil, &m); err == nil && m.Latest != nil {
+		srv := map[string]any{"cpuPercent": m.Latest["cpu"], "load": m.Latest["load"], "disks": m.Latest["disks"]}
+		if used, ok := m.Latest["memUsed"].(float64); ok {
+			if total, ok := m.Latest["memTotal"].(float64); ok && total > 0 {
+				srv["memoryPercent"] = int(used * 100 / total)
+			}
+		}
+		out["server"] = srv
+	}
 	if len(problems) > 0 {
 		out["problems"] = problems
 	}

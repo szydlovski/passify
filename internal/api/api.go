@@ -21,6 +21,7 @@ import (
 	"passify/internal/dns"
 	"passify/internal/engine"
 	"passify/internal/github"
+	"passify/internal/metrics"
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
@@ -52,6 +53,7 @@ type Server struct {
 	backups    *backup.Manager
 	alerts     *alert.Notifier
 	codes      codeStore
+	metrics    *metrics.Collector
 	mcp        func(api http.Handler) http.Handler
 }
 
@@ -69,6 +71,8 @@ type Options struct {
 	// MCP builds the handler served at /mcp from the API handler it calls
 	// in-process; nil serves no MCP.
 	MCP func(api http.Handler) http.Handler
+	// Metrics keeps the server's history; nil serves none.
+	Metrics *metrics.Collector
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
@@ -86,6 +90,7 @@ func (s *Server) With(o Options) *Server {
 	s.trustProxy = o.TrustedProxy
 	s.backups, s.alerts = o.Backups, o.Alerts
 	s.mcp = o.MCP
+	s.metrics = o.Metrics
 	return s
 }
 
@@ -191,6 +196,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/routes", s.routes)
 	h("GET /api/v1/certificates", s.certificates)
 	h("GET /api/v1/servers", s.servers)
+	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
@@ -1039,6 +1045,33 @@ func target(v store.Service) string { return v.Project + "." + v.Environment + "
 
 // servers lists the machines Passify manages. Today that is the local
 // Docker host; remote servers will join this list.
+// serverMetrics: GET /api/v1/servers/{id}/metrics?range=1h|6h|24h|7d|30d
+func (s *Server) serverMetrics(w http.ResponseWriter, r *http.Request) error {
+	if r.PathValue("id") != "local" {
+		return errf(404, "not_found", "the server id is local", "no such server")
+	}
+	if s.metrics == nil {
+		return errf(503, "metrics_unavailable", "", "metrics are not collected on this server")
+	}
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = "1h"
+	}
+	pts, step, err := s.metrics.History(r.Context(), rng, time.Now())
+	if err != nil {
+		return errf(400, "bad_range", "", "%s", err)
+	}
+	names := map[string]string{}
+	if svcs, err := s.st.Services(r.Context(), store.ServiceFilter{}); err == nil {
+		for _, v := range svcs {
+			names[v.ID] = target(v)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"range": rng, "step": int(step.Seconds()), "points": pts,
+		"latest": s.metrics.Latest(), "services": names})
+	return nil
+}
+
 func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	info, err := s.eng.ServerInfo(r.Context())
 	if err != nil {

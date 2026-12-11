@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -301,4 +302,59 @@ func (e *Engine) volumeSizes(ctx context.Context) map[string]int64 {
 	}
 	volSizes.sizes, volSizes.at = out, time.Now()
 	return out
+}
+
+// ServiceUsage is the CPU and memory of a service's running containers.
+type ServiceUsage struct {
+	CPU    float64 // percent of one core
+	Memory uint64
+}
+
+// Usage samples every running Passify container once, summed per service,
+// and lists the services that have a container restarting.
+func (e *Engine) Usage(ctx context.Context) (map[string]ServiceUsage, []string, error) {
+	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
+		All: true, Filters: make(client.Filters).Add("label", LabelService),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := map[string]ServiceUsage{}
+	var restarting []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, c := range res.Items {
+		id := c.Labels[LabelService]
+		if c.State == "restarting" && !slices.Contains(restarting, id) {
+			restarting = append(restarting, id)
+		}
+		if c.State != "running" {
+			continue
+		}
+		wg.Add(1)
+		go func(id, cid string) {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			r, err := e.docker.ContainerStats(sctx, cid, client.ContainerStatsOptions{IncludePreviousSample: true})
+			if err != nil {
+				return
+			}
+			defer r.Body.Close()
+			var st container.StatsResponse
+			if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+				return
+			}
+			var cs ContainerStats
+			fill(&cs, &st)
+			mu.Lock()
+			u := out[id]
+			u.CPU += cs.CPU
+			u.Memory += cs.Memory
+			out[id] = u
+			mu.Unlock()
+		}(id, c.ID)
+	}
+	wg.Wait()
+	return out, restarting, nil
 }

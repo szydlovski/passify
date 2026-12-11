@@ -3,7 +3,7 @@ import { api, type ContainerStats, type Service } from "./api";
 import { describeError } from "./ui";
 
 type Sample = { t: number; cs: ContainerStats[] };
-type Point = { t: number; v: number };
+export type Point = { t: number; v: number };
 
 const KEEP = 90; // samples (3 minutes at 2 s)
 
@@ -14,7 +14,7 @@ export function bytes(n: number, digits = 1): string {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i === 0 ? 0 : digits)} ${u[i]}`;
 }
-const rate = (n: number) => `${bytes(n)}/s`;
+export const rate = (n: number) => `${bytes(n)}/s`;
 
 // Rates come from the difference between two samples of the same container.
 function rates(prev: Sample | undefined, cur: Sample, pick: (c: ContainerStats) => number, only?: string) {
@@ -119,25 +119,25 @@ export function MetricsTab({ s }: { s: Service }) {
         </div>
       )}
       <small className="muted" style={{ fontSize: 12 }}>
-        Memory leaves out the file cache, like <span className="mono">docker stats</span>. Passify doesn't store history yet, so the charts start empty each time.
+        Memory leaves out the file cache, like <span className="mono">docker stats</span>. These charts are live; the Server page keeps 30 days of CPU and memory per service.
       </small>
     </div>
   );
 }
 
-function Metric({ title, value, sub, points, fmt }: { title: string; value: string; sub: string; points: Point[]; fmt: (v: number) => string }) {
+export function Metric({ title, value, sub, points, fmt, when }: { title: string; value: string; sub: string; points: Point[]; fmt: (v: number) => string; when?: (t: number) => string }) {
   return (
     <div className="card card-pad metric">
       <div className="metric-title">{title}</div>
       <div className="metric-value">{value}</div>
-      <Spark points={points} fmt={fmt} label={title} />
+      <Spark points={points} fmt={fmt} label={title} when={when} />
       <div className="muted" style={{ fontSize: 12 }}>{sub}</div>
     </div>
   );
 }
 
 // Spark is a small area chart with a hover readout. One series, one hue.
-function Spark({ points, fmt, label }: { points: Point[]; fmt: (v: number) => string; label: string }) {
+function Spark({ points, fmt, label, when }: { points: Point[]; fmt: (v: number) => string; label: string; when?: (t: number) => string }) {
   const W = 300, H = 64;
   const ref = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -160,7 +160,7 @@ function Spark({ points, fmt, label }: { points: Point[]; fmt: (v: number) => st
   return (
     <div className="spark">
       <svg ref={ref} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img"
-        aria-label={`${label}, last ${Math.round(span / 1000)} seconds, peak ${fmt(max)}`}
+        aria-label={`${label}, peak ${fmt(max)}`}
         onMouseMove={move} onMouseLeave={() => setHover(null)}>
         <path d={area} className="spark-area" />
         <path d={line} className="spark-line" vectorEffect="non-scaling-stroke" />
@@ -168,7 +168,7 @@ function Spark({ points, fmt, label }: { points: Point[]; fmt: (v: number) => st
       </svg>
       {h && (
         <div className="spark-tip" style={{ left: `${(x(h.t) / W) * 100}%` }}>
-          <b>{fmt(h.v)}</b> <span className="muted">{Math.round((t1 - h.t) / 1000)}s ago</span>
+          <b>{fmt(h.v)}</b> <span className="muted">{when ? when(h.t) : `${Math.round((t1 - h.t) / 1000)}s ago`}</span>
         </div>
       )}
       <div className="spark-peak faint">peak {fmt(max)}</div>

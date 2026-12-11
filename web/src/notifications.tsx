@@ -55,7 +55,7 @@ export function NotificationsSection() {
   return (
     <>
       <DevicesCard a={q.data} />
-      <ChannelsCard a={q.data} key={JSON.stringify([q.data.email, q.data.webhookUrl, q.data.failedOperations, q.data.diskFreePercent])} />
+      <ChannelsCard a={q.data} key={JSON.stringify([q.data.email, q.data.webhookUrl, q.data.failedOperations, q.data.diskFreePercent, q.data.cpuPercent, q.data.memoryPercent, q.data.restarts])} />
     </>
   );
 }
@@ -161,7 +161,7 @@ function DevicesCard({ a }: { a: Alerts }) {
         <div>
           <div className="card-title">Notifications</div>
           <div className="muted" style={{ fontSize: 13 }}>
-            Hear about failed deploys, failed backups and a filling disk on your phone and computer. Turn notifications on in each browser you want them in.
+            Hear about failed deploys and backups, a filling disk, high CPU or memory and crashing containers on your phone and computer. Turn notifications on in each browser you want them in.
           </div>
         </div>
         <span className={"pill " + (a.devices.length || a.email || a.webhookUrl ? "ok" : "warn")}>
@@ -255,6 +255,9 @@ function ChannelsCard({ a }: { a: Alerts }) {
   const [webhookUrl, setWebhookUrl] = useState(a.webhookUrl);
   const [failed, setFailed] = useState(a.failedOperations);
   const [disk, setDisk] = useState(a.diskFreePercent);
+  const [cpu, setCpu] = useState(a.cpuPercent);
+  const [mem, setMem] = useState(a.memoryPercent);
+  const [restarts, setRestarts] = useState(a.restarts);
   const [busy, setBusy] = useState<"" | "save" | "test">("");
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
   const [result, setResult] = useState<AlertTest | null>(null);
@@ -264,14 +267,14 @@ function ChannelsCard({ a }: { a: Alerts }) {
     smtp: provider === "smtp" ? { host: host.trim(), port: +port || 0, username: username.trim(), password, security } : undefined,
     resendApiKey: provider === "resend" ? resendKey.trim() : undefined,
   };
-  const dirty = JSON.stringify([provider, from, toList, host, security, port, username, webhookUrl, failed, disk]) !==
-    JSON.stringify([e0?.provider ?? "", e0?.from ?? "", e0?.to ?? [], e0?.smtp?.host ?? "", e0?.smtp?.security ?? "starttls", e0?.smtp?.port ? String(e0.smtp.port) : "", e0?.smtp?.username ?? "", a.webhookUrl, a.failedOperations, a.diskFreePercent])
+  const dirty = JSON.stringify([provider, from, toList, host, security, port, username, webhookUrl, failed, disk, cpu, mem, restarts]) !==
+    JSON.stringify([e0?.provider ?? "", e0?.from ?? "", e0?.to ?? [], e0?.smtp?.host ?? "", e0?.smtp?.security ?? "starttls", e0?.smtp?.port ? String(e0.smtp.port) : "", e0?.smtp?.username ?? "", a.webhookUrl, a.failedOperations, a.diskFreePercent, a.cpuPercent, a.memoryPercent, a.restarts])
     || !!password || !!resendKey;
   const save = async () => {
     setBusy("save");
     setErr(null);
     try {
-      qc.setQueryData(["alerts"], await api.setAlerts({ email, webhookUrl, failedOperations: failed, diskFreePercent: disk }));
+      qc.setQueryData(["alerts"], await api.setAlerts({ email, webhookUrl, failedOperations: failed, diskFreePercent: disk, cpuPercent: cpu, memoryPercent: mem, restarts }));
       toast({ title: "Notification settings saved" });
     } catch (e) {
       setErr(describeError(e));
@@ -358,7 +361,14 @@ function ChannelsCard({ a }: { a: Alerts }) {
         <label className="field" style={{ width: 210 }}><span>Disk alert below (% free, 0 = off)</span>
           <input className="input" type="number" min={0} max={90} value={disk} onChange={(e) => setDisk(+e.target.value)} /></label>
       </div>
-      <div className="faint" style={{ fontSize: 12 }}>Failed backups always raise an alert.</div>
+      <div className="row" style={{ alignItems: "flex-end" }}>
+        <label className="check" style={{ height: 38 }}><input type="checkbox" checked={restarts} onChange={(e) => setRestarts(e.target.checked)} /> Containers that keep restarting</label>
+        <label className="field" style={{ width: 150 }}><span>CPU alert at (%)</span>
+          <input className="input" type="number" min={0} max={100} value={cpu} onChange={(e) => setCpu(+e.target.value)} /></label>
+        <label className="field" style={{ width: 150 }}><span>Memory alert at (%)</span>
+          <input className="input" type="number" min={0} max={100} value={mem} onChange={(e) => setMem(+e.target.value)} /></label>
+      </div>
+      <div className="faint" style={{ fontSize: 12 }}>CPU and memory use the 5-minute average; 0 turns one off. Failed backups always raise an alert.</div>
       {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
       <div style={{ display: "flex", gap: 8 }}>
         <button type="button" className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save"}</button>

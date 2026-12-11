@@ -37,10 +37,19 @@ type Config struct {
 	// DiskFreePercent alerts when free space on the data or Docker disk
 	// drops below this; 0 turns it off.
 	DiskFreePercent int `json:"diskFreePercent"`
+	// CPUPercent and MemoryPercent alert when the server's 5-minute average
+	// reaches them; 0 turns them off.
+	CPUPercent    int `json:"cpuPercent"`
+	MemoryPercent int `json:"memoryPercent"`
+	// Restarts alerts when a service's container keeps restarting.
+	Restarts bool `json:"restarts"`
 }
 
-// DefaultConfig: failed operations and under 10 % free disk.
-func DefaultConfig() Config { return Config{FailedOperations: true, DiskFreePercent: 10} }
+// DefaultConfig: failed operations, under 10 % free disk, 90 % CPU or
+// memory, and restarting containers.
+func DefaultConfig() Config {
+	return Config{FailedOperations: true, DiskFreePercent: 10, CPUPercent: 90, MemoryPercent: 90, Restarts: true}
+}
 
 // Alert is one message.
 type Alert struct {
@@ -114,6 +123,11 @@ func (n *Notifier) SetConfig(ctx context.Context, c Config) (Config, error) {
 	}
 	if c.DiskFreePercent < 0 || c.DiskFreePercent > 90 {
 		return c, errors.New("disk threshold must be between 0 and 90 %")
+	}
+	for _, v := range []int{c.CPUPercent, c.MemoryPercent} {
+		if v != 0 && (v < 20 || v > 100) {
+			return c, errors.New("CPU and memory thresholds must be between 20 and 100 %, or 0 for off")
+		}
 	}
 	old, _ := n.Config(ctx)
 	if c.Email != nil {

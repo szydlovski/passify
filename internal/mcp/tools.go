@@ -118,7 +118,7 @@ type deleteIn struct {
 
 func (t *tools) register(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{Name: "overview", Title: "Overview",
-		Description: "Projects with their environments, services with live state, source and domains, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, operations that failed in the last day. Filter by project and environment.",
+		Description: "Projects with their environments, services with live state, source and domains, the server's CPU, memory and disks, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, operations that failed in the last day. Filter by project and environment.",
 		Annotations: readOnly}, t.overview)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_service", Title: "Get service",
 		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, references and any running operation. revisions=true adds the spec history.",

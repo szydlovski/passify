@@ -104,6 +104,18 @@ your computer. **Image cleanup** runs daily (and from
 the Server page): it keeps the image each service runs plus its two newest,
 and removes the rest, dangling images and build cache unused for a week.
 
+## Metrics
+
+passifyd samples the server every 15 s: CPU, load, memory, disk use of the
+data and Docker directories, disk and network throughput, and CPU and memory
+per service. Samples are kept a day, then as 5-minute averages for 30 days,
+in Passify's own database (so they're in its backup). The Server page charts
+them over 1 hour to 30 days and lists the services using the most;
+`GET /api/v1/servers/local/metrics?range=24h` returns the same. Alerts (Settings
+→ Alerts) fire when the 5-minute CPU or memory average reaches a threshold
+(90 % by default) and when a container keeps restarting. Host numbers come
+from `/proc`, so metrics are collected on Linux only.
+
 ## API in one minute
 
 Send `Authorization: Bearer $(cat data/api-token)`. Agents should also send
@@ -245,4 +257,5 @@ internal/api        HTTP API, OAuth for MCP clients, GitHub webhook
 internal/catalog    every API operation by name, for the MCP and the CLI
 internal/mcp        MCP tools over the HTTP API
 internal/cli        the passify command
+internal/metrics    server metrics history and alert rules
 ```
