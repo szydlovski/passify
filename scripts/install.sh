@@ -66,8 +66,6 @@ PASSIFY_HTTP_PORT=80
 PASSIFY_HTTPS_PORT=443
 # Let's Encrypt account email (not needed behind a Cloudflare Tunnel).
 #PASSIFY_ACME_EMAIL=
-# A password for the panel instead of the api-token.
-#PASSIFY_PASSWORD=
 CONF
   chmod 0600 "$ENV_FILE"
 elif grep -q '^PASSIFY_LISTEN=0\.0\.0\.0' "$ENV_FILE"; then

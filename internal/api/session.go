@@ -21,11 +21,10 @@ import (
 	"passify/internal/store"
 )
 
-// Panel sign-in. People sign in with the panel password, the API token or an
-// OpenID Connect provider (Pipeville ID, see oidc.go) and get a session
-// cookie backed by a row in the database, so it can be revoked; agents keep
-// sending the token as a Bearer. Password and token stay
-// as the way in when the provider itself is down.
+// Panel sign-in. People sign in with the API token or an OpenID Connect
+// provider (Pipeville ID, see oidc.go) and get a session cookie backed by a
+// row in the database, so it can be revoked; agents keep sending the token
+// as a Bearer. The token stays the way in when the provider itself is down.
 
 const (
 	sessionCookie = "passify_session"
@@ -262,18 +261,10 @@ func (s *Server) checkSecret(got string) (string, bool) {
 	if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1 {
 		return "token", true
 	}
-	if s.password != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.password)) == 1 {
-		return "password", true
-	}
 	return "", false
 }
 
-func (s *Server) methods() []string {
-	if s.password != "" {
-		return []string{"password", "token"}
-	}
-	return []string{"token"}
-}
+func (s *Server) methods() []string { return []string{"token"} }
 
 func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
 	who, ok := s.session(r)
@@ -306,11 +297,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	method, ok := s.checkSecret(strings.TrimSpace(req.Secret))
 	s.limit.record(ip, ok)
 	if !ok {
-		hint := "the API token is in data/api-token"
-		if s.password != "" {
-			hint = "use the panel password, or the API token from data/api-token"
-		}
-		return errf(401, "wrong_secret", hint, "that password or token is not right")
+		return errf(401, "wrong_secret", "the API token is in data/api-token on the server", "that token is not right")
 	}
 	if err := s.setSession(w, r, method, method); err != nil {
 		return err

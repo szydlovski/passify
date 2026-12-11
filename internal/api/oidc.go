@@ -229,7 +229,7 @@ func (s *Server) signinFailed(w http.ResponseWriter, r *http.Request, msg string
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	c, err := s.oidcConfig(r.Context())
 	if err != nil || c == nil {
-		s.signinFailed(w, r, "sign-in with an identity provider is not set up; use the password or API token")
+		s.signinFailed(w, r, "sign-in with an identity provider is not set up; use the API token")
 		return nil
 	}
 	// The flow's cookie must be set on the host the provider returns to.
@@ -240,7 +240,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	}
 	d, err := s.discover(r.Context(), c.Issuer)
 	if err != nil {
-		s.signinFailed(w, r, c.Name+" is not answering: "+err.Error()+". Use the password or API token for now.")
+		s.signinFailed(w, r, c.Name+" is not answering: "+err.Error()+". Use the API token for now.")
 		return nil
 	}
 	f := oidcFlow{State: randomString(24), Nonce: randomString(24), Verifier: randomString(48),

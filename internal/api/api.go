@@ -40,7 +40,6 @@ type Server struct {
 	rel     releaseCache
 
 	dns      *dns.Manager
-	password string // panel password; the API token always works too
 	panel    fs.FS  // built panel to serve, if any
 	version  string
 	started  time.Time
@@ -56,7 +55,6 @@ type Server struct {
 
 // Options are the panel-facing settings of the API server.
 type Options struct {
-	Password string
 	Panel    fs.FS
 	DNS      *dns.Manager
 	Version  string
@@ -79,7 +77,7 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 
 // With applies panel options.
 func (s *Server) With(o Options) *Server {
-	s.password, s.panel, s.dns, s.version, s.started = o.Password, o.Panel, o.DNS, o.Version, time.Now().UTC()
+	s.panel, s.dns, s.version, s.started = o.Panel, o.DNS, o.Version, time.Now().UTC()
 	s.trustProxy = o.TrustedProxy
 	s.backups, s.alerts = o.Backups, o.Alerts
 	return s

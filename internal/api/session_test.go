@@ -35,7 +35,7 @@ func testStore(t *testing.T) *store.Store {
 func testServer(t *testing.T) *Server {
 	st := testStore(t)
 	s := &Server{st: st, sessions: st, token: "tok_123", log: slog.New(slog.NewTextHandler(io.Discard, nil)), limit: &limiter{fails: map[string]*failState{}}}
-	return s.With(Options{Password: "open sesame"})
+	return s.With(Options{})
 }
 
 func protected(s *Server) http.Handler {
@@ -79,9 +79,14 @@ func get(s *Server, h http.Handler, c *http.Cookie) int {
 	return rec.Code
 }
 
-func TestSignInWithPasswordOrToken(t *testing.T) {
+func TestSignInWithToken(t *testing.T) {
 	s := testServer(t)
-	for _, secret := range []string{"open sesame", "tok_123"} {
+	// There is one secret: a password is just a wrong token.
+	if rec := login(s, "open sesame"); rec.Code != 401 {
+		t.Fatalf("non-token secret: %d", rec.Code)
+	}
+	s.limit = &limiter{fails: map[string]*failState{}}
+	for _, secret := range []string{"tok_123"} {
 		rec := login(s, secret)
 		if rec.Code != 200 {
 			t.Fatalf("%q: %d %s", secret, rec.Code, rec.Body)
@@ -148,7 +153,7 @@ func TestSessionExpires(t *testing.T) {
 
 func TestLogoutRevokesServerSide(t *testing.T) {
 	s := testServer(t)
-	c := sessionOf(t, login(s, "open sesame"))
+	c := sessionOf(t, login(s, "tok_123"))
 	req := httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
 	req.AddCookie(c)
 	s.wrap(s.logout).ServeHTTP(httptest.NewRecorder(), req)
@@ -160,9 +165,9 @@ func TestLogoutRevokesServerSide(t *testing.T) {
 
 func TestRevokeOneAndEverywhere(t *testing.T) {
 	s := testServer(t)
-	a := sessionOf(t, login(s, "open sesame"))
+	a := sessionOf(t, login(s, "tok_123"))
 	b := sessionOf(t, login(s, "tok_123"))
-	c := sessionOf(t, login(s, "open sesame"))
+	c := sessionOf(t, login(s, "tok_123"))
 
 	// List from a; it is marked current.
 	req := httptest.NewRequest("GET", "/api/v1/auth/sessions", nil)
@@ -179,20 +184,23 @@ func TestRevokeOneAndEverywhere(t *testing.T) {
 		if v.Current {
 			cur++
 		}
-		if v.Method == "token" {
+		if !v.Current && bID == "" {
 			bID = v.ID
 		}
 	}
 	if cur != 1 || bID == "" {
-		t.Fatalf("current marks %d, token session %q", cur, bID)
+		t.Fatalf("current marks %d, other session %q", cur, bID)
 	}
 
-	// Revoke b only.
+	// Revoke one of the others only.
 	req = httptest.NewRequest("DELETE", "/api/v1/auth/sessions/"+bID, nil)
 	req.SetPathValue("id", bID)
 	rec = httptest.NewRecorder()
 	s.wrap(s.revokeSession).ServeHTTP(rec, req)
-	if rec.Code != 204 || get(s, protected(s), b) != 401 || get(s, protected(s), a) != 200 {
+	if get(s, protected(s), b) == 401 && get(s, protected(s), c) == 401 {
+		t.Fatal("revoked both")
+	}
+	if rec.Code != 204 || (get(s, protected(s), b) != 401 && get(s, protected(s), c) != 401) || get(s, protected(s), a) != 200 {
 		t.Fatalf("revoke one: %d", rec.Code)
 	}
 
@@ -220,8 +228,8 @@ func TestLoginBackoff(t *testing.T) {
 			t.Fatalf("attempt %d: %d", i, rec.Code)
 		}
 	}
-	// Even the right password waits once the limit is hit.
-	if rec := login(s, "open sesame"); rec.Code != 429 {
+	// Even the right token waits once the limit is hit.
+	if rec := login(s, "tok_123"); rec.Code != 429 {
 		t.Fatalf("want 429 after 5 failures, got %d", rec.Code)
 	}
 }
@@ -238,7 +246,7 @@ func TestBackoffFollowsClientBehindProxy(t *testing.T) {
 	if rec := loginFrom(s, "wrong", "172.18.0.2:4000", map[string]string{"X-Forwarded-For": "203.0.113.9"}); rec.Code != 429 {
 		t.Fatalf("attacker not slowed: %d", rec.Code)
 	}
-	if rec := loginFrom(s, "open sesame", "172.18.0.2:4000", map[string]string{"X-Forwarded-For": "198.51.100.7"}); rec.Code != 200 {
+	if rec := loginFrom(s, "tok_123", "172.18.0.2:4000", map[string]string{"X-Forwarded-For": "198.51.100.7"}); rec.Code != 200 {
 		t.Fatalf("owner locked out by someone else's attempts: %d", rec.Code)
 	}
 	// An untrusted peer can't pick its own address to dodge the backoff.

@@ -27,7 +27,6 @@ container.
 | `PASSIFY_TRUSTED_PROXIES` | | extra addresses/CIDRs allowed to set `X-Forwarded-For`/`-Proto` (loopback and Passify's own Caddy and cloudflared always are) |
 | `PASSIFY_HTTP_PORT` / `PASSIFY_HTTPS_PORT` | `80` / `443` | public ports |
 | `PASSIFY_ACME_EMAIL` | | Let's Encrypt account email |
-| `PASSIFY_PASSWORD` | | panel password (or first line of `data/panel-password`); the API token always signs in too |
 | `PASSIFY_PANEL` | `web/dist` if built | directory of the built panel the daemon serves |
 | `PASSIFY_GITHUB_TOKEN` | | fallback for private repos and ghcr.io; prefer connecting the GitHub App in Settings |
 | `PASSIFY_WEBHOOK_SECRET` | | manual webhooks; the GitHub App brings its own secret |
@@ -51,37 +50,45 @@ Only loopback, Passify's Caddy and cloudflared containers, and
 `PASSIFY_TRUSTED_PROXIES` may say who the client is (`X-Forwarded-For`) or
 that it used HTTPS (`X-Forwarded-Proto`); from anyone else those headers are
 ignored. The sign-in backoff follows the real client address, so someone
-else's wrong passwords don't lock you out.
+else's wrong tokens don't lock you out.
 
-**Sign-in.** Sessions are stored server-side: Settings → Signed-in browsers
+**Sign-in.** There is one secret: the API token in `data/api-token` (keep it
+in your password manager), plus Pipeville ID or another OpenID Connect
+provider if you set one. Sessions are stored server-side: Settings → Signed-in browsers
 signs out one browser, the others, or everyone. Rotating `data/api-token`
 still signs everyone out. Sign-in with Pipeville ID needs the groups that may
 use the panel (or an explicit "anyone the provider lets in").
 
-**Backups** (Backups page). Every night (03:00 server time by default) Passify
-saves a consistent copy of its data directory (`passify.db`, `master.key`,
-`api-token`, …) and a `pg_dump` of every Postgres database, encrypts each
-with the key in `data/backup.key`, reads it back to check it, keeps the last
-3 runs in `data/backups/` and uploads them to S3-compatible storage (R2, B2,
-AWS, RustFS) for 14 days. **Copy the backup key off the server** (Backups →
-Show key): without it the backups can't be read.
+**Backups** (Backups page) are two separate systems with the same pattern.
+Both encrypt each file with the key in `data/backup.key`, read it back to
+check it, and keep it on this server and/or in S3-compatible storage (R2, B2,
+AWS, RustFS). **Copy the backup key off the server** (Backups → Show key):
+without it the backups can't be read.
+
+- **Passify itself**, automatic: every night (03:00 server time by default)
+  a consistent copy of its data directory (`passify.db` via SQLite's
+  `VACUUM INTO`, `master.key`, `api-token`, …). The last 3 runs stay in
+  `data/backups/system/` as a best effort; add S3 storage so they survive
+  losing the server (14 days by default). No app data is in it.
+- **Client apps**, opt-in: nothing is backed up until you pick, per service,
+  which Postgres databases (`pg_dump`) and named volumes (a tar of the
+  volume) to keep and at what hour. Large volumes you don't need stay out.
+  They go to `data/backups/apps/`, S3, or both, with their own settings.
 
 Restoring:
 
 ```sh
-# a whole server, from the data archive
+# Passify on a new server, from its data archive (system/<run>/data.tar.gz.pfyb)
 sudo systemctl stop passify
 sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data
 sudo systemctl start passify
-# then deploy the services, and restore each database from the Backups page
-# (try it into a new database first)
+# then deploy the services, and restore their databases and volumes from the
+# Backups page (try a database into a new one first; stop a service before
+# restoring its volume)
 
 # any single file, for pg_restore or tar
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
-
-Named volumes of non-Postgres services (ntfy, rustfs) are not in the backups
-yet.
 
 **Alerts** (Settings → Alerts) go to an ntfy topic and/or a JSON webhook:
 failed deploys, rollbacks and restarts, failed backups, and less than 10 %

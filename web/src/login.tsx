@@ -46,13 +46,12 @@ function takeSigninError(): string | null {
 }
 
 function Login({ session }: { session: Session }) {
-  const { methods, provider } = session;
+  const { provider } = session;
   const qc = useQueryClient();
   const [secret, setSecret] = useState("");
   const [sending, setSending] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState<string | null>(() => takeSigninError());
-  const hasPassword = methods.includes("password");
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,14 +84,10 @@ function Login({ session }: { session: Session }) {
           </>
         )}
         <label className="field">
-          <span>{hasPassword ? "Password or API token" : "API token"}</span>
+          <span>API token</span>
           <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
             onChange={(e) => setSecret(e.target.value)} />
-          <small>
-            {hasPassword
-              ? "The API token works too, from data/api-token on the server."
-              : "Find it in data/api-token on the server. Set PASSIFY_PASSWORD for a password of your own."}
-          </small>
+          <small>Find it in data/api-token on the server. Keep it in your password manager.</small>
         </label>
         {error && <div className="error-box">{error}</div>}
         <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>

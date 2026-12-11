@@ -64,15 +64,13 @@ func githubToken(dataDir string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// panelPassword is the panel's sign-in password: PASSIFY_PASSWORD, or the
-// first line of data/panel-password. Without one, sign in with the API token.
-func panelPassword(dataDir string) string {
-	if p := os.Getenv("PASSIFY_PASSWORD"); p != "" {
-		return p
+// warnPassword: the panel password was removed in favour of the one API
+// token; say so where an old setup still sets it.
+func warnPassword(dataDir string, log *slog.Logger) {
+	_, err := os.Stat(filepath.Join(dataDir, "panel-password"))
+	if os.Getenv("PASSIFY_PASSWORD") != "" || err == nil {
+		log.Warn("PASSIFY_PASSWORD and data/panel-password are no longer used: sign in with the API token (data/api-token) or your identity provider")
 	}
-	b, _ := os.ReadFile(filepath.Join(dataDir, "panel-password"))
-	p, _, _ := strings.Cut(string(b), "\n")
-	return strings.TrimSpace(p)
 }
 
 // panel is the built panel to serve: PASSIFY_PANEL, the copy built into
@@ -183,6 +181,7 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("PASSIFY_TRUSTED_PROXIES: %w", err)
 	}
 
+	warnPassword(dataDir, log)
 	hub := ops.NewHub()
 	runner := ops.NewRunner(st, hub, log)
 	alerts := alert.New(st, log)
@@ -246,7 +245,6 @@ func run(log *slog.Logger) error {
 		}
 	}()
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
-		Password: panelPassword(dataDir),
 		Panel:    panel(),
 		DNS:      dnsm,
 		Version:  version,

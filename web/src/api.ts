@@ -151,7 +151,7 @@ export interface OIDCInfo {
   allowAnyone: boolean; redirectUri: string; signedInAs?: string; warning?: string;
 }
 export interface PanelSession {
-  id: string; who: string; method: "password" | "token" | "oidc"; ip: string; userAgent: string;
+  id: string; who: string; method: "token" | "oidc"; ip: string; userAgent: string;
   createdAt: string; lastSeen: string; expiresAt: string; current: boolean;
 }
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
