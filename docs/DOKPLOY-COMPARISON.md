@@ -60,7 +60,7 @@ services across 6 projects). ✅ have · 🟡 partly · ❌ not yet · ➖ won't
 | Postgres | 5 | ✅ | 16–18, health check, generated password. |
 | MySQL / MariaDB / Mongo / Redis / libSQL | 0 | ❌ | Each is a small preset. Redis first, then MySQL. Until then use an image or Compose. |
 | External port for a database | 0 | ❌ | See Ports. |
-| Backups to S3 + restore | 0 | ❌ | Next after the move. Postgres first. |
+| Backups to S3 + restore | 0 | ✅ | Passify itself nightly; client apps opt-in per database and volume. Local and/or S3. |
 | Volume backups | 0 | ❌ | |
 
 ## Platform
@@ -71,7 +71,7 @@ services across 6 projects). ✅ have · 🟡 partly · ❌ not yet · ➖ won't
 | Tags | 4 | ➖ | Only labels on projects. If wanted, they belong in Settings, not the main menu. |
 | Users, roles, organizations, invitations | 1 user | ➖ | Single owner for now. Pipeville ID sign-in later. |
 | API keys, API | yes | ✅ | Bearer token. MCP server (`passify-mcp`): 16 tools plus search-and-call over the full API. |
-| Notifications (Slack, Discord, ntfy…) | 0 | ❌ | ntfy first: you run one. |
+| Notifications (Slack, Discord, ntfy…) | 0 | ✅ | Web Push to the panel (a PWA), email via SMTP or Resend, webhook. Slack later. |
 | Audit log | — | ✅ | Every operation records who did it. Project → Activity shows spec changes. |
 | Remote servers | 0 | ❌ | Planned as agents. |
 | Docker cleanup, disk usage | — | ❌ | Worth adding: old images pile up after many builds. |

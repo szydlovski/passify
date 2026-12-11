@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Alerts, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
+import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
 import { Crumbs, describeError, Dialog, Icon, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
+import { NotificationsSection } from "../notifications";
 
 export function Settings() {
   const [params, setParams] = useSearchParams();
@@ -29,7 +30,7 @@ export function Settings() {
         {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
         <SignInCard />
         <SessionsCard />
-        <AlertsCard />
+        <NotificationsSection />
         <DNSCard />
         <TunnelCard />
         <PanelDomainCard />
@@ -529,93 +530,6 @@ function SessionsCard() {
   );
 }
 
-// ---------- alerts ----------
-
-function AlertsCard() {
-  const q = useQuery({ queryKey: ["alerts"], queryFn: api.alerts });
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
-  return <AlertsForm a={q.data} />;
-}
-
-function AlertsForm({ a }: { a: Alerts }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const [ntfyUrl, setNtfyUrl] = useState(a.ntfyUrl);
-  const [ntfyToken, setNtfyToken] = useState("");
-  const [webhookUrl, setWebhookUrl] = useState(a.webhookUrl);
-  const [failed, setFailed] = useState(a.failedOperations);
-  const [disk, setDisk] = useState(a.diskFreePercent);
-  const [busy, setBusy] = useState<"" | "save" | "test">("");
-  const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
-  const dirty = ntfyUrl !== a.ntfyUrl || !!ntfyToken || webhookUrl !== a.webhookUrl || failed !== a.failedOperations || disk !== a.diskFreePercent;
-  const save = async () => {
-    setBusy("save");
-    setErr(null);
-    try {
-      qc.setQueryData(["alerts"], await api.setAlerts({ ntfyUrl, ntfyToken, webhookUrl, failedOperations: failed, diskFreePercent: disk }));
-      setNtfyToken("");
-      toast({ title: "Alert settings saved" });
-    } catch (e) {
-      setErr(describeError(e));
-    } finally {
-      setBusy("");
-    }
-  };
-  const test = async () => {
-    setBusy("test");
-    setErr(null);
-    try {
-      await api.testAlert();
-      toast({ title: "Test alert sent" });
-    } catch (e) {
-      setErr(describeError(e));
-    } finally {
-      setBusy("");
-      qc.invalidateQueries({ queryKey: ["alerts"] });
-    }
-  };
-  return (
-    <div className="card card-pad">
-      <div className="card-head">
-        <div>
-          <div className="card-title">Alerts</div>
-          <div className="muted" style={{ fontSize: 13 }}>Hear about failed deploys, failed backups and a filling disk, instead of finding out later.</div>
-        </div>
-        <span className={"pill " + (a.configured ? "ok" : "warn")}>{a.configured ? "on" : "not set"}</span>
-      </div>
-      <div className="row">
-        <label className="field" style={{ flex: 2 }}><span>ntfy topic URL</span>
-          <input className="input mono" value={ntfyUrl} onChange={(e) => setNtfyUrl(e.target.value.trim())} placeholder="https://ntfy.example.com/passify" /></label>
-        <label className="field" style={{ flex: 1 }}><span>ntfy access token <span className="faint">(optional)</span></span>
-          <input className="input mono" type="password" autoComplete="off" value={ntfyToken} onChange={(e) => setNtfyToken(e.target.value.trim())}
-            placeholder={a.hasNtfyToken ? "unchanged" : "tk_…"} /></label>
-      </div>
-      <label className="field"><span>Webhook URL <span className="faint">(optional)</span></span>
-        <input className="input mono" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value.trim())} placeholder="https://hooks.example.com/…" />
-        <small>Gets a JSON POST with title, message, severity and kind (and "text", for Slack-style receivers).</small></label>
-      <div className="row" style={{ alignItems: "flex-end" }}>
-        <label className="check" style={{ height: 38 }}><input type="checkbox" checked={failed} onChange={(e) => setFailed(e.target.checked)} /> Failed deploys, rollbacks and restarts</label>
-        <label className="field" style={{ width: 210 }}><span>Disk alert below (% free, 0 = off)</span>
-          <input className="input" type="number" min={0} max={90} value={disk} onChange={(e) => setDisk(+e.target.value)} /></label>
-      </div>
-      {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
-      <div style={{ display: "flex", gap: 8 }}>
-        <button type="button" className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save"}</button>
-        <button type="button" className="btn" disabled={dirty || !a.configured || !!busy} onClick={test} title={dirty ? "Save first" : ""}>
-          {busy === "test" ? <><span className="spinner" /> Sending…</> : "Send a test"}
-        </button>
-      </div>
-      {a.recent.length > 0 && (
-        <div style={{ fontSize: 12 }} className="muted">
-          Latest: {a.recent.slice(0, 3).map((x, i) => (
-            <span key={i}>{i ? " · " : ""}<span title={x.message}>{x.title}</span> ({ago(x.at)}){x.error && <span className="bad-text"> not delivered</span>}</span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ---------- DNS ----------
 
 // PanelDomainCard gives the panel a domain of its own, routed by the proxy
@@ -637,7 +551,7 @@ function PanelDomainCard() {
       confirmLabel: next ? "Save" : "Remove", busyLabel: "Saving", danger: !next,
       body: next
         ? <>The proxy routes <span className="mono">{next}</span> to this panel, and its DNS record (or tunnel route) is made like a service's.
-          Anyone who reaches it still has to sign in, so set <span className="mono">PASSIFY_PASSWORD</span> or keep the API token safe.</>
+          Anyone who reaches it still has to sign in, so keep the API token safe.</>
         : <>The panel stays reachable at its own address ({location.host}); the record for {cur} is removed.</>,
       run: async () => {
         qc.setQueryData(["system"], await api.setPanelDomain(next));

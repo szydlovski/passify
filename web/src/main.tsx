@@ -6,6 +6,7 @@ import "./styles.css";
 import { Shell } from "./shell";
 import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
+import { registerServiceWorker } from "./notifications";
 import { setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
@@ -52,6 +53,8 @@ const router = createBrowserRouter([
     ] }],
   },
 ]);
+
+registerServiceWorker();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

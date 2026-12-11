@@ -46,65 +46,78 @@ func (c *captured) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestNtfyAndWebhook(t *testing.T) {
+func TestWebhookAndDedup(t *testing.T) {
 	n := notifier(t)
-	var ntfy, hook captured
-	ns, hs := ntfy.server(t), hook.server(t)
+	var hook captured
+	hs := hook.server(t)
 	ctx := context.Background()
-	if _, err := n.SetConfig(ctx, Config{NtfyURL: ns.URL + "/passify", NtfyToken: "tk_1", WebhookURL: hs.URL, FailedOperations: true, DiskFreePercent: 10}); err != nil {
+	if _, err := n.SetConfig(ctx, Config{WebhookURL: hs.URL, FailedOperations: true, DiskFreePercent: 10}); err != nil {
 		t.Fatal(err)
 	}
 	a := Alert{Kind: "operation_failed", Severity: "warning", Title: "deploy of acme.production.api failed — again", Message: "health check timed out", Link: "https://p.example/deployments"}
 	if err := n.Send(ctx, a, "", 0); err != nil {
 		t.Fatal(err)
 	}
-	r := ntfy.reqs[0]
-	if r.URL.Path != "/passify" || ntfy.body[0] != "health check timed out" || r.Header.Get("Priority") != "high" ||
-		r.Header.Get("Authorization") != "Bearer tk_1" || r.Header.Get("Click") != a.Link {
-		t.Fatalf("ntfy request %v %q", r.Header, ntfy.body[0])
-	}
-	if got := r.Header.Get("Title"); got == a.Title || got[:10] != "=?UTF-8?B?" {
-		t.Fatalf("non-ASCII title sent raw: %q", got)
-	}
 	var j map[string]any
 	if err := json.Unmarshal([]byte(hook.body[0]), &j); err != nil || j["title"] != a.Title || j["kind"] != "operation_failed" || j["text"] == "" {
 		t.Fatalf("webhook body %s", hook.body[0])
 	}
-	if rec := n.Recent(); len(rec) != 1 || rec[0].Error != "" {
+	if rec := n.Recent(); len(rec) != 1 || rec[0].Error != "" || len(rec[0].Results) != 1 || !rec[0].Results[0].OK {
 		t.Fatalf("recent %+v", rec)
 	}
-
-	// The token stays when the form sends it blank.
-	c, _ := n.SetConfig(ctx, Config{NtfyURL: ns.URL + "/passify", FailedOperations: true})
-	if c.NtfyToken != "tk_1" {
-		t.Fatal("token dropped")
-	}
-	// Dedup.
 	n.Send(ctx, a, "k", time.Hour)
 	n.Send(ctx, a, "k", time.Hour)
-	if len(ntfy.reqs) != 2 {
-		t.Fatalf("dedup failed: %d", len(ntfy.reqs))
+	if len(hook.reqs) != 2 {
+		t.Fatalf("dedup failed: %d", len(hook.reqs))
 	}
 }
 
 func TestConfigValidation(t *testing.T) {
 	n := notifier(t)
 	ctx := context.Background()
-	if c, err := n.Config(ctx); err != nil || !c.FailedOperations || c.DiskFreePercent != 10 || c.Configured() {
+	if c, err := n.Config(ctx); err != nil || !c.FailedOperations || c.DiskFreePercent != 10 || c.Email != nil {
 		t.Fatalf("defaults %+v %v", c, err)
 	}
-	for _, bad := range []Config{{NtfyURL: "ntfy.sh/topic"}, {WebhookURL: "ftp://x"}, {DiskFreePercent: 95}} {
+	smtpOK := &SMTPConfig{Host: "smtp.example.com", Username: "u", Password: "p"}
+	for _, bad := range []Config{
+		{WebhookURL: "ftp://x"}, {DiskFreePercent: 95},
+		{Email: &EmailConfig{Provider: "smtp", From: "nope", To: []string{"a@b.c"}, SMTP: smtpOK}},
+		{Email: &EmailConfig{Provider: "smtp", From: "a@b.c", SMTP: smtpOK}},
+		{Email: &EmailConfig{Provider: "smtp", From: "a@b.c", To: []string{"x"}, SMTP: smtpOK}},
+		{Email: &EmailConfig{Provider: "smtp", From: "a@b.c", To: []string{"a@b.c"}}},
+		{Email: &EmailConfig{Provider: "smtp", From: "a@b.c", To: []string{"a@b.c"}, SMTP: &SMTPConfig{Host: "h", Security: "ssl"}}},
+		{Email: &EmailConfig{Provider: "resend", From: "a@b.c", To: []string{"a@b.c"}}},
+		{Email: &EmailConfig{Provider: "pigeon", From: "a@b.c", To: []string{"a@b.c"}}},
+	} {
 		if _, err := n.SetConfig(ctx, bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
-	if err := n.Test(ctx, Config{}); err == nil {
+	c, err := n.SetConfig(ctx, Config{Email: &EmailConfig{Provider: "smtp", From: "Passify <alerts@example.com>", To: []string{"me@example.com, you@example.com"}, SMTP: smtpOK}})
+	if err != nil || c.Email.SMTP.Port != 587 || c.Email.SMTP.Security != "starttls" || len(c.Email.To) != 2 {
+		t.Fatalf("smtp defaults %+v %v", c.Email, err)
+	}
+	// Blank secrets keep the saved ones.
+	c, _ = n.SetConfig(ctx, Config{Email: &EmailConfig{Provider: "smtp", From: "alerts@example.com", To: []string{"me@example.com"},
+		SMTP: &SMTPConfig{Host: "smtp.example.com", Username: "u"}}})
+	if c.Email.SMTP.Password != "p" {
+		t.Fatal("SMTP password dropped")
+	}
+	n.SetConfig(ctx, Config{Email: &EmailConfig{Provider: "resend", From: "alerts@example.com", To: []string{"me@example.com"}, ResendAPIKey: "re_1"}})
+	c, err = n.SetConfig(ctx, Config{Email: &EmailConfig{Provider: "resend", From: "alerts@example.com", To: []string{"me@example.com"}}})
+	if err != nil || c.Email.ResendAPIKey != "re_1" {
+		t.Fatalf("Resend key dropped: %v", err)
+	}
+
+	n2 := notifier(t)
+	if _, err := n2.Test(ctx, Only{}, ""); err == nil {
 		t.Fatal("test with no destination succeeded")
 	}
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }))
 	defer failing.Close()
-	if err := n.Test(ctx, Config{WebhookURL: failing.URL}); err == nil {
-		t.Fatal("HTTP 403 counted as delivered")
+	n2.SetConfig(ctx, Config{WebhookURL: failing.URL})
+	if res, err := n2.Test(ctx, Only{}, ""); err == nil || len(res) != 1 || res[0].OK {
+		t.Fatalf("HTTP 403 counted as delivered: %+v", res)
 	}
 }
 

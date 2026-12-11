@@ -195,6 +195,7 @@ func run(log *slog.Logger) error {
 		}
 		return ""
 	}
+	alerts.PanelURL = func() string { return panelLink("") }
 	runner.OnFinish(func(op store.Operation) {
 		if op.State != "failed" || op.Error == "cancelled" {
 			return

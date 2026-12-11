@@ -398,8 +398,12 @@ func spa(panel fs.FS) http.Handler {
 			http.ServeFileFS(w, r, panel, "index.html")
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/assets/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case p == "sw.js" || p == "manifest.json":
+			// A new version of the panel must reach installed apps.
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		files.ServeHTTP(w, r)
 	})

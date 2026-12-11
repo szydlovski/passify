@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 // In development the panel talks to a local passifyd and signs in like it
-// will in production: with the panel password or the API token.
+// will in production: with the API token.
 export default defineConfig({
   plugins: [react()],
   server: {

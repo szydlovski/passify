@@ -174,11 +174,17 @@ export interface Backups {
     running?: string; runs: BackupRun[]; warning?: string;
   };
 }
-export interface AlertSent { kind: string; severity: string; title: string; message: string; link?: string; at: string; error?: string }
+export interface AlertResult { channel: "push" | "email" | "webhook"; target: string; ok: boolean; error?: string }
+export interface AlertSent { kind: string; severity: string; title: string; message: string; link?: string; at: string; results: AlertResult[]; error?: string }
+export interface PushDevice { id: string; label: string; service: string; endpointHash: string; createdAt: string; lastSentAt?: string; lastError?: string }
+export interface SMTPSettings { host: string; port: number; username: string; password?: string; security: "starttls" | "tls" | "none" }
+export interface EmailSettings { provider: "smtp" | "resend"; from: string; to: string[]; smtp?: SMTPSettings; resendApiKey?: string }
 export interface Alerts {
-  ntfyUrl: string; hasNtfyToken: boolean; webhookUrl: string; failedOperations: boolean; diskFreePercent: number;
-  configured: boolean; recent: AlertSent[];
+  pushPublicKey: string; devices: PushDevice[];
+  email?: Omit<EmailSettings, "smtp" | "resendApiKey"> & { smtp?: Omit<SMTPSettings, "password"> & { hasPassword: boolean }; hasResendApiKey: boolean };
+  webhookUrl: string; failedOperations: boolean; diskFreePercent: number; recent: AlertSent[];
 }
+export interface AlertTest { results: AlertResult[]; delivered: number; failed: number }
 export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; errors?: string[] }
 
 export class ApiError extends Error {
@@ -229,8 +235,10 @@ export const api = {
   restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>
     call<Operation>("POST", "/backups/restore", body, true),
   alerts: () => call<Alerts>("GET", "/system/alerts"),
-  setAlerts: (body: { ntfyUrl: string; ntfyToken: string; webhookUrl: string; failedOperations: boolean; diskFreePercent: number }) => call<Alerts>("PUT", "/system/alerts", body),
-  testAlert: () => call<{ ok: boolean }>("POST", "/system/alerts/test"),
+  setAlerts: (body: { email: EmailSettings | null; webhookUrl: string; failedOperations: boolean; diskFreePercent: number }) => call<Alerts>("PUT", "/system/alerts", body),
+  testAlert: (only: { channel?: "push" | "email" | "webhook"; device?: string } = {}) => call<AlertTest>("POST", "/system/alerts/test", only),
+  subscribePush: (sub: PushSubscriptionJSON) => call<PushDevice>("POST", "/system/alerts/devices", sub),
+  unsubscribePush: (id: string) => call<void>("DELETE", `/system/alerts/devices/${encodeURIComponent(id)}`),
   pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   removeOIDC: () => call<OIDCInfo>("DELETE", "/auth/oidc"),
   login: (secret: string) => call<{ signedIn: boolean }>("POST", "/auth/login", { secret }),

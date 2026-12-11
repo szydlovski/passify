@@ -90,9 +90,17 @@ sudo systemctl start passify
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
 
-**Alerts** (Settings → Alerts) go to an ntfy topic and/or a JSON webhook:
-failed deploys, rollbacks and restarts, failed backups, and less than 10 %
-free disk on the data or Docker disk. **Image cleanup** runs daily (and from
+**Notifications** (Settings → Notifications). The panel is a PWA: in each
+browser where you press "Turn on notifications" (on iPhone, add Passify to
+the Home Screen first) alerts arrive as Web Push notifications, encrypted
+for that browser and signed with the server's own VAPID key, so no account
+with a notification service is needed. Push needs the panel on HTTPS (its
+domain) or `localhost` (the SSH tunnel). Alerts can also go by email, through
+an SMTP server or Resend, and to a JSON webhook. They cover failed deploys,
+rollbacks and restarts, failed backups, and less than 10 % free disk on the
+data or Docker disk. "Send a test notification" sends one to every device,
+email and webhook and shows how each went, so you can check your phone from
+your computer. **Image cleanup** runs daily (and from
 the Server page): it keeps the image each service runs plus its two newest,
 and removes the rest, dangling images and build cache unused for a week.
 

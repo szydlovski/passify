@@ -1,6 +1,7 @@
 // Package alert tells people when something needs them: a deploy failed,
-// a backup failed, the disk is filling up. Alerts go to an ntfy topic
-// and/or a webhook that takes JSON.
+// a backup failed, the disk is filling up. Alerts go to the devices that
+// turned on notifications in the panel (Web Push), to email (SMTP or
+// Resend) and/or to a webhook that takes JSON.
 package alert
 
 import (
@@ -12,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 	"sync"
@@ -22,11 +24,11 @@ import (
 
 const keyConfig = "alerts"
 
-// Config says where alerts go and what raises one.
+// Config says where alerts go (besides subscribed devices) and what
+// raises one.
 type Config struct {
-	// NtfyURL is a topic URL, e.g. https://ntfy.example.com/passify.
-	NtfyURL   string `json:"ntfyUrl,omitempty"`
-	NtfyToken string `json:"ntfyToken,omitempty"` // access token for a protected topic
+	// Email sends alerts by email; nil is off.
+	Email *EmailConfig `json:"email,omitempty"`
 	// WebhookURL receives {"title","message","severity","kind","at",...}
 	// as JSON, and also as "text" for Slack-compatible receivers.
 	WebhookURL string `json:"webhookUrl,omitempty"`
@@ -40,9 +42,6 @@ type Config struct {
 // DefaultConfig: failed operations and under 10 % free disk.
 func DefaultConfig() Config { return Config{FailedOperations: true, DiskFreePercent: 10} }
 
-// Configured reports whether any destination is set.
-func (c Config) Configured() bool { return c.NtfyURL != "" || c.WebhookURL != "" }
-
 // Alert is one message.
 type Alert struct {
 	Kind     string `json:"kind"`     // operation_failed, backup_failed, disk_low, test
@@ -52,27 +51,43 @@ type Alert struct {
 	Link     string `json:"link,omitempty"`
 }
 
+// Result is how one destination took an alert.
+type Result struct {
+	Channel string `json:"channel"` // push, email, webhook
+	Target  string `json:"target"`  // device label, recipients, URL host
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+}
+
 // Notifier sends alerts.
 type Notifier struct {
 	st   *store.Store
 	log  *slog.Logger
 	http *http.Client
+	// PanelURL is the panel's public URL ("" if none): the link in
+	// alerts and the contact in push requests.
+	PanelURL func() string
+	// resendURL is Resend's API, swapped in tests.
+	resendURL string
 
 	mu   sync.Mutex
 	last map[string]time.Time // dedup key → last sent
 	// recent keeps the latest alerts for the panel.
 	recent []Sent
+	pushMu sync.Mutex // device list read-modify-write
 }
 
 // Sent is an alert as it went out.
 type Sent struct {
 	Alert
-	At    time.Time `json:"at"`
-	Error string    `json:"error,omitempty"`
+	At      time.Time `json:"at"`
+	Results []Result  `json:"results"`
+	Error   string    `json:"error,omitempty"`
 }
 
 func New(st *store.Store, log *slog.Logger) *Notifier {
-	return &Notifier{st: st, log: log, http: &http.Client{Timeout: 15 * time.Second}, last: map[string]time.Time{}}
+	return &Notifier{st: st, log: log, http: &http.Client{Timeout: 20 * time.Second}, last: map[string]time.Time{},
+		PanelURL: func() string { return "" }, resendURL: "https://api.resend.com/emails"}
 }
 
 func (n *Notifier) Config(ctx context.Context) (Config, error) {
@@ -87,27 +102,23 @@ func (n *Notifier) Config(ctx context.Context) (Config, error) {
 	return c, json.Unmarshal(b, &c)
 }
 
-// SetConfig saves c. A blank ntfy token keeps the stored one when the
-// topic stays the same.
+// SetConfig saves c. Blank email secrets (SMTP password, Resend API key)
+// keep the stored ones.
 func (n *Notifier) SetConfig(ctx context.Context, c Config) (Config, error) {
-	c.NtfyURL = strings.TrimSpace(c.NtfyURL)
 	c.WebhookURL = strings.TrimSpace(c.WebhookURL)
-	c.NtfyToken = strings.TrimSpace(c.NtfyToken)
-	for _, u := range []string{c.NtfyURL, c.WebhookURL} {
-		if u == "" {
-			continue
-		}
-		p, err := url.Parse(u)
+	if c.WebhookURL != "" {
+		p, err := url.Parse(c.WebhookURL)
 		if err != nil || p.Host == "" || (p.Scheme != "https" && p.Scheme != "http") {
-			return c, fmt.Errorf("%q is not an http(s) URL", u)
+			return c, fmt.Errorf("%q is not an http(s) URL", c.WebhookURL)
 		}
 	}
 	if c.DiskFreePercent < 0 || c.DiskFreePercent > 90 {
 		return c, errors.New("disk threshold must be between 0 and 90 %")
 	}
-	if c.NtfyToken == "" && c.NtfyURL != "" {
-		if old, err := n.Config(ctx); err == nil && old.NtfyURL == c.NtfyURL {
-			c.NtfyToken = old.NtfyToken
+	old, _ := n.Config(ctx)
+	if c.Email != nil {
+		if err := c.Email.prepare(old.Email); err != nil {
+			return c, err
 		}
 	}
 	b, _ := json.Marshal(c)
@@ -133,111 +144,125 @@ func (n *Notifier) Send(ctx context.Context, a Alert, dedup string, window time.
 		n.last[dedup] = time.Now()
 		n.mu.Unlock()
 	}
-	cfg, err := n.Config(ctx)
-	if err != nil {
-		return err
-	}
-	return n.deliver(ctx, cfg, a)
+	_, err := n.deliver(ctx, a, Only{})
+	return err
 }
 
-func (n *Notifier) deliver(ctx context.Context, cfg Config, a Alert) error {
+// Only narrows a delivery: one channel, or one device.
+type Only struct {
+	Channel string `json:"channel,omitempty"` // push, email, webhook; "" is all
+	Device  string `json:"device,omitempty"`  // a push device id
+}
+
+func (o Only) wants(ch string) bool { return o.Channel == "" || o.Channel == ch }
+
+func (n *Notifier) deliver(ctx context.Context, a Alert, only Only) ([]Result, error) {
+	if a.Link == "" {
+		a.Link = n.PanelURL()
+	}
+	cfg, err := n.Config(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var results []Result
+	if only.wants("push") {
+		results = append(results, n.pushAll(ctx, a, only.Device)...)
+	}
+	if only.wants("email") && cfg.Email != nil && only.Device == "" {
+		r := Result{Channel: "email", Target: strings.Join(cfg.Email.To, ", ")}
+		if err := n.email(ctx, *cfg.Email, a); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.OK = true
+		}
+		results = append(results, r)
+	}
+	if only.wants("webhook") && cfg.WebhookURL != "" && only.Device == "" {
+		r := Result{Channel: "webhook", Target: hostOf(cfg.WebhookURL)}
+		if err := n.webhook(ctx, cfg.WebhookURL, a); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.OK = true
+		}
+		results = append(results, r)
+	}
 	var errs []error
-	if !cfg.Configured() {
-		errs = append(errs, errors.New("no alert destination is set"))
+	if len(results) == 0 {
+		errs = append(errs, errors.New("nowhere to send it: turn on notifications on a device, or set up email or a webhook"))
 	}
-	if cfg.NtfyURL != "" {
-		if err := n.ntfy(ctx, cfg, a); err != nil {
-			errs = append(errs, fmt.Errorf("ntfy: %w", err))
+	for _, r := range results {
+		if !r.OK {
+			errs = append(errs, fmt.Errorf("%s %s: %s", r.Channel, r.Target, r.Error))
 		}
 	}
-	if cfg.WebhookURL != "" {
-		if err := n.webhook(ctx, cfg, a); err != nil {
-			errs = append(errs, fmt.Errorf("webhook: %w", err))
-		}
+	err = errors.Join(errs...)
+	s := Sent{Alert: a, At: time.Now().UTC(), Results: results}
+	if s.Results == nil {
+		s.Results = []Result{}
 	}
-	err := errors.Join(errs...)
-	s := Sent{Alert: a, At: time.Now().UTC()}
 	if err != nil {
 		s.Error = err.Error()
-		if cfg.Configured() {
-			n.log.Warn("alert not delivered", "title", a.Title, "err", err)
+		if len(results) > 0 {
+			n.log.Warn("alert not delivered everywhere", "title", a.Title, "err", err)
 		}
 	}
-	n.log.Info("alert", "kind", a.Kind, "title", a.Title)
+	n.log.Info("alert", "kind", a.Kind, "title", a.Title, "destinations", len(results))
 	n.mu.Lock()
 	n.recent = append([]Sent{s}, n.recent...)
 	if len(n.recent) > 30 {
 		n.recent = n.recent[:30]
 	}
 	n.mu.Unlock()
-	return err
+	return results, err
 }
 
-// Test sends a test alert to cfg's destinations.
-func (n *Notifier) Test(ctx context.Context, cfg Config) error {
-	if !cfg.Configured() {
-		return errors.New("set an ntfy topic or a webhook first")
+// Test sends a test alert, to every destination or only one. Every
+// destination's result comes back, also when some fail.
+func (n *Notifier) Test(ctx context.Context, only Only, by string) ([]Result, error) {
+	msg := "Notifications from this server reach you."
+	if by != "" {
+		msg = "Sent by " + by + " from the panel. Notifications from this server reach you."
 	}
-	return n.deliver(ctx, cfg, Alert{Kind: "test", Severity: "info", Title: "Passify test alert", Message: "Alerts from this server reach you."})
+	return n.deliver(ctx, Alert{Kind: "test", Severity: "info", Title: "Passify test notification", Message: msg}, only)
 }
 
-func (n *Notifier) ntfy(ctx context.Context, cfg Config, a Alert) error {
-	req, err := http.NewRequestWithContext(ctx, "POST", cfg.NtfyURL, strings.NewReader(a.Message))
-	if err != nil {
-		return err
-	}
-	// ntfy headers must be ASCII-safe; it decodes RFC 2047 for UTF-8.
-	req.Header.Set("Title", encodeHeader(a.Title))
-	prio, tag := "default", "information_source"
-	switch a.Severity {
-	case "critical":
-		prio, tag = "urgent", "rotating_light"
-	case "warning":
-		prio, tag = "high", "warning"
-	}
-	req.Header.Set("Priority", prio)
-	req.Header.Set("Tags", tag+",passify")
-	if a.Link != "" {
-		req.Header.Set("Click", a.Link)
-	}
-	if cfg.NtfyToken != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.NtfyToken)
-	}
-	return n.do(req)
-}
-
-func (n *Notifier) webhook(ctx context.Context, cfg Config, a Alert) error {
+func (n *Notifier) webhook(ctx context.Context, u string, a Alert) error {
 	body := map[string]any{
 		"kind": a.Kind, "severity": a.Severity, "title": a.Title, "message": a.Message,
 		"link": a.Link, "at": time.Now().UTC(), "text": a.Title + "\n" + a.Message,
 	}
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", cfg.WebhookURL, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	return n.do(req)
+	_, err = n.do(req)
+	return err
 }
 
-func (n *Notifier) do(req *http.Request) error {
+// do sends req; a non-2xx answer is an error carrying the status.
+func (n *Notifier) do(req *http.Request) (int, error) {
 	res, err := n.http.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 300))
-		return fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(msg)))
+		return res.StatusCode, fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(msg)))
 	}
-	return nil
+	return res.StatusCode, nil
 }
 
-func encodeHeader(s string) string {
-	for _, r := range s {
-		if r > 126 || r < 32 {
-			return "=?UTF-8?B?" + b64(s) + "?="
-		}
+func hostOf(u string) string {
+	if p, err := url.Parse(u); err == nil && p.Host != "" {
+		return p.Host
 	}
-	return s
+	return u
+}
+
+func validAddress(s string) bool {
+	a, err := mail.ParseAddress(s)
+	return err == nil && a.Address != ""
 }
