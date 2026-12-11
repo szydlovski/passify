@@ -613,3 +613,29 @@ func (s *Store) SetSetting(ctx context.Context, key string, value []byte) error 
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, s.box.Seal(value))
 	return err
 }
+
+// Snapshot writes a consistent copy of the database to path (which must
+// not exist) while the daemon keeps running, and checks the copy opens.
+func (s *Store) Snapshot(ctx context.Context, path string) error {
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		return fmt.Errorf("snapshot database: %w", err)
+	}
+	return CheckFile(ctx, path)
+}
+
+// CheckFile runs SQLite's integrity check on the database at path.
+func CheckFile(ctx context.Context, path string) error {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var res string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&res); err != nil {
+		return fmt.Errorf("check %s: %w", path, err)
+	}
+	if res != "ok" {
+		return fmt.Errorf("check %s: %s", path, res)
+	}
+	return nil
+}

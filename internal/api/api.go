@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"passify/internal/alert"
+	"passify/internal/backup"
 	"passify/internal/dns"
 	"passify/internal/engine"
 	"passify/internal/github"
@@ -48,6 +50,8 @@ type Server struct {
 
 	sessions   sessionStore
 	trustProxy func(netip.Addr) bool
+	backups    *backup.Manager
+	alerts     *alert.Notifier
 }
 
 // Options are the panel-facing settings of the API server.
@@ -60,6 +64,8 @@ type Options struct {
 	// X-Forwarded-For and X-Forwarded-Proto: Passify's proxy containers and
 	// PASSIFY_TRUSTED_PROXIES.
 	TrustedProxy func(netip.Addr) bool
+	Backups      *backup.Manager
+	Alerts       *alert.Notifier
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
@@ -75,6 +81,7 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 func (s *Server) With(o Options) *Server {
 	s.password, s.panel, s.dns, s.version, s.started = o.Password, o.Panel, o.DNS, o.Version, time.Now().UTC()
 	s.trustProxy = o.TrustedProxy
+	s.backups, s.alerts = o.Backups, o.Alerts
 	return s
 }
 
@@ -163,6 +170,17 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
 	h("GET /api/v1/system/release", s.getRelease)
 	h("PUT /api/v1/system/release-repo", s.setReleaseRepo)
+	h("GET /api/v1/system/alerts", s.getAlerts)
+	h("PUT /api/v1/system/alerts", s.putAlerts)
+	h("POST /api/v1/system/alerts/test", s.testAlert)
+	h("POST /api/v1/system/prune", s.pruneImages)
+	h("GET /api/v1/backups", s.getBackups)
+	h("PUT /api/v1/backups/config", s.putBackupConfig)
+	h("POST /api/v1/backups/test-s3", s.testBackupS3)
+	h("POST /api/v1/backups/run", s.runBackup)
+	h("GET /api/v1/backups/key", s.backupKey)
+	h("GET /api/v1/backups/runs/{run}/files/{file}", s.downloadBackup)
+	h("POST /api/v1/backups/restore", s.restoreBackup)
 	h("GET /api/v1/events", s.events)
 	return m
 }

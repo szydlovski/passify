@@ -19,7 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	"passify/internal/alert"
 	"passify/internal/api"
+	"passify/internal/backup"
 	"passify/internal/dns"
 	"passify/internal/engine"
 	"passify/internal/github"
@@ -36,6 +38,13 @@ var version = "dev"
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Println(version)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		if err := backupCLI(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "passifyd backup:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -176,11 +185,73 @@ func run(log *slog.Logger) error {
 
 	hub := ops.NewHub()
 	runner := ops.NewRunner(st, hub, log)
+	alerts := alert.New(st, log)
+	backups, err := backup.New(st, eng, dataDir, log)
+	if err != nil {
+		return err
+	}
+	panelLink := func(path string) string {
+		if h := eng.PanelHost(context.Background()); h != "" {
+			return "https://" + h + path
+		}
+		return ""
+	}
+	runner.OnFinish(func(op store.Operation) {
+		if op.State != "failed" || op.Error == "cancelled" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if cfg, err := alerts.Config(ctx); err != nil || !cfg.FailedOperations {
+			return
+		}
+		_ = alerts.Send(ctx, alert.Alert{Kind: "operation_failed", Severity: "warning",
+			Title:   fmt.Sprintf("%s of %s failed", op.Kind, op.Target),
+			Message: fmt.Sprintf("%s (by %s, %s). The previous version keeps serving where it could.", op.Error, op.Actor, op.ID),
+			Link:    panelLink("/deployments"),
+		}, "", 0)
+	})
+	backups.OnFinish = func(r backup.Run) {
+		if r.State != "failed" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = alerts.Send(ctx, alert.Alert{Kind: "backup_failed", Severity: "critical",
+			Title: "Backup " + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
+	}
+	go backups.Loop(ctx)
+	go alerts.WatchDisk(ctx, func(ctx context.Context) []string {
+		paths := []string{dataDir}
+		if d := eng.DockerRootDir(ctx); d != "" {
+			paths = append(paths, d)
+		}
+		return paths
+	}, alert.StatFS, 5*time.Minute)
+	// Daily image cleanup, the first a while after boot.
+	go func() {
+		wait := 15 * time.Minute
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait = 24 * time.Hour
+			pctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			if _, err := eng.PruneImages(pctx, api.KeepImages); err != nil {
+				log.Warn("image cleanup failed", "err", err)
+			}
+			cancel()
+		}
+	}()
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
 		Password: panelPassword(dataDir),
 		Panel:    panel(),
 		DNS:      dnsm,
 		Version:  version,
+		Backups:  backups,
+		Alerts:   alerts,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

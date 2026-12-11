@@ -81,6 +81,15 @@ type Runner struct {
 	busy    map[string]string // service id → op id
 	cancels map[string]context.CancelFunc
 	wg      sync.WaitGroup
+
+	onFinish func(store.Operation)
+}
+
+// OnFinish registers fn to run after every operation ends (alerts).
+func (r *Runner) OnFinish(fn func(store.Operation)) {
+	r.mu.Lock()
+	r.onFinish = fn
+	r.mu.Unlock()
 }
 
 func NewRunner(st *store.Store, hub *Hub, log *slog.Logger) *Runner {
@@ -146,8 +155,15 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 		r.mu.Lock()
 		delete(r.busy, req.ServiceID)
 		delete(r.cancels, op.ID)
+		fn := r.onFinish
 		r.mu.Unlock()
 		rep.finish(err)
+		if fn != nil {
+			rep.mu.Lock()
+			final := rep.op
+			rep.mu.Unlock()
+			fn(final)
+		}
 	}()
 	return op, nil
 }
