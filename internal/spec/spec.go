@@ -208,6 +208,9 @@ type Volume struct {
 }
 
 // Domain routes Host (+ optional path prefixes) to a container port.
+// An empty Host is the service's platform URL,
+// <service>-<environment>-<project>.<platform domain>, which needs no DNS
+// work once a platform domain is set.
 type Domain struct {
 	Host  string   `json:"host"`
 	Paths []string `json:"paths,omitempty"` // prefixes like "/api"; empty = everything
@@ -224,6 +227,9 @@ type Domain struct {
 
 func (d Domain) TLS() bool { return d.HTTPS == nil || *d.HTTPS }
 
+// Platform reports whether the domain is the service's platform URL.
+func (d Domain) Platform() bool { return d.Host == "" }
+
 type Health struct {
 	Path      string `json:"path,omitempty"`      // HTTP GET path; empty = wait for a stable container
 	Port      int    `json:"port,omitempty"`      // defaults to the first domain's port
@@ -235,6 +241,7 @@ var (
 	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	pgIdent  = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
+	hostRe   = regexp.MustCompile(`^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$`)
 )
 
 // ValidName reports whether s can be used as a project, environment or service name.
@@ -386,8 +393,8 @@ func (s *Service) Validate() error {
 	}
 	seen := map[string]bool{}
 	for i, d := range s.Domains {
-		if d.Host == "" {
-			add("domains[%d]: host is required", i)
+		if d.Host != "" && !hostRe.MatchString(d.Host) {
+			add("domains[%d]: %q is not a host name", i, d.Host)
 		}
 		if d.Port <= 0 || d.Port > 65535 {
 			add("domains[%d]: port must be 1-65535", i)

@@ -108,3 +108,51 @@ func (m *Manager) DeleteRecord(ctx context.Context, zone, id string) (Record, er
 	}
 	return Record{}, fmt.Errorf("no record %s in %s", id, ref.zone.Name)
 }
+
+// SetTXT adds a TXT record (an ACME DNS-01 challenge) through whichever
+// connection holds name's zone, and returns a function that removes it.
+// The record is not tagged as Passify's, so a sync running meanwhile never
+// removes it.
+func (m *Manager) SetTXT(ctx context.Context, name, value string) (func(context.Context), error) {
+	cs, err := m.connections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.refreshZones(ctx, cs, false)
+	ref, ok := m.zoneFor(cs, name)
+	if !ok {
+		return nil, fmt.Errorf("no connected DNS zone covers %s", name)
+	}
+	p, err := m.client(ref.conn)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.Create(ctx, ref.zone.ID, Record{Type: "TXT", Name: name, Content: value, Comment: "ACME challenge, removed by Passify"}); err != nil {
+		return nil, fmt.Errorf("create TXT %s in %s: %w", name, ref.conn.Name, err)
+	}
+	return func(ctx context.Context) {
+		recs, err := p.RecordsNamed(ctx, ref.zone.ID, name)
+		if err != nil {
+			m.log.Warn("dns: list challenge records", "name", name, "err", err)
+			return
+		}
+		for _, r := range recs {
+			if r.Type == "TXT" && strings.Trim(r.Content, `"`) == value {
+				if err := p.Delete(ctx, ref.zone.ID, r.ID); err != nil {
+					m.log.Warn("dns: remove challenge record", "name", name, "err", err)
+				}
+			}
+		}
+	}, nil
+}
+
+// Covers reports whether a connected zone holds name.
+func (m *Manager) Covers(ctx context.Context, name string) bool {
+	cs, err := m.connections(ctx)
+	if err != nil || len(cs) == 0 {
+		return false
+	}
+	m.refreshZones(ctx, cs, false)
+	_, ok := m.zoneFor(cs, name)
+	return ok
+}

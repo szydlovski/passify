@@ -29,6 +29,37 @@ type Route struct {
 	// Edge routes sit behind Cloudflare (the tunnel), which serves HTTPS:
 	// the upstream is told the visitor used https.
 	Edge bool `json:"edge,omitempty"`
+	// Generated hosts live under the platform domain (no DNS work).
+	Generated bool `json:"generated,omitempty"`
+	// Handlers run before the reverse proxy: preview protection.
+	Before []map[string]any `json:"-"`
+	// Handle replaces the reverse proxy (an asleep preview's waker).
+	Handle map[string]any `json:"-"`
+	// AccessLog logs requests to this host (previews: idle detection).
+	AccessLog bool `json:"-"`
+}
+
+// PEMCert is a certificate Passify obtained itself (the platform
+// domain's wildcard) and hands to Caddy instead of letting it issue one.
+type PEMCert struct {
+	Cert  string
+	Key   string
+	Names []string // the names it covers, e.g. *.passify.example.com
+}
+
+// Covers reports whether the certificate is valid for host.
+func (c PEMCert) Covers(host string) bool {
+	for _, n := range c.Names {
+		if strings.EqualFold(n, host) {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(n, "*."); ok {
+			if i := strings.IndexByte(host, '.'); i > 0 && strings.EqualFold(host[i+1:], rest) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type Config struct {
@@ -44,6 +75,15 @@ type Caddy struct {
 
 	mu      sync.Mutex
 	trusted []string // CIDRs whose X-Forwarded-For Caddy keeps (cloudflared)
+	certs   []PEMCert
+}
+
+// SetCertificates replaces the certificates Passify loads into Caddy.
+// Hosts they cover are not issued certificates of their own.
+func (c *Caddy) SetCertificates(certs []PEMCert) {
+	c.mu.Lock()
+	c.certs = append([]PEMCert(nil), certs...)
+	c.mu.Unlock()
 }
 
 // SetTrustedProxies names the peers (CIDRs) that may tell Caddy the real
@@ -79,10 +119,18 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		if r.Edge {
 			handler["headers"] = map[string]any{"request": map[string]any{"set": map[string]any{"X-Forwarded-Proto": []string{"https"}}}}
 		}
-		if r.Stopped {
+		switch {
+		case r.Handle != nil:
+			handler = r.Handle
+		case r.Stopped:
 			handler = staticResponse(503, "This service is stopped.\n")
 		}
-		route := map[string]any{"match": []any{m}, "handle": []any{handler}, "terminal": true}
+		handlers := make([]any, 0, len(r.Before)+1)
+		for _, b := range r.Before {
+			handlers = append(handlers, b)
+		}
+		handlers = append(handlers, handler)
+		route := map[string]any{"match": []any{m}, "handle": handlers, "terminal": true}
 		if r.TLS {
 			tlsRoutes = append(tlsRoutes, route)
 		} else {
@@ -94,6 +142,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	fallback := map[string]any{"handle": []any{staticResponse(404, "No service is routed here.\n")}}
 	plain := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)}
 	c.mu.Lock()
+	certs := append([]PEMCert(nil), c.certs...)
 	if len(c.trusted) > 0 {
 		// Tunnel traffic arrives from cloudflared over plain HTTP: keep the
 		// visitor's address it forwards, so upstreams see who connected.
@@ -105,17 +154,66 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		"http": plain,
 	}
 	if len(tlsRoutes) > 0 {
-		servers["https"] = map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPSPort)}, "routes": append(tlsRoutes, fallback)}
+		https := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPSPort)}, "routes": append(tlsRoutes, fallback)}
+		// Hosts a loaded certificate covers need no certificate of their own.
+		var skip []string
+		seen := map[string]bool{}
+		for _, r := range rs {
+			if !r.TLS || seen[r.Host] {
+				continue
+			}
+			for _, ct := range certs {
+				if ct.Covers(r.Host) {
+					skip = append(skip, r.Host)
+					seen[r.Host] = true
+					break
+				}
+			}
+		}
+		if len(skip) > 0 {
+			https["automatic_https"] = map[string]any{"skip_certificates": skip}
+		}
+		servers["https"] = https
+	}
+	// Access logs only for hosts that ask (previews), so idle previews can
+	// be told apart from busy ones.
+	logged := map[string]string{}
+	for _, r := range rs {
+		if r.AccessLog {
+			logged[r.Host] = "passify_access"
+		}
+	}
+	if len(logged) > 0 {
+		for _, srv := range servers {
+			srv.(map[string]any)["logs"] = map[string]any{"logger_names": logged, "skip_unmapped_hosts": true}
+		}
 	}
 	httpApp := map[string]any{"http_port": c.cfg.HTTPPort, "https_port": c.cfg.HTTPSPort, "servers": servers}
 	doc := map[string]any{
 		"admin": map[string]any{"listen": "0.0.0.0:2019", "origins": []string{"localhost:2019", "127.0.0.1:2019", "passify-caddy:2019"}},
 		"apps":  map[string]any{"http": httpApp},
 	}
+	tlsApp := map[string]any{}
 	if c.cfg.ACMEEmail != "" {
-		doc["apps"].(map[string]any)["tls"] = map[string]any{"automation": map[string]any{"policies": []any{
+		tlsApp["automation"] = map[string]any{"policies": []any{
 			map[string]any{"issuers": []any{map[string]any{"module": "acme", "email": c.cfg.ACMEEmail}}},
-		}}}
+		}}
+	}
+	if len(certs) > 0 {
+		var pems []any
+		for _, ct := range certs {
+			pems = append(pems, map[string]any{"certificate": ct.Cert, "key": ct.Key, "tags": []string{"passify"}})
+		}
+		tlsApp["certificates"] = map[string]any{"load_pem": pems}
+	}
+	if len(tlsApp) > 0 {
+		doc["apps"].(map[string]any)["tls"] = tlsApp
+	}
+	if len(logged) > 0 {
+		doc["logging"] = map[string]any{"logs": map[string]any{
+			"default":        map[string]any{"exclude": []string{"http.log.access.passify_access"}},
+			"passify_access": map[string]any{"writer": map[string]any{"output": "stdout"}, "encoder": map[string]any{"format": "json"}, "include": []string{"http.log.access.passify_access"}},
+		}}
 	}
 	return doc
 }

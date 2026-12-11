@@ -31,6 +31,7 @@ import (
 	"passify/internal/proxy"
 	"passify/internal/secret"
 	"passify/internal/store"
+	"passify/internal/wildcard"
 	"passify/web"
 )
 
@@ -287,14 +288,18 @@ func run(log *slog.Logger) error {
 			cancel()
 		}
 	}()
+	issuer := &wildcard.Issuer{St: st, Eng: eng, DNS: dnsm, Log: log, Email: pcfg.ACMEEmail,
+		Directory: os.Getenv("PASSIFY_ACME_CA")}
+	go issuer.Run(ctx)
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
-		Panel:   panel(),
-		DNS:     dnsm,
-		Version: version,
-		Backups: backups,
-		Alerts:  alerts,
-		MCP:     mcp.HTTPHandler,
-		Metrics: collector,
+		Panel:    panel(),
+		DNS:      dnsm,
+		Version:  version,
+		Backups:  backups,
+		Alerts:   alerts,
+		MCP:      mcp.HTTPHandler,
+		Metrics:  collector,
+		Wildcard: issuer,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

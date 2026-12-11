@@ -6,12 +6,12 @@ import (
 )
 
 func TestValidateReportsEveryProblem(t *testing.T) {
-	s := &Service{Kind: KindApp, Domains: []Domain{{Host: "", Port: 0}}, Volumes: []Volume{{Target: "data"}}}
+	s := &Service{Kind: KindApp, Domains: []Domain{{Host: "bad host", Port: 0}}, Volumes: []Volume{{Target: "data"}}}
 	err := s.Validate()
 	if err == nil {
 		t.Fatal("want error")
 	}
-	for _, want := range []string{"exactly one of image or git", "host is required", "port must be", "absolute path", "name or source"} {
+	for _, want := range []string{"exactly one of image or git", "not a host name", "port must be", "absolute path", "name or source"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
@@ -132,5 +132,15 @@ func TestDumpFamily(t *testing.T) {
 	}
 	if DumpFamily("vol-p.e.s-data.tar.gz.pfyb") != "" {
 		t.Error("a volume archive counted as a dump")
+	}
+}
+
+func TestPlatformDomain(t *testing.T) {
+	s := &Service{Kind: KindApp, Image: "nginx", Domains: []Domain{{Port: 80}, {Host: "a.dev", Port: 80}}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Domains[0].Platform() || s.Domains[1].Platform() {
+		t.Fatal("platform flag")
 	}
 }

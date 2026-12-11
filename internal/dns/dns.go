@@ -83,6 +83,9 @@ type Want struct {
 	Host      string
 	ServiceID string
 	Proxied   bool
+	// Direct points the name at this server's address even when the
+	// zone's traffic goes through the tunnel (the platform wildcard).
+	Direct bool
 }
 
 type HostStatus struct {
@@ -487,6 +490,7 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 		w.Host = strings.ToLower(strings.TrimSuffix(w.Host, "."))
 		if prev, ok := byHost[w.Host]; ok {
 			w.Proxied = w.Proxied || prev.Proxied
+			w.Direct = w.Direct || prev.Direct
 			if prev.ServiceID < w.ServiceID {
 				w.ServiceID = prev.ServiceID
 			}
@@ -534,7 +538,7 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 			}
 			st.Zone, st.Connection = ref.zone.Name, ref.conn.Name
 			touched[ref.zone.ID] = ref
-			viaTunnel := tun != nil && tun.ConnectionID == ref.conn.ID
+			viaTunnel := tun != nil && tun.ConnectionID == ref.conn.ID && !w.Direct
 			if !viaTunnel && addr.IPv4 == "" && addr.IPv6 == "" {
 				st.State, st.Message = "no_address", "set this server's public IP in Settings, or turn on the Cloudflare Tunnel"
 				break

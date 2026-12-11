@@ -27,6 +27,7 @@ import (
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
+	"passify/internal/wildcard"
 )
 
 type Server struct {
@@ -55,6 +56,7 @@ type Server struct {
 	codes      codeStore
 	metrics    *metrics.Collector
 	mcp        func(api http.Handler) http.Handler
+	wildcard   *wildcard.Issuer
 }
 
 // Options are the panel-facing settings of the API server.
@@ -73,6 +75,8 @@ type Options struct {
 	MCP func(api http.Handler) http.Handler
 	// Metrics keeps the server's history; nil serves none.
 	Metrics *metrics.Collector
+	// Wildcard gets the platform domain's certificate; nil manages none.
+	Wildcard *wildcard.Issuer
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
@@ -91,6 +95,7 @@ func (s *Server) With(o Options) *Server {
 	s.backups, s.alerts = o.Backups, o.Alerts
 	s.mcp = o.MCP
 	s.metrics = o.Metrics
+	s.wildcard = o.Wildcard
 	return s
 }
 
@@ -203,6 +208,9 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
+	h("GET /api/v1/system/platform-domain", s.getPlatform)
+	h("PUT /api/v1/system/platform-domain", s.putPlatform)
+	h("POST /api/v1/system/platform-domain/certificate", s.renewPlatformCert)
 	h("GET /api/v1/system/release", s.getRelease)
 	h("PUT /api/v1/system/release-repo", s.setReleaseRepo)
 	h("GET /api/v1/system/alerts", s.getAlerts)
@@ -658,6 +666,9 @@ func keepSecrets(old, new *spec.Service) {
 func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
+		if d.Platform() {
+			continue
+		}
 		for _, p := range routePaths(d) {
 			mine[d.Host+p] = true
 		}

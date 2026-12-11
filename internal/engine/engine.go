@@ -78,6 +78,9 @@ type Engine struct {
 	mu   sync.Mutex
 	live map[string]string // service id → container name serving traffic
 
+	// routeHook lets previews adjust routes (protection, waking).
+	routeHook func(context.Context, []proxy.Route) []proxy.Route
+
 	proxies proxyIPs
 }
 
@@ -87,6 +90,11 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 		return nil, err
 	}
 	return &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log, live: map[string]string{}}, nil
+}
+
+// SetRouteHook installs a function that adjusts routes before they load.
+func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Route) {
+	e.routeHook = fn
 }
 
 // Boot prepares shared infrastructure, learns which containers are live
@@ -309,6 +317,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 		return nil, err
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
+	e.caddy.SetCertificates(e.loadedCerts(ctx, e.PlatformDomain(ctx)))
 	if err := e.caddy.Load(ctx, routes); err != nil {
 		return nil, err
 	}
@@ -337,11 +346,21 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 	if err != nil {
 		return nil, err
 	}
+	platform := e.PlatformDomain(ctx)
 	var out []dns.Want
 	for _, s := range svcs {
 		for _, d := range s.Spec.Domains {
+			// One wildcard record covers every host under the platform domain.
+			if d.Platform() || UnderPlatform(d.Host, platform) {
+				continue
+			}
 			out = append(out, dns.Want{Host: d.Host, ServiceID: s.ID, Proxied: d.Proxied})
 		}
+	}
+	if platform != "" {
+		// DNS only: Cloudflare's free certificate covers no second-level
+		// wildcard, so Caddy serves HTTPS with Passify's own wildcard.
+		out = append(out, dns.Want{Host: "*." + platform, ServiceID: PlatformServiceID, Direct: true})
 	}
 	if h := e.PanelHost(ctx); h != "" {
 		out = append(out, dns.Want{Host: h, ServiceID: PanelServiceID, Proxied: true})
@@ -354,10 +373,15 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	if err != nil {
 		return nil, err
 	}
+	platform := e.PlatformDomain(ctx)
 	var routes []proxy.Route
 	for _, s := range svcs {
 		stopped := s.Desired != "running"
 		for _, d := range s.Spec.Domains {
+			host := domainHost(d, s, platform)
+			if host == "" {
+				continue
+			}
 			var up string
 			if stopped {
 				up = "stopped"
@@ -368,14 +392,20 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			} else {
 				continue
 			}
+			generated := UnderPlatform(host, platform)
 			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
-			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, d.Host)
-			tls := d.TLS() && !edge
+			// The platform domain never goes through the tunnel.
+			edge := !generated && e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
+			tls := (d.TLS() || generated) && !edge
 			routes = append(routes, proxy.Route{
-				Host: d.Host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped,
+				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
 				Upstream: fmt.Sprintf("%s:%d", up, d.Port),
 			})
 		}
+	}
+	routes = e.platformRoutes(ctx, svcs, routes, platform)
+	if e.routeHook != nil {
+		routes = e.routeHook(ctx, routes)
 	}
 	if r, ok := e.panelRoute(ctx); ok {
 		routes = append(routes, r)
