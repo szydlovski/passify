@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Service } from "./api";
 import { PolicyRow, Runs } from "./pages/backups";
-import { ago, describeError, Empty, useToast } from "./ui";
+import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 
@@ -25,7 +25,9 @@ export function ServiceBackups({ s }: { s: Service }) {
   if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
   const info = q.data;
   const svc = info.apps.services.find((x) => x.serviceId === s.id);
+  const stackDbs = s.kind === "compose" && s.deployedRevision ? <StackDatabases s={s} /> : null;
   if (!svc) {
+    if (stackDbs) return <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 900 }}>{stackDbs}</div>;
     return (
       <Empty title="Nothing to back up">
         {s.deployedRevision ? "This service has no database and no named volume. Add a volume under Volumes & files to keep data across deploys." : "Deploy the service first; its databases and volumes show up here."}
@@ -64,6 +66,7 @@ export function ServiceBackups({ s }: { s: Service }) {
         </div>
         <PolicyRow key={JSON.stringify(p ?? null)} svc={svc} />
       </div>
+      {stackDbs}
       <Runs kind="apps" info={info} serviceId={s.id} />
     </div>
   );
@@ -127,6 +130,52 @@ export function ProjectBackups({ project, services }: { project: string; service
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// StackDatabases lists the databases a compose stack runs and adopts them
+// for logical backups: the stack itself is not changed.
+function StackDatabases({ s }: { s: Service }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["compose-dbs", s.id], queryFn: () => api.composeDatabases(s.id) });
+  const [busy, setBusy] = useState("");
+  const dbs = q.data?.databases ?? [];
+  if (!dbs.length) return null;
+  const set = async (name: string, adopted: boolean) => {
+    setBusy(name);
+    try {
+      qc.setQueryData(["compose-dbs", s.id], await api.adoptDatabase(s.id, name, adopted));
+      await qc.invalidateQueries({ queryKey: ["backups"] });
+      toast({ title: adopted ? `${name}: dumped daily` : `${name}: released` });
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <div className="card card-pad">
+      <div className="card-title">Databases in this stack</div>
+      <div className="muted" style={{ fontSize: 13 }}>
+        Adopted databases are saved with the engine's own dump tool, using the credentials in the stack's environment, instead of a copy of their files.
+        The stack runs as before.
+      </div>
+      {dbs.map((d) => (
+        <div key={d.service} className="op-row">
+          <div className="top">
+            <span><b className="mono">{d.service}</b> <span className="muted">· {ENGINE[d.engine] ?? d.engine} {d.version}</span></span>
+            {d.adopted
+              ? <button type="button" className="btn sm" disabled={!!busy} onClick={() => set(d.service, false)}>Release</button>
+              : <button type="button" className="btn sm primary" disabled={!!busy || !!d.problem} onClick={() => set(d.service, true)}>Adopt</button>}
+          </div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            {d.problem ? <span style={{ color: "var(--warn)" }}>{d.problem.charAt(0).toUpperCase() + d.problem.slice(1)}</span>
+              : <>{d.databases.length ? <>Databases <span className="mono">{d.databases.join(", ")}</span></> : "No databases yet"}{d.adopted ? " · adopted" : ""}</>}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

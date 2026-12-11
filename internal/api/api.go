@@ -212,6 +212,8 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/v1/backups/system", s.putSystemBackups)
 	h("PUT /api/v1/backups/apps", s.putAppBackups)
 	h("PUT /api/v1/backups/apps/services/{id}", s.putBackupPolicy)
+	h("GET /api/v1/services/{id}/databases", s.listComposeDatabases)
+	h("PUT /api/v1/services/{id}/databases/{name}", s.adoptComposeDatabase)
 	h("GET /api/v1/storage", s.listStorage)
 	h("POST /api/v1/storage", s.saveStorage)
 	h("POST /api/v1/storage/test", s.testStorage)

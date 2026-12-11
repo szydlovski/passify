@@ -68,6 +68,15 @@ func (e *Engine) ensureDatabases(ctx context.Context, rep *ops.Reporter, ctr str
 	return e.ensurePGDatabases(ctx, rep, ctr, d)
 }
 
+// mysqlAdmin is who dumps and restores: root, whose password is the
+// service's, unless an adopted compose database only gave a user.
+func mysqlAdmin(d *spec.DB) string {
+	if d.Admin != "" {
+		return d.Admin
+	}
+	return "root"
+}
+
 // sqlString quotes s as a MySQL string literal.
 func sqlString(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
@@ -138,17 +147,17 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 		if !ValidPGName(db) {
 			return fmt.Errorf("unusual database name %q", db)
 		}
-		ctr, err := e.pgContainer(serviceID)
+		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
 			return err
 		}
-		return dockerExec(ctx, ctr, map[string]string{"MYSQL_PWD": d.Password, "PFY_D": db}, nil, w,
-			`exec "$(command -v mariadb-dump || command -v mysqldump)" -uroot -h 127.0.0.1 --single-transaction --routines --triggers --events --no-tablespaces "$PFY_D"`)
+		return dockerExec(ctx, ctr, map[string]string{"MYSQL_PWD": d.Password, "PFY_U": mysqlAdmin(d), "PFY_D": db}, nil, w,
+			`exec "$(command -v mariadb-dump || command -v mysqldump)" -u"$PFY_U" -h 127.0.0.1 --single-transaction --routines --triggers --events --no-tablespaces "$PFY_D"`)
 	case spec.EngineMongo:
 		if !ValidPGName(db) {
 			return fmt.Errorf("unusual database name %q", db)
 		}
-		ctr, err := e.pgContainer(serviceID)
+		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
 			return err
 		}
@@ -221,12 +230,12 @@ func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.
 		if !ValidPGName(db) || strings.ContainsAny(db, "`$-") {
 			return fmt.Errorf("unusual database name %q", db)
 		}
-		ctr, err := e.pgContainer(serviceID)
+		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
 			return err
 		}
-		env := map[string]string{"MYSQL_PWD": d.Password, "PFY_D": db}
-		client := `"$(command -v mariadb || command -v mysql)" -uroot -h 127.0.0.1`
+		env := map[string]string{"MYSQL_PWD": d.Password, "PFY_U": mysqlAdmin(d), "PFY_D": db}
+		client := `"$(command -v mariadb || command -v mysql)" -u"$PFY_U" -h 127.0.0.1`
 		if create {
 			if err := dockerExec(ctx, ctr, env, strings.NewReader("CREATE DATABASE `"+db+"`;\n"), log, "exec "+client); err != nil {
 				return fmt.Errorf("create database %s: %w", db, err)
@@ -238,7 +247,7 @@ func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.
 		if !ValidPGName(db) {
 			return fmt.Errorf("unusual database name %q", db)
 		}
-		ctr, err := e.pgContainer(serviceID)
+		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
 			return err
 		}

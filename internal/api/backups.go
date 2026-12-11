@@ -387,19 +387,50 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		"%s can't be restored here", req.File)
 }
 
+// restoreDatabase restores a dump into a database service, or into a
+// database adopted from a compose stack (database "<compose service>/<db>").
 func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, run, file, db string, newDB bool) error {
+	where, part, inStack := "", "", false
+	if sp.Kind == spec.KindCompose {
+		part, db, inStack = strings.Cut(db, "/")
+		if !inStack {
+			return errf(400, "invalid", "name it <compose service>/<database>, e.g. db/app", "%s is a compose stack", target(v))
+		}
+	}
 	if !engine.ValidPGName(db) {
 		return errf(400, "invalid", "letters, digits and underscores", "%q is not a database name", db)
 	}
-	if sp.Kind != spec.KindDatabase || sp.Database == nil || !sp.Database.HasDatabases() {
+	var dbs *spec.DB
+	var known []string
+	switch {
+	case inStack:
+		v.Spec = sp
+		if !slices.Contains(s.eng.Adopted(r.Context(), v.ID), part) {
+			return errf(400, "invalid", "adopt it on the service's Backups tab first", "%s of %s is not adopted as a database", part, target(v))
+		}
+		found, err := s.eng.ComposeDatabases(r.Context(), v)
+		if err != nil {
+			return err
+		}
+		for _, d := range found {
+			if d.Service == part {
+				known = d.Databases
+			}
+		}
+		if where, dbs, err = s.eng.ComposeDatabase(r.Context(), v, part); err != nil {
+			return errf(409, "unavailable", "", "%s", err)
+		}
+	case sp.Kind == spec.KindDatabase && sp.Database != nil && sp.Database.HasDatabases():
+		where, dbs = v.ID, sp.Database
+		known = []string{sp.Database.Database}
+		for _, d := range sp.Database.Databases {
+			known = append(known, d.Name)
+		}
+	default:
 		return errf(400, "invalid", "", "%s is not a database service with databases", target(v))
 	}
-	if f := spec.DumpFamily(file); f != sp.Database.Family() {
-		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", file, f, target(v), sp.Database.Engine)
-	}
-	known := []string{sp.Database.Database}
-	for _, d := range sp.Database.Databases {
-		known = append(known, d.Name)
+	if f := spec.DumpFamily(file); f != dbs.Family() {
+		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", file, f, target(v), dbs.Engine)
 	}
 	if newDB == slices.Contains(known, db) {
 		if newDB {
@@ -407,7 +438,6 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 		}
 		return errf(400, "invalid", "to restore next to it, set newDatabase", "%s is not a database of %s", db, target(v))
 	}
-	dbs := sp.Database
 	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "restore", Actor: actor(r),
 		Steps: []string{"Fetch backup", "Restore database"}, IdemKey: r.Header.Get("Idempotency-Key"),
@@ -427,7 +457,7 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 		rep.Logf("restoring into %s (%s)", db, mode)
 		lw := rep.Writer()
 		defer lw.Flush()
-		return s.eng.RestoreDatabase(ctx, v.ID, dbs, db, newDB, rc, lw)
+		return s.eng.RestoreDatabase(ctx, where, dbs, db, newDB, rc, lw)
 	})
 	if err != nil {
 		return err

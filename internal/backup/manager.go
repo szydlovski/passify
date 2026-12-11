@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"passify/internal/engine"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -148,6 +149,10 @@ type Engine interface {
 	RestoreDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, create bool, r io.Reader, log io.Writer) error
 	// ServiceVolumes maps a service's named volumes to Docker volumes.
 	ServiceVolumes(ctx context.Context, s store.Service) (map[string]string, error)
+	// ComposeDatabases finds databases in a compose stack; ComposeDatabase
+	// returns where to dump one adopted database, and its settings.
+	ComposeDatabases(ctx context.Context, s store.Service) ([]engine.ComposeDB, error)
+	ComposeDatabase(ctx context.Context, s store.Service, composeService string) (string, *spec.DB, error)
 	DumpVolume(ctx context.Context, vol string, w io.Writer) error
 	RestoreVolume(ctx context.Context, vol string, r io.Reader) error
 }
@@ -387,6 +392,28 @@ func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable
 	if vols != nil {
 		b.Volumes = vols
 	}
+	// Adopted databases of a compose stack are dumped as "<service>/<db>";
+	// their data volumes are left out, since a copy of a running server's
+	// files may not start.
+	if s.Spec.Kind == spec.KindCompose {
+		found, err := m.eng.ComposeDatabases(ctx, s)
+		if err != nil {
+			return b, err
+		}
+		for _, d := range found {
+			if !d.Adopted {
+				continue
+			}
+			for _, db := range d.Databases {
+				b.Databases = append(b.Databases, d.Service+"/"+db)
+			}
+			for name, dv := range b.Volumes {
+				if slices.Contains(d.Volumes, dv) {
+					delete(b.Volumes, name)
+				}
+			}
+		}
+	}
 	return b, nil
 }
 
@@ -577,19 +604,34 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 				}
 			}
 			target := s.Project + "." + s.Environment + "." + s.Name
-			for _, db := range p.Databases {
-				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: db, Name: "pg-" + target + "-" + db + ".dump.pfyb"}
-				if s.Spec != nil && s.Spec.Database != nil {
-					it.Kind, it.Name = s.Spec.Database.Dump(target, db)
+			for _, name := range p.Databases {
+				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: name, Name: "pg-" + target + "-" + name + ".dump.pfyb"}
+				where, d, db := s.ID, (*spec.DB)(nil), name
+				if s.Spec != nil {
+					d = s.Spec.Database
 				}
-				if s.Desired == "stopped" || s.Spec == nil || s.Spec.Database == nil {
+				var problem error
+				if part, inner, ok := strings.Cut(name, "/"); ok && s.Spec != nil && s.Spec.Kind == spec.KindCompose {
+					db = inner
+					where, d, problem = m.eng.ComposeDatabase(ctx, s, part)
+				}
+				if d != nil {
+					it.Kind, it.Name = d.Dump(target, strings.ReplaceAll(name, "/", "."))
+				}
+				switch {
+				case s.Desired == "stopped" || s.Spec == nil:
 					it.Error = "service is stopped or not deployed; not backed up"
+				case problem != nil:
+					it.Error = problem.Error() + "; not backed up"
+				case d == nil:
+					it.Error = "service is not deployed; not backed up"
+				}
+				if it.Error != "" {
 					r.Items = append(r.Items, it)
 					continue
 				}
-				d := s.Spec.Database
-				up(&it, func(w io.Writer) error { return m.eng.DumpDatabase(ctx, s.ID, d, db, w) },
-					func(rd io.Reader) error { return m.eng.VerifyDatabaseDump(ctx, s.ID, d, rd) })
+				up(&it, func(w io.Writer) error { return m.eng.DumpDatabase(ctx, where, d, db, w) },
+					func(rd io.Reader) error { return m.eng.VerifyDatabaseDump(ctx, where, d, rd) })
 			}
 			var vols map[string]string
 			if len(p.Volumes) > 0 {

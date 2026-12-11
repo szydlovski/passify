@@ -21,7 +21,12 @@ var pgNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$-]{0,62}$`)
 // ValidPGName reports whether name is safe as a database or role name.
 func ValidPGName(name string) bool { return pgNameRe.MatchString(name) }
 
-func (e *Engine) pgContainer(serviceID string) (string, error) {
+// pgContainer finds the container to run a database tool in: a database
+// service's live container, or a compose service ("<id>/<service>").
+func (e *Engine) pgContainer(ctx context.Context, serviceID string) (string, error) {
+	if strings.Contains(serviceID, "/") {
+		return e.composeContainer(ctx, serviceID)
+	}
 	name := e.Live(serviceID)
 	if name == "" {
 		return "", errNoLive
@@ -71,7 +76,7 @@ func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, 
 	if !ValidPGName(admin) || !ValidPGName(db) {
 		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
 	}
-	ctr, err := e.pgContainer(serviceID)
+	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {
 		return err
 	}
@@ -81,7 +86,7 @@ func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, 
 
 // VerifyDump checks that pg_restore can read a dump completely.
 func (e *Engine) VerifyDump(ctx context.Context, serviceID string, r io.Reader) error {
-	ctr, err := e.pgContainer(serviceID)
+	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {
 		return err
 	}
@@ -103,7 +108,7 @@ func (e *Engine) RestorePostgres(ctx context.Context, serviceID, admin, db strin
 	if !ValidPGName(admin) || !ValidPGName(db) {
 		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
 	}
-	ctr, err := e.pgContainer(serviceID)
+	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {
 		return err
 	}

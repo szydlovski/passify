@@ -245,7 +245,10 @@ function RestoreDatabase({ run, item, info, onClose }: { run: BackupRun; item: B
   const [mode, setMode] = useState<"new" | "replace">("new");
   const [name, setName] = useState(`${item.database}_restored`);
   const target = pgs.find((p) => p.serviceId === service);
-  const [replaceDb, setReplaceDb] = useState(item.database && target?.databases.includes(item.database) ? item.database : target?.databases[0] ?? "");
+  // In a compose stack, a dump goes back into the same compose service.
+  const part = item.database?.includes("/") ? item.database.split("/")[0] + "/" : "";
+  const choices = (target?.databases ?? []).filter((d) => d.startsWith(part));
+  const [replaceDb, setReplaceDb] = useState(item.database && choices.includes(item.database) ? item.database : choices[0] ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
   const database = mode === "new" ? name.trim() : replaceDb;
@@ -289,7 +292,7 @@ function RestoreDatabase({ run, item, info, onClose }: { run: BackupRun; item: B
           <>
             <label className="field"><span>Database</span>
               <select className="input mono" value={replaceDb} onChange={(e) => setReplaceDb(e.target.value)}>
-                {target?.databases.map((db) => <option key={db} value={db}>{db}</option>)}
+                {choices.map((db) => <option key={db} value={db}>{db}</option>)}
               </select>
             </label>
             <div className="error-box">Every table in <b className="mono">{replaceDb}</b> is dropped and recreated from the backup. Changes since {ago(run.startedAt)} are lost. Stop the apps that write to it first.</div>

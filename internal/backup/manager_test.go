@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"passify/internal/engine"
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -74,6 +75,14 @@ func (f *fakeEngine) ServiceVolumes(_ context.Context, s store.Service) (map[str
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeEngine) ComposeDatabases(context.Context, store.Service) ([]engine.ComposeDB, error) {
+	return nil, nil
+}
+
+func (f *fakeEngine) ComposeDatabase(context.Context, store.Service, string) (string, *spec.DB, error) {
+	return "", nil, errors.New("no compose databases here")
 }
 
 func (f *fakeEngine) DumpVolume(_ context.Context, name string, w io.Writer) error {

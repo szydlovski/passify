@@ -190,6 +190,7 @@ export interface BackupRun {
 }
 export type S3View = Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
 export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; storage?: { id: string; name: string } }
+export interface ComposeDB { service: string; engine: Engine; version: string; databases: string[]; volumes?: string[]; adopted: boolean; problem?: string }
 export type StorageInput = S3Config & { name: string };
 export type StorageLocation = S3View & { id: string; name: string; usedBy: BackupKind[] };
 export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[] }
@@ -269,6 +270,8 @@ export const api = {
   setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/apps", body),
   setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[] }) =>
     call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
+  composeDatabases: (id: string) => call<{ databases: ComposeDB[] }>("GET", `/services/${id}/databases`),
+  adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
   storage: () => call<{ locations: StorageLocation[] }>("GET", "/storage"),
   saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),
   testStorage: (body: StorageInput & { id?: string }) => call<{ ok: boolean }>("POST", "/storage/test", body),

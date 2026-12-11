@@ -76,6 +76,11 @@ without it the backups can't be read.
   which databases (`pg_dump`, `mysqldump`, `mongodump`; Redis as its volume) and named volumes (a tar of the
   volume) to keep and at what hour. Large volumes you don't need stay out.
   They go to `data/backups/apps/`, a storage location, or both, with their own settings.
+  A compose stack that runs an official `postgres`, `mysql`, `mariadb` or
+  `mongo` image shows it on its Backups tab: **Adopt** it and its databases
+  are dumped with the credentials from the stack's environment (named
+  `<compose service>/<database>`) instead of a tar of their volume. The stack
+  itself is not changed.
 
 Restoring:
 

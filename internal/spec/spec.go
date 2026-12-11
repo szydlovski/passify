@@ -102,6 +102,9 @@ type DB struct {
 	// owner. Passify creates them (and their users) on every deploy if they
 	// are missing, and keeps the passwords in step. Not for redis.
 	Databases []Database `json:"databases,omitempty"`
+	// Admin is who the dump tools log in as when it isn't the engine's
+	// usual admin (MySQL databases adopted from compose with only a user).
+	Admin string `json:"-"`
 }
 
 // SQL reports whether the engine has databases and users.
