@@ -113,6 +113,11 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/projects/{ref}/activity", s.projectActivity)
 	h("GET /api/v1/projects/{ref}/environments/{env}/variables", s.getEnvVars)
 	h("PUT /api/v1/projects/{ref}/environments/{env}/variables", s.putEnvVars)
+	h("GET /api/v1/projects/{ref}/variables", s.getProjectVars)
+	h("PUT /api/v1/projects/{ref}/variables", s.putProjectVars)
+	h("POST /api/v1/projects/{ref}/variables/transfer", s.transferVars)
+	h("PUT /api/v1/projects/{ref}/inputs/{name}", s.putInput)
+	h("DELETE /api/v1/projects/{ref}/inputs/{name}", s.deleteInput)
 	h("GET /api/v1/services/{id}/references", s.serviceRefs)
 
 	h("GET /api/v1/services", s.listServices)
@@ -462,9 +467,18 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		Name        string        `json:"name"`
 		Spec        *spec.Service `json:"spec"`
 		Deploy      bool          `json:"deploy"`
+		// Inputs declares required project inputs (name -> description)
+		// before the service is created, typically the names its env
+		// references as ${{env.NAME}}.
+		Inputs map[string]string `json:"inputs"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	for k := range body.Inputs {
+		if !varName.MatchString(k) {
+			return errf(422, "invalid_name", "names use letters, digits and _, and don't start with a digit", "invalid input name %q", k)
+		}
 	}
 	if !spec.ValidName(body.Name) {
 		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid service name %q", body.Name)
@@ -496,12 +510,24 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), "", body.Spec); err != nil {
 		return err
 	}
+	for k, d := range body.Inputs {
+		if err := s.st.SetInput(r.Context(), p.ID, k, strings.TrimSpace(d), actor(r)); err != nil {
+			return err
+		}
+	}
 	v, err := s.st.CreateService(r.Context(), envID, body.Name, actor(r), body.Spec)
 	if err != nil {
 		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
-	if body.Deploy {
+	missing, err := s.missingInputs(r.Context(), v, body.Spec)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		// Created, but it waits for its inputs instead of failing to deploy.
+		resp["missingInputs"] = missing
+	} else if body.Deploy {
 		op, err := s.startDeploy(r, v, v.Revision, "deploy")
 		if err != nil {
 			return err
@@ -716,6 +742,13 @@ func (s *Server) startDeploy(r *http.Request, v store.Service, rev int, kind str
 	sp, err := s.st.Spec(r.Context(), v.ID, rev)
 	if err != nil {
 		return store.Operation{}, err
+	}
+	missing, err := s.missingInputs(r.Context(), v, sp)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	if len(missing) > 0 {
+		return store.Operation{}, missingInputsError(v, missing)
 	}
 	return s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: actor(r), Revision: rev,

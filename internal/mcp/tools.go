@@ -23,6 +23,7 @@ Changes are operations: deploy, restart, stop, start, rollback and delete return
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.
 Shared values live in environment variables (env_variables) and are referenced as ${{env.NAME}}; ${{pg.url}}, ${{pg.<database>.url}} and ${{svc.host}} point at other services of the same environment.
+Never ask a person to paste a secret into the chat: declare it as a required input (PUT /projects/{ref}/inputs/{name} with a description of where it comes from) and reference it as ${{env.NAME}}; the person fills it in on the project's Variables tab, and services that use it can't deploy until then. GET /projects/{ref}/variables shows what is set and what is needed; POST /projects/{ref}/variables/transfer copies, moves, promotes or links values without revealing them.
 Several services can share a host on different paths (SPA on "/", API on "/api"); a host+path two services claim is refused.
 Everything else in the API is reachable with search_api then call_api.`
 

@@ -123,6 +123,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [det, setDet] = useState<Detection | null>(null);
   const [detErr, setDetErr] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
+  const [useExample, setUseExample] = useState(true);
   const [dockerfile, setDockerfile] = useState("Dockerfile");
   const [target, setTarget] = useState("");
   const [image, setImage] = useState("");
@@ -230,11 +231,27 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     setSending(true);
     setError(null);
     try {
-      const res = await api.createService({ project, environment, name, spec: build(), deploy: true });
+      const sp = build();
+      // Variables the repository's .env.example lists become required
+      // project inputs the service references, filled in once for all.
+      let inputs: Record<string, string> | undefined;
+      if (src === "github" && useExample && det?.env?.length) {
+        inputs = {};
+        sp.env = { ...(sp.env ?? {}) };
+        for (const h of det.env) {
+          if (h.name in sp.env) continue;
+          sp.env[h.name] = `\${{env.${h.name}}}`;
+          inputs[h.name] = h.description ?? "";
+        }
+      }
+      const res = await api.createService({ project, environment, name, spec: sp, deploy: true, inputs });
       qc.invalidateQueries();
       onClose();
       onCreated(res.service);
-      toast({ title: `Deploying ${res.service.name}` });
+      const n = res.missingInputs?.length ?? 0;
+      toast(n
+        ? { title: `${res.service.name} created`, body: `It deploys once its ${n} input${n > 1 ? "s are" : " is"} filled in on the project's Variables tab.` }
+        : { title: `Deploying ${res.service.name}` });
     } catch (e) {
       setError(describeError(e));
       setSending(false);
@@ -296,6 +313,15 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
               <input className="input" value={branch} placeholder="main" onChange={(e) => setBranch(e.target.value)} /></label>
           </div>
           <Detected det={det} err={detErr} busy={detecting} />
+          {det?.env?.length ? (
+            <label className="check" style={{ alignItems: "flex-start" }}>
+              <input type="checkbox" checked={useExample} onChange={(e) => setUseExample(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                Ask for the {det.env.length} variable{det.env.length > 1 ? "s" : ""} in {det.envFile} as project inputs
+                <span className="muted" style={{ display: "block", fontSize: 12 }}>{det.env.map((h) => h.name).join(", ")}</span>
+              </span>
+            </label>
+          ) : null}
           {noDockerfile && (
             <div className="notice">
               <div className="notice-title">No Dockerfile in {det.repo}</div>

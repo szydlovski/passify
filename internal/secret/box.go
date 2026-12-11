@@ -6,8 +6,11 @@ package secret
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +19,10 @@ import (
 
 const prefix = "pfy1:"
 
-type Box struct{ aead cipher.AEAD }
+type Box struct {
+	aead cipher.AEAD
+	mac  []byte // key for Fingerprint, derived from the master key
+}
 
 // Open loads the key at path, creating it (0600) on first run.
 func Open(path string) (*Box, error) {
@@ -43,7 +49,8 @@ func Open(path string) (*Box, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Box{aead: aead}, nil
+	mk := sha256.Sum256(append([]byte("passify fingerprint\x00"), key...))
+	return &Box{aead: aead, mac: mk[:]}, nil
 }
 
 func (b *Box) Seal(plain []byte) string {
@@ -65,6 +72,14 @@ func (b *Box) Unseal(s string) ([]byte, error) {
 		return nil, errors.New("sealed value too short")
 	}
 	return b.aead.Open(nil, raw[:n], raw[n:], nil)
+}
+
+// Fingerprint is a short keyed hash of a value: equal values share a
+// fingerprint, but it reveals nothing about the value without the master key.
+func (b *Box) Fingerprint(v []byte) string {
+	h := hmac.New(sha256.New, b.mac)
+	h.Write(v)
+	return hex.EncodeToString(h.Sum(nil)[:4])
 }
 
 // Token returns a random URL-safe string, for generated passwords.

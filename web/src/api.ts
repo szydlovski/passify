@@ -112,9 +112,22 @@ export interface GitHubHook {
 }
 export interface GitHubRepo { fullName: string; private: boolean; defaultBranch: string; pushedAt: string }
 
+export interface EnvHint { name: string; example?: string; description?: string }
+export interface VarCell { set: boolean; fingerprint?: string; usedBy?: string[] }
+export interface VarRow { name: string; input: boolean; description?: string; cells: Record<string, VarCell> }
+export interface NeededInput { environment: string; name: string; description?: string; usedBy?: string[] }
+export interface ProjectVars { environments: string[]; variables: VarRow[]; needed: NeededInput[] }
+export interface VarPlace { environment: string; service?: string }
+export interface TransferBody {
+  mode: "copy" | "move" | "promote" | "link"; from: VarPlace; to: VarPlace;
+  names?: string[]; rename?: string; overwrite?: boolean; namesOnly?: boolean;
+}
+export interface TransferResult { done: string[]; skipped?: Record<string, string> }
+
 export interface Detection {
   repo: string; branch: string; defaultBranch?: string; private: boolean; dockerfiles: string[]; composeFiles: string[];
   framework?: string; port?: number; stages?: string[]; standalone?: boolean;
+  envFile?: string; env?: EnvHint[];
 }
 export interface ContainerStats {
   name: string; service?: string; running: boolean; cpu: number; cpus: number; memory: number; memLimit: number;
@@ -251,6 +264,15 @@ export const api = {
   putEnvVars: (project: string, env: string, vars: Record<string, string>, revision: number) =>
     call<{ variables: EnvVars; redeploy: string[] }>("PUT", `/projects/${project}/environments/${env}/variables`, { vars, revision }),
   references: (id: string) => call<VarRef[]>("GET", `/services/${id}/references`),
+  projectVars: (project: string) => call<ProjectVars>("GET", `/projects/${project}/variables`),
+  setProjectVars: (project: string, values: Record<string, Record<string, string>>, unset?: Record<string, string[]>) =>
+    call<{ variables: ProjectVars; redeploy: string[] }>("PUT", `/projects/${project}/variables`, { values, unset }),
+  transferVars: (project: string, body: TransferBody) =>
+    call<{ result: TransferResult; variables: ProjectVars }>("POST", `/projects/${project}/variables/transfer`, body),
+  putInput: (project: string, name: string, description: string) =>
+    call<{ variables: ProjectVars }>("PUT", `/projects/${project}/inputs/${encodeURIComponent(name)}`, { description }),
+  deleteInput: (project: string, name: string) =>
+    call<{ variables: ProjectVars }>("DELETE", `/projects/${project}/inputs/${encodeURIComponent(name)}`),
   tunnel: () => call<Tunnel>("GET", "/dns/tunnel"),
   enableTunnel: (connectionId: string) => call<Tunnel>("POST", "/dns/tunnel", { connectionId }),
   disableTunnel: () => call<Tunnel>("DELETE", "/dns/tunnel"),
@@ -275,8 +297,8 @@ export const api = {
 
   services: () => call<Service[]>("GET", "/services"),
   service: (id: string) => call<Service>("GET", `/services/${id}`),
-  createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean }) =>
-    call<{ service: Service; operation?: Operation }>("POST", "/services", body, true),
+  createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean; inputs?: Record<string, string> }) =>
+    call<{ service: Service; operation?: Operation; missingInputs?: string[] }>("POST", "/services", body, true),
   plan: (id: string, spec: Spec) => call<Plan>("POST", `/services/${id}/plan`, { spec }),
   putSpec: (id: string, spec: Spec, revision: number, deploy: boolean) =>
     call<{ plan: Plan; service: Service; operation?: Operation }>("PUT", `/services/${id}/spec${deploy ? "?deploy=1" : ""}`, { spec, revision }, true),
