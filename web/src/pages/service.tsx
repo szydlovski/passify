@@ -11,6 +11,7 @@ import {
 import { versionOf } from "./project";
 import { DNSPill, managedZone, TakeOver, useDNS } from "../dns";
 import { EnvEditor } from "../envEditor";
+import { VarTransferSheet } from "../serviceVarTransfer";
 import { MetricsTab, bytes } from "../metrics";
 // xterm.js is large; load it only when a terminal is opened.
 const TerminalTab = lazy(() => import("../terminal").then((m) => ({ default: m.TerminalTab })));
@@ -77,7 +78,7 @@ function stable(v: unknown): string {
   return JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
 }
 
-type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean };
+type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean; dirty?: boolean };
 
 // ---------- page ----------
 const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["metrics", "Metrics"], ["terminal", "Terminal"], ["backups", "Backups"]] as const;
@@ -122,7 +123,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   }, [s.revision]);
 
   const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
-  const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false };
+  const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false, dirty };
 
   const configTabs: [string, string, boolean][] = [
     ["domains", "Domains", s.kind !== "database"],
@@ -731,9 +732,17 @@ function StatusLine({ icon, title, children }: { icon: string; title: string; ch
 function VariablesTab({ s, e }: { s: Service; e: Edit }) {
   const refs = useQuery({ queryKey: ["service", s.id, "refs", s.revision], queryFn: () => api.references(s.id) });
   const broken = (refs.data ?? []).filter((r) => !r.ok);
+  const [transfer, setTransfer] = useState(false);
+  const saved = Object.keys(s.spec?.env ?? {}).length;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div className="card card-pad">
+        {saved > 0 && (
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: -6 }}>
+            <button type="button" className="btn sm" disabled={e.dirty} title={e.dirty ? "Save or discard your edits first" : undefined} onClick={() => setTransfer(true)}>Copy, move or promote…</button>
+          </div>
+        )}
+        {transfer && <VarTransferSheet s={s} onClose={() => setTransfer(false)} />}
         <EnvEditor value={e.draft.env ?? {}} onChange={(env) => e.set((d) => ({ ...d, env }))}
           note={s.kind === "compose" ? "Written to a .env file next to the compose file, so ${NAME} references in it work." :
             s.kind === "database" ? "Passed to the database container, next to its own settings." :
