@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
+import { GetStarted } from "../onboarding";
 import { Crumbs, OpProgress, OpRow, StatusDot, useOperation, useTick } from "../ui";
 
 export function Overview() {
@@ -31,6 +32,7 @@ export function Overview() {
     <>
       <div className="topbar"><Crumbs items={[{ label: "Overview" }]} /></div>
       <div className="page-head"><h1>Overview</h1></div>
+      <GetStarted />
       <div className="grid-cards stats">
         {stats.map((s) => (
           <Link key={s.label} to={s.to} className="card stat" style={{ color: "inherit" }}>

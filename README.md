@@ -52,6 +52,10 @@ that it used HTTPS (`X-Forwarded-Proto`); from anyone else those headers are
 ignored. The sign-in backoff follows the real client address, so someone
 else's wrong tokens don't lock you out.
 
+**First run.** Overview shows a Get started checklist until each step is
+done: connect GitHub, add backup storage, save the backup key, deploy a first
+service. Hide closes it for good in that browser.
+
 **Sign-in.** There is one secret: the API token in `data/api-token` (keep it
 in your password manager), plus Pipeville ID or another OpenID Connect
 provider if you set one. Sessions are stored server-side: Settings → Signed-in browsers

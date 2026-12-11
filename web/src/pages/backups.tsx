@@ -1,3 +1,4 @@
+import { markKeySaved } from "../onboarding";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -506,6 +507,7 @@ function KeyCard() {
   const reveal = async () => {
     try {
       setKey((await api.backupKey()).backupKey);
+      markKeySaved();
     } catch (e) {
       setErr(describeError(e).title);
     }

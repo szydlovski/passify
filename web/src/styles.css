@@ -559,3 +559,11 @@ a.chip:hover { color: #fff; }
 .sheet-section:first-child { padding-top: 0; border-top: 0; }
 .sheet-body > .field + .sheet-section { padding-top: 16px; }
 .sheet .save-bar { position: sticky; left: auto; bottom: 0; transform: none; width: 100%; animation: none; }
+
+/* First-run checklist on Overview */
+.onboard-steps { display: flex; flex-direction: column; gap: 2px; }
+.onboard-step { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.onboard-step:first-child { border-top: 0; }
+.onboard-step.done { opacity: .6; }
+.onboard-mark { flex: 0 0 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--surface-3); color: var(--muted); }
+.onboard-step.done .onboard-mark { background: var(--ok-bg); color: var(--ok); }
