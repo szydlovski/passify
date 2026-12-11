@@ -92,8 +92,8 @@ func summary(p Plan) string {
 
 func secretPath(k string) bool {
 	return strings.HasPrefix(k, "env.") || strings.HasPrefix(k, "build.secrets.") ||
-		strings.HasPrefix(k, "build.args.") || k == "postgres.password" ||
-		(strings.HasPrefix(k, "postgres.databases[") && strings.HasSuffix(k, ".password")) ||
+		strings.HasPrefix(k, "build.args.") || k == "postgres.password" || k == "database.password" ||
+		((strings.HasPrefix(k, "postgres.databases[") || strings.HasPrefix(k, "database.databases[")) && strings.HasSuffix(k, ".password")) ||
 		(strings.HasPrefix(k, "files[") && strings.HasSuffix(k, ".content"))
 }
 

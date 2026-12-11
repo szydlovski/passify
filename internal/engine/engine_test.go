@@ -116,7 +116,7 @@ func TestResolveEnvReferences(t *testing.T) {
 	}
 	envs, _ := st.Environments(ctx, p.ID)
 	envID := envs[0].ID
-	db := &spec.Service{Kind: spec.KindPostgres, Postgres: &spec.Postgres{Version: "17", Password: "p@ss/word",
+	db := &spec.Service{Kind: spec.KindPostgres, Postgres: &spec.DB{Version: "17", Password: "p@ss/word",
 		Databases: []spec.Database{{Name: "crm", User: "crm", Password: "c"}}}}
 	db.Normalize("db")
 	if _, err := st.CreateService(ctx, envID, "db", "test", db); err != nil {

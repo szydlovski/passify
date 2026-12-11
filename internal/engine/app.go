@@ -31,7 +31,7 @@ func DeploySteps(sp *spec.Service) []string {
 			s = append([]string{"Fetch source"}, s...)
 		}
 		return s
-	case sp.Kind == spec.KindPostgres && sp.Postgres != nil && len(sp.Postgres.Databases) > 0:
+	case sp.Kind == spec.KindDatabase && sp.Database != nil && len(sp.Database.Databases) > 0:
 		return []string{"Pull image", "Stop old container", "Start new container", "Health check", "Create databases", "Switch traffic", "Remove old container"}
 	case sp.Stateful():
 		return []string{"Pull image", "Stop old container", "Start new container", "Health check", "Switch traffic", "Remove old container"}
@@ -73,8 +73,8 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	default:
 		rep.Step("Pull image")
 		image = sp.Image
-		if sp.Kind == spec.KindPostgres {
-			image = "postgres:" + sp.Postgres.Version
+		if sp.Kind == spec.KindDatabase {
+			image = sp.Database.Image()
 		}
 		w := rep.Writer()
 		err := e.pull(ctx, image, w)
@@ -118,10 +118,10 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		return e.recover(ctx, rep, sp, old, name, err)
 	}
 
-	// Extra Postgres databases and their owners.
-	if sp.Kind == spec.KindPostgres && len(sp.Postgres.Databases) > 0 {
+	// Extra databases and their owners.
+	if sp.Kind == spec.KindDatabase && len(sp.Database.Databases) > 0 {
 		rep.Step("Create databases")
-		if err := e.ensureDatabases(ctx, rep, name, sp.Postgres); err != nil {
+		if err := e.ensureDatabases(ctx, rep, name, sp.Database); err != nil {
 			e.tailLogs(ctx, rep, name, 20)
 			return e.recover(ctx, rep, sp, old, name, err)
 		}
@@ -182,13 +182,8 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 		env[k] = v
 	}
 	cfg := &container.Config{Image: image, Labels: containerLabels(s, rev), Cmd: sp.Command}
-	if sp.Kind == spec.KindPostgres {
-		p := sp.Postgres
-		env["POSTGRES_USER"], env["POSTGRES_PASSWORD"], env["POSTGRES_DB"] = p.User, p.Password, p.Database
-		cfg.Healthcheck = &container.HealthConfig{
-			Test:     []string{"CMD-SHELL", "pg_isready -h 127.0.0.1 -U " + p.User + " -d " + p.Database},
-			Interval: 2 * time.Second, Timeout: 3 * time.Second, Retries: 30, StartPeriod: 2 * time.Second,
-		}
+	if sp.Kind == spec.KindDatabase && sp.Database != nil {
+		dbContainer(sp.Database, env, cfg)
 	}
 	for _, k := range sortedKeys(env) {
 		cfg.Env = append(cfg.Env, k+"="+env[k])

@@ -1,7 +1,7 @@
 // Shared variables of an environment: one place for values several
 // services need (an OIDC issuer, a NATS URL). Services refer to them as
 // ${{env.NAME}}; other services are reachable as ${{name.host}}, and
-// Postgres connection strings as ${{db.url}} or ${{db.<database>.url}}.
+// database connection strings as ${{db.url}} or ${{db.<database>.url}}.
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -111,9 +111,9 @@ function ReferenceGuide({ services }: { services: Service[] }) {
   const rows: { ref: string; what: string; svc: Service }[] = [];
   for (const s of services) {
     rows.push({ ref: `${s.name}.host`, what: "its name on this environment's network", svc: s });
-    if (s.kind === "postgres" && s.spec?.postgres) {
-      const p = s.spec.postgres;
-      rows.push({ ref: `${s.name}.url`, what: `connection URL as ${p.user ?? "postgres"} to ${p.database ?? s.name}`, svc: s });
+    if (s.kind === "database" && s.spec?.database) {
+      const p = s.spec.database;
+      rows.push({ ref: `${s.name}.url`, what: p.engine === "redis" ? "connection URL" : `connection URL as ${p.user} to ${p.database ?? s.name}`, svc: s });
       for (const d of p.databases ?? []) rows.push({ ref: `${s.name}.${d.name}.url`, what: `connection URL as ${d.user ?? d.name} to ${d.name}`, svc: s });
     }
   }
@@ -127,7 +127,7 @@ function ReferenceGuide({ services }: { services: Service[] }) {
       <div className="card-title">References</div>
       <div className="muted" style={{ fontSize: 13 }}>
         Put these in a service's variables instead of copying values. They're filled in when the service deploys, so a changed password or name reaches every service on its next deploy.
-        Postgres references also have <span className="mono">.user</span>, <span className="mono">.password</span>, <span className="mono">.name</span> and <span className="mono">.port</span>.
+        Database references also have <span className="mono">.user</span>, <span className="mono">.password</span>, <span className="mono">.name</span> and <span className="mono">.port</span>.
       </div>
       <table className="t">
         <tbody>

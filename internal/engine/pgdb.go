@@ -18,7 +18,7 @@ import (
 // sets the owner's password to the one in the spec. It is safe to run on
 // every deploy. Names and passwords reach psql as variables, never as SQL
 // text, so quoting is psql's job.
-func (e *Engine) ensureDatabases(ctx context.Context, rep *ops.Reporter, ctr string, p *spec.Postgres) error {
+func (e *Engine) ensurePGDatabases(ctx context.Context, rep *ops.Reporter, ctr string, p *spec.DB) error {
 	const script = `SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'u', :'pw') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'u') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'u', :'pw') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'d', :'u') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'d') \gexec

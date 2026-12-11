@@ -35,7 +35,7 @@ export function Shell() {
     "/projects": projects.data ? { text: String(projects.data.length) } : undefined,
     "/deployments": live ? { text: `${live} live`, live: true } : undefined,
     "/domains": routes.data ? { text: String(new Set(routes.data.map((r) => r.host)).size) } : undefined,
-    "/databases": { text: String(svcs.filter((s) => s.kind === "postgres").length) },
+    "/databases": { text: String(svcs.filter((s) => s.kind === "database").length) },
   };
   // The project tree lives under Projects, so keep that view lit inside it.
   const inProject = loc.pathname.startsWith("/p/");

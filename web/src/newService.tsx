@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, type Detection, type Service, type Spec } from "./api";
-import { describeError, Dialog, useToast } from "./ui";
+import { api, type Detection, type Engine, type Service, type Spec } from "./api";
+import { describeError, Dialog, ENGINE, useToast } from "./ui";
 import { DNSHint } from "./dns";
 import { RepoPicker } from "./repoPicker";
 import { EnvEditor } from "./envEditor";
@@ -9,7 +9,7 @@ import { EnvEditor } from "./envEditor";
 export { parseEnv } from "./envEditor";
 
 // ---------- what can be made ----------
-type Source = "github" | "image" | "compose" | "postgres" | `preset:${string}`;
+type Source = "github" | "image" | "compose" | "database" | `preset:${string}`;
 
 type Preset = {
   id: string; title: string; sub: string; name: string; image: string;
@@ -18,7 +18,6 @@ type Preset = {
 // Presets are well-known images with the settings they need. They become an
 // ordinary image service, editable afterwards like any other.
 const PRESETS: Preset[] = [
-  { id: "redis", title: "Redis", sub: "Cache and queues, with persistence", name: "redis", image: "redis:8-alpine", volume: "/data", command: ["redis-server", "--appendonly", "yes"] },
   { id: "uptime-kuma", title: "Uptime Kuma", sub: "Uptime monitoring", name: "uptime", image: "louislam/uptime-kuma:2", port: 3001, volume: "/app/data" },
   { id: "n8n", title: "n8n", sub: "Workflow automation", name: "n8n", image: "docker.n8n.io/n8nio/n8n:latest", port: 5678, volume: "/home/node/.n8n" },
   { id: "adminer", title: "Adminer", sub: "Database admin in the browser", name: "adminer", image: "adminer:latest", port: 8080 },
@@ -28,8 +27,22 @@ const SOURCES: { id: Source; title: string; sub: string }[] = [
   { id: "github", title: "GitHub repository", sub: "Built from its Dockerfile, redeployed on push" },
   { id: "image", title: "Docker image", sub: "Run a published image as it is" },
   { id: "compose", title: "Compose stack", sub: "Several containers from one compose file" },
-  { id: "postgres", title: "Postgres", sub: "Database with a volume and a generated password" },
+  { id: "database", title: "Database", sub: "Postgres, MySQL, MariaDB or Redis, with a volume and a generated password" },
 ];
+
+// Image tags offered per engine, newest first.
+const ENGINE_VERSIONS: Record<Engine, string[]> = {
+  postgres: ["18-alpine", "17-alpine", "16-alpine"],
+  mysql: ["8.4", "9"],
+  mariadb: ["11", "10.11"],
+  redis: ["8-alpine", "7-alpine"],
+};
+const ENGINE_SUB: Record<Engine, string> = {
+  postgres: "Extra databases, pg_dump backups",
+  mysql: "Extra databases, mysqldump backups",
+  mariadb: "Extra databases, dump backups",
+  redis: "Cache and queues, with persistence",
+};
 
 const FRAMEWORK: Record<string, string> = {
   nextjs: "Next.js", nuxt: "Nuxt", sveltekit: "SvelteKit", astro: "Astro", remix: "React Router", vite: "Vite",
@@ -127,7 +140,8 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [dockerfile, setDockerfile] = useState("Dockerfile");
   const [target, setTarget] = useState("");
   const [image, setImage] = useState("");
-  const [pgVersion, setPgVersion] = useState("17-alpine");
+  const [engine, setEngine] = useState<Engine>("postgres");
+  const [dbVersion, setDbVersion] = useState(ENGINE_VERSIONS.postgres[0]);
   const [composeMode, setComposeMode] = useState<"repo" | "inline">("repo");
   const [composePath, setComposePath] = useState("docker-compose.yml");
   const [composeInline, setComposeInline] = useState("");
@@ -146,7 +160,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
 
   const preset = src?.startsWith("preset:") ? PRESETS.find((p) => `preset:${p.id}` === src) : undefined;
   const fromRepo = src === "github" || (src === "compose" && composeMode === "repo");
-  const steps = ["Source", ...(src === "postgres" || preset ? [] : ["Details"]), "Settings"];
+  const steps = ["Source", ...(src === "database" || preset ? [] : ["Details"]), "Settings"];
   const last = steps.length - 1;
   const at = steps[step];
 
@@ -178,7 +192,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     setError(null);
     const p = s.startsWith("preset:") ? PRESETS.find((x) => `preset:${x.id}` === s) : undefined;
     if (p) { suggestName(p.name); setPort(p.port ? String(p.port) : ""); setImage(p.image); }
-    else if (s === "postgres") suggestName("db");
+    else if (s === "database") suggestName("db");
     else if (s === "image") setPort("");
     setStep(1);
   };
@@ -192,15 +206,15 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       if (host.trim() && preset.port) sp.domains = [{ host: host.trim().toLowerCase(), port: Number(port) || preset.port, ...(isLocal(host) ? { https: false } : {}) }];
       return sp;
     }
-    const kind = src === "postgres" ? "postgres" : src === "compose" ? "compose" : "app";
+    const kind = src === "database" ? "database" : src === "compose" ? "compose" : "app";
     const sp: Spec = { kind };
     if (Object.keys(env).length) sp.env = env;
     if (fromRepo) { sp.git = { repo: repo.trim(), branch: branch.trim() || "main" }; sp.autoDeploy = autoDeploy; }
     if (src === "github") sp.build = { dockerfile: dockerfile.trim() || "Dockerfile", ...(target.trim() ? { target: target.trim() } : {}) };
     if (src === "image") sp.image = image.trim();
-    if (src === "postgres") sp.postgres = { version: pgVersion };
+    if (src === "database") sp.database = { engine, version: dbVersion };
     if (src === "compose") sp.compose = composeMode === "repo" ? { path: composePath.trim() } : { inline: composeInline };
-    if (host.trim() && src !== "postgres") {
+    if (host.trim() && src !== "database") {
       sp.domains = [{
         host: host.trim().toLowerCase(), port: Number(port) || 80,
         ...(src === "compose" && composeTarget.trim() ? { target: composeTarget.trim() } : {}),
@@ -412,23 +426,31 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       {at === "Settings" && (
         <>
           {preset && <div className="muted" style={{ fontSize: 13 }}><b style={{ color: "var(--text)" }}>{preset.title}</b> · <span className="mono">{preset.image}</span>{preset.volume ? <> · data kept in a volume at <span className="mono">{preset.volume}</span></> : ""}</div>}
-          {src === "postgres" && (
-            <label className="field"><span>Version</span>
-              <select className="select" value={pgVersion} onChange={(e) => setPgVersion(e.target.value)}>
-                <option value="18-alpine">18</option>
-                <option value="17-alpine">17</option>
-                <option value="16-alpine">16</option>
-              </select>
-              <small>A password is generated. The connection string appears on the service page.</small>
-            </label>
+          {src === "database" && (
+            <>
+              <div className="preset-grid">
+                {(Object.keys(ENGINE_VERSIONS) as Engine[]).map((en) => (
+                  <button key={en} type="button" className={"choice sm" + (engine === en ? " on" : "")}
+                    onClick={() => { setEngine(en); setDbVersion(ENGINE_VERSIONS[en][0]); if (!name || name === "db" || name === "redis") suggestName(en === "redis" ? "redis" : "db"); }}>
+                    <b>{ENGINE[en]}</b><span>{ENGINE_SUB[en]}</span>
+                  </button>
+                ))}
+              </div>
+              <label className="field"><span>Version</span>
+                <select className="select" value={dbVersion} onChange={(e) => setDbVersion(e.target.value)}>
+                  {ENGINE_VERSIONS[engine].map((v) => <option key={v} value={v}>{v.replace(/-alpine$/, "")}</option>)}
+                </select>
+                <small>A password is generated. Other services connect with <span className="mono">{"${{"}{name || "db"}.url{"}}"}</span>.</small>
+              </label>
+            </>
           )}
           <label className="field"><span>Name</span>
-            <input className="input" value={name} autoFocus placeholder={src === "postgres" ? "db" : "web"}
+            <input className="input" value={name} autoFocus placeholder={src === "database" ? "db" : "web"}
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
             <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>
           </label>
 
-          {src !== "postgres" && (!preset || preset.port) && (
+          {src !== "database" && (!preset || preset.port) && (
             <div className="row">
               <label className="field" style={{ flex: 3 }}><span>Domain <span className="faint">(optional)</span></span>
                 <input className="input" value={host} placeholder={`${name || "app"}.example.com`} onChange={(e) => setHost(e.target.value)} />
@@ -445,7 +467,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
             </div>
           )}
 
-          {src !== "postgres" && (
+          {src !== "database" && (
             <div className="field"><span>Variables <span className="faint">(optional)</span></span>
               <EnvEditor value={env} onChange={setEnv} />
             </div>

@@ -5,6 +5,7 @@ import { api, ApiError, streamLogs, type Domain, type PgDatabase, type Plan, typ
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
   repoName, sourceLine, StatusPill, Steps, useConfirm, useDomainHref, useOperation, useTick, useToast,
+  ENGINE, ENGINE_PORT,
 } from "../ui";
 import { versionOf } from "./project";
 import { DNSPill, managedZone, TakeOver, useDNS } from "../dns";
@@ -54,14 +55,14 @@ function fromDraft(d: Draft): Spec {
     });
     if (!out.files.length) delete out.files;
   }
-  if (out.postgres?.databases) {
-    const dbs = out.postgres.databases.filter((d) => d.name.trim()).map((d) => {
+  if (out.database?.databases) {
+    const dbs = out.database.databases.filter((d) => d.name.trim()).map((d) => {
       const o = { ...d, name: d.name.trim() };
       if (!o.user?.trim()) delete o.user;
       return o;
     });
-    out.postgres = { ...out.postgres, databases: dbs.length ? dbs : undefined };
-    if (!dbs.length) delete out.postgres.databases;
+    out.database = { ...out.database, databases: dbs.length ? dbs : undefined };
+    if (!dbs.length) delete out.database.databases;
   }
   if (out.build) {
     if (out.build.args && !Object.keys(out.build.args).length) delete out.build.args;
@@ -123,9 +124,9 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false };
 
   const configTabs: [string, string, boolean][] = [
-    ["domains", "Domains", s.kind !== "postgres"],
+    ["domains", "Domains", s.kind !== "database"],
     ["variables", "Variables", true],
-    ["databases", "Databases", s.kind === "postgres"],
+    ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", true],
     ["compose", "Compose file", s.kind === "compose"],
     ["settings", "Settings", true],
@@ -137,10 +138,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       case "domains": return stable(a.domains) !== stable(b.domains);
       case "variables": return stable(a.env ?? {}) !== stable(b.env ?? {});
       case "volumes": return stable([a.volumes, a.files]) !== stable([b.volumes, b.files]);
-      case "databases": return stable(a.postgres?.databases) !== stable(b.postgres?.databases);
+      case "databases": return stable(a.database?.databases) !== stable(b.database?.databases);
       case "compose": return stable(a.compose) !== stable(b.compose);
       default: {
-        const strip = (x: Spec) => stable({ ...x, domains: 0, env: 0, volumes: 0, files: 0, compose: 0, postgres: x.postgres ? { ...x.postgres, databases: 0 } : 0 });
+        const strip = (x: Spec) => stable({ ...x, domains: 0, env: 0, volumes: 0, files: 0, compose: 0, database: x.database ? { ...x.database, databases: 0 } : 0 });
         return strip(a) !== strip(b);
       }
     }
@@ -165,7 +166,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
           </div>
           <div className="mono muted" style={{ fontSize: 12 }}>
             {sourceLine(s)}
-            {(s.kind === "postgres" || s.spec?.git) && ` · ${versionOf(s)}`}
+            {(s.kind === "database" || s.spec?.git) && ` · ${versionOf(s)}`}
             {s.deployedRevision ? ` · r${s.deployedRevision}` : " · not deployed"}
           </div>
         </div>
@@ -184,7 +185,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 <ActionButton label="Stop" busyLabel="Stopping" kind="stop" service={s} run={() => api.action(s.id, "stop")}
                   confirm={{ title: `Stop ${s.name}?`, body: <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> }} />
               )}
-              {s.kind !== "postgres" && <RebuildButton s={s} />}
+              {s.kind !== "database" && <RebuildButton s={s} />}
             </>
           )}
           <DeployButton s={s} />
@@ -349,7 +350,7 @@ function Overview({ s }: { s: Service }) {
   return (
     <div className="columns">
       <div className="col-main">
-        {s.kind !== "postgres" && (
+        {s.kind !== "database" && (
           <div className="card card-pad">
             <div className="card-head">
               <div className="card-title">Domains</div>
@@ -390,7 +391,7 @@ function Overview({ s }: { s: Service }) {
             <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
             <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
             <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
-            <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "postgres" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>
+            <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "database" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>
           </dl>
         </div>
       </div>
@@ -679,7 +680,7 @@ function VariablesTab({ s, e }: { s: Service; e: Edit }) {
       <div className="card card-pad">
         <EnvEditor value={e.draft.env ?? {}} onChange={(env) => e.set((d) => ({ ...d, env }))}
           note={s.kind === "compose" ? "Written to a .env file next to the compose file, so ${NAME} references in it work." :
-            s.kind === "postgres" ? "Passed to the Postgres container, next to the database settings." :
+            s.kind === "database" ? "Passed to the database container, next to its own settings." :
               "Available to the app at runtime. Variables the build needs go under Settings → Build arguments."} />
         <div className="muted" style={{ fontSize: 12 }}>
           A value can point at a <Link to={`/p/${s.project}/${s.environment}?tab=variables`}>shared variable</Link> as <span className="mono">{"${{env.NAME}}"}</span>,
@@ -711,14 +712,15 @@ function VariablesTab({ s, e }: { s: Service; e: Edit }) {
   );
 }
 
-// ---------- databases (postgres) ----------
+// ---------- databases ----------
 function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
   const toast = useToast();
-  const p = e.draft.postgres ?? { version: "" };
+  const p = e.draft.database ?? { engine: "postgres" as const, version: "" };
   const dbs = p.databases ?? [];
-  const saved = new Set((s.spec?.postgres?.databases ?? []).map((d) => d.name));
+  const redis = p.engine === "redis";
+  const saved = new Set((s.spec?.database?.databases ?? []).map((d) => d.name));
   const setDb = (i: number, patch: Partial<PgDatabase>) =>
-    e.set((d) => ({ ...d, postgres: { ...d.postgres!, databases: (d.postgres?.databases ?? []).map((x, j) => (j === i ? { ...x, ...patch } : x)) } }));
+    e.set((d) => ({ ...d, database: { ...d.database!, databases: (d.database?.databases ?? []).map((x, j) => (j === i ? { ...x, ...patch } : x)) } }));
   const copy = (t: string) => { navigator.clipboard.writeText(t); toast({ title: "Copied", body: t }); };
   const refRow = (r: string, what: string) => (
     <span className="ref-row"><span className="mono">{`\${{${r}}}`}</span> <span className="muted">{what}</span>
@@ -729,19 +731,22 @@ function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
       <div className="card card-pad">
         <div className="card-title">Server</div>
         <div className="kv2">
-          <span>Host</span><span className="mono">{s.name}:5432 <span className="muted">(inside {s.environment})</span></span>
-          <span>Admin user</span><span className="mono">{p.user ?? "postgres"}</span>
-          <span>Main database</span><span className="mono">{p.database ?? s.name.replace(/-/g, "_")}</span>
+          <span>Engine</span><span>{ENGINE[p.engine ?? "postgres"]} {p.version}</span>
+          <span>Host</span><span className="mono">{s.name}:{ENGINE_PORT[p.engine ?? "postgres"]} <span className="muted">(inside {s.environment})</span></span>
+          {redis ? null : <>
+            <span>Admin user</span><span className="mono">{p.user ?? (p.engine === "postgres" ? "postgres" : "root")}</span>
+            <span>Main database</span><span className="mono">{p.database ?? s.name.replace(/-/g, "_")}</span>
+          </>}
         </div>
-        {refRow(`${s.name}.url`, "admin connection URL")}
+        {refRow(`${s.name}.url`, redis ? "connection URL" : "admin connection URL")}
       </div>
-      <div className="card card-pad">
+      {!redis && <div className="card card-pad">
         <div className="card-head">
           <div>
             <div className="card-title">Databases</div>
             <div className="muted" style={{ fontSize: 13 }}>Each gets its own owner and generated password. Passify creates missing ones on every deploy and never drops one: removing it here only stops managing it.</div>
           </div>
-          <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, postgres: { ...d.postgres!, databases: [...(d.postgres?.databases ?? []), { name: "" }] } }))}>
+          <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, database: { ...d.database!, databases: [...(d.database?.databases ?? []), { name: "" }] } }))}>
             <Icon name="plus" size={13} /> Add database</button>
         </div>
         {dbs.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Only the main database. Add one per app that shares this server.</div>}
@@ -753,14 +758,14 @@ function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
               <label className="field"><span>Owner <span className="faint">(default: same name)</span></span>
                 <input className="input mono" value={d.user ?? ""} placeholder={d.name || "app"} onChange={(ev) => setDb(i, { user: ev.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") || undefined })} /></label>
               <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove database" title="Stop managing"
-                onClick={() => e.set((x) => ({ ...x, postgres: { ...x.postgres!, databases: (x.postgres?.databases ?? []).filter((_, j) => j !== i) } }))}><Icon name="x" size={15} /></button>
+                onClick={() => e.set((x) => ({ ...x, database: { ...x.database!, databases: (x.database?.databases ?? []).filter((_, j) => j !== i) } }))}><Icon name="x" size={15} /></button>
             </div>
             {d.name && (saved.has(d.name)
               ? refRow(`${s.name}.${d.name}.url`, "connection URL for apps")
               : <span className="muted" style={{ fontSize: 12 }}>New: created with a generated password when you save and deploy.</span>)}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -823,7 +828,7 @@ function VolumesTab({ s, e }: { s: Service; e: Edit }) {
           <div className="card-title">Configured volumes</div>
           {editable && <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, volumes: [...(d.volumes ?? []), { name: "", target: "" }] }))}><Icon name="plus" size={13} /> Add volume</button>}
         </div>
-        {s.kind === "postgres" && <div className="muted" style={{ fontSize: 13 }}>Postgres keeps its data in a volume Passify creates and names for it. Deleting the service keeps it unless you choose otherwise.</div>}
+        {s.kind === "database" && <div className="muted" style={{ fontSize: 13 }}>The database keeps its data in a volume Passify creates and names for it. Deleting the service keeps it unless you choose otherwise.</div>}
         {s.kind === "compose" && <div className="muted" style={{ fontSize: 13 }}>Volumes come from the compose file's <span className="mono">volumes:</span> sections. Named volumes are kept across deploys.</div>}
         {editable && vols.length === 0 && <div className="muted" style={{ fontSize: 13 }}>None. Add one for anything the app must keep across deploys, such as uploads or a SQLite file.</div>}
         {editable && vols.map((v, i) => (
@@ -982,9 +987,9 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
           <label className="field"><span>Image</span>
             <input className="input mono" value={d.image ?? ""} onChange={(ev) => e.set((x) => ({ ...x, image: ev.target.value }))} placeholder="ghcr.io/owner/app:latest" /></label>
         )}
-        {s.kind === "postgres" && (
+        {s.kind === "database" && (
           <div className="muted" style={{ fontSize: 13 }}>
-            Postgres {d.postgres?.version}, database <span className="mono">{d.postgres?.database ?? "app"}</span>. Changing the major version needs a dump and restore, so it isn't offered here.
+            {ENGINE[d.database?.engine ?? "postgres"]} {d.database?.version}{d.database?.engine !== "redis" && <>, database <span className="mono">{d.database?.database ?? "app"}</span></>}. Changing the major version needs a dump and restore, so it isn't offered here.
           </div>
         )}
         {s.kind === "compose" && !d.git && <div className="muted" style={{ fontSize: 13 }}>Entered in Passify. Edit it under <Link to="../compose" relative="path">Compose file</Link>.</div>}
@@ -1111,7 +1116,7 @@ function RenameCard({ s }: { s: Service }) {
 function DangerZone({ s }: { s: Service }) {
   const [purge, setPurge] = useState(false);
   const nav = useNavigate();
-  const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "postgres" || s.kind === "compose";
+  const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "database" || s.kind === "compose";
   return (
     <div className="card card-pad" style={{ borderColor: "#3a2220" }}>
       <div className="card-title">Delete service</div>

@@ -3,9 +3,9 @@ package engine
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"passify/internal/spec"
@@ -17,7 +17,9 @@ import (
 //
 //	${{env.NAME}}                 a shared variable of the environment
 //	${{db.host}}                  another service's name on the network
-//	${{db.url}}                   a Postgres service's admin connection URL
+//	${{db.url}}                   a database's admin connection URL
+//	                              (postgres://, mysql:// or redis://;
+//	                              also as .DATABASE_URL / .REDIS_URL)
 //	${{db.crm.url}}               ...or one of its extra databases
 //	                              (also .user .password .name .host .port)
 //
@@ -93,10 +95,10 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	if len(parts) == 2 && parts[1] == "host" {
 		return host, nil
 	}
-	if sp.Kind != spec.KindPostgres || sp.Postgres == nil {
-		return "", fmt.Errorf("%s is not a Postgres service; only .host is available", parts[0])
+	if sp.Kind != spec.KindDatabase || sp.Database == nil {
+		return "", fmt.Errorf("%s is not a database; only .host is available", parts[0])
 	}
-	p := sp.Postgres
+	p := sp.Database
 	db, user, pass := p.Database, p.User, p.Password
 	field := ""
 	switch len(parts) {
@@ -116,10 +118,13 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	default:
 		return "", fmt.Errorf("unknown reference")
 	}
+	if !p.SQL() && (field == "user" || field == "name" || field == "database" || len(parts) == 3) {
+		return "", fmt.Errorf("%s runs Redis: use url, password, host or port", parts[0])
+	}
 	switch field {
-	case "url":
-		u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pass), Host: host + ":5432", Path: "/" + db}
-		return u.String(), nil
+	// The upper-case names are what Railway and similar platforms call them.
+	case "url", "DATABASE_URL", "REDIS_URL", "MYSQL_URL":
+		return p.URL(host, db, user, pass), nil
 	case "user":
 		return user, nil
 	case "password":
@@ -127,7 +132,7 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	case "name", "database":
 		return db, nil
 	case "port":
-		return "5432", nil
+		return strconv.Itoa(p.Port()), nil
 	}
 	return "", fmt.Errorf("unknown field %q (use url, user, password, name, host or port)", field)
 }

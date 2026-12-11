@@ -160,7 +160,7 @@ function ReferenceHint({ services }: { services: Service[] }) {
   return (
     <div className="muted" style={{ fontSize: 13 }}>
       Services also reach each other with references such as <span className="mono">{`\${{${services[0].name}.host}}`}</span>
-      {services.some((s) => s.kind === "postgres") && <> and <span className="mono">{`\${{${services.find((s) => s.kind === "postgres")!.name}.url}}`}</span></>}.
+      {services.some((s) => s.kind === "database") && <> and <span className="mono">{`\${{${services.find((s) => s.kind === "database")!.name}.url}}`}</span></>}.
     </div>
   );
 }

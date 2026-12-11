@@ -192,13 +192,18 @@ export function OpState({ op }: { op: Operation }) {
   );
 }
 
-export function kindBadge(s: Pick<Service, "kind">) {
-  return s.kind === "postgres" ? "PG" : s.kind === "compose" ? "YML" : "APP";
+export const ENGINE: Record<string, string> = { postgres: "Postgres", mysql: "MySQL", mariadb: "MariaDB", redis: "Redis" };
+export const ENGINE_PORT: Record<string, number> = { postgres: 5432, mysql: 3306, mariadb: 3306, redis: 6379 };
+const ENGINE_BADGE: Record<string, string> = { postgres: "PG", mysql: "MY", mariadb: "MDB", redis: "RDS" };
+
+export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] }) {
+  if (s.kind === "database") return ENGINE_BADGE[s.spec?.database?.engine ?? "postgres"] ?? "DB";
+  return s.kind === "compose" ? "YML" : "APP";
 }
 export function sourceLine(s: Service): string {
   const sp = s.spec;
-  if (!sp) return s.kind === "postgres" ? "Postgres" : s.kind === "compose" ? "Compose" : "App";
-  if (sp.kind === "postgres") return `Postgres ${sp.postgres?.version}`;
+  if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : "App";
+  if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
   if (sp.git) return `Dockerfile · ${repoName(sp.git.repo)}@${sp.git.branch}`;
   return `Image · ${sp.image}`;
