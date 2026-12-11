@@ -1,0 +1,543 @@
+// Package stack reads and writes passify.json, the stack file: a project's
+// services described in its repository. The file sets the fields it names
+// and nothing else, so what the panel adds (a custom domain, a variable
+// with a secret value) survives the next sync. Values of secrets never go
+// in the file: it names them as inputs, and services reference them as
+// ${{env.NAME}}.
+package stack
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"passify/internal/spec"
+)
+
+// FileName is where Passify looks for the stack file in a repository.
+const FileName = "passify.json"
+
+// SchemaURL is written into exported files so editors can complete them.
+const SchemaURL = "https://raw.githubusercontent.com/szydlovski/passify/main/docs/passify.schema.json"
+
+// File is a parsed stack file.
+type File struct {
+	Schema string `json:"$schema,omitempty"`
+	// Name is the project a folder deploys to with passify up, and a
+	// template's title.
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Inputs are shared variables a person (or Passify) fills in: never in
+	// the file, referenced by services as ${{env.NAME}}.
+	Inputs map[string]Input `json:"inputs,omitempty"`
+	// Services by name. Each is a service spec in the API's shape; only
+	// the fields it names are taken from the file.
+	Services map[string]json.RawMessage `json:"services"`
+}
+
+// Input is a required shared variable. In the file it is either a string
+// (where the value comes from) or {"description","generate"}.
+type Input struct {
+	Description string `json:"description,omitempty"`
+	// Generate fills a random secret when no value is given.
+	Generate bool `json:"generate,omitempty"`
+}
+
+func (in *Input) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*in = Input{Description: s}
+		return nil
+	}
+	type plain Input
+	var p plain
+	if err := strictUnmarshal(b, &p); err != nil {
+		return err
+	}
+	*in = Input(p)
+	return nil
+}
+
+func (in Input) MarshalJSON() ([]byte, error) {
+	if !in.Generate {
+		return json.Marshal(in.Description)
+	}
+	type plain Input
+	return json.Marshal(plain(in))
+}
+
+var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// specKeys are the JSON keys of spec.Service, the only ones a service in
+// the file may use.
+var specKeys = func() map[string]bool {
+	out := map[string]bool{}
+	t := reflect.TypeOf(spec.Service{})
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" && name != "postgres" {
+			out[name] = true
+		}
+	}
+	return out
+}()
+
+func strictUnmarshal(b []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+
+// Parse reads a stack file and checks its shape: names, known fields, and
+// that each service is a valid spec on its own (with a placeholder
+// repository where the file leaves it to the source).
+func Parse(b []byte) (*File, error) {
+	var f File
+	if err := strictUnmarshal(b, &f); err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
+	}
+	var errs []error
+	if len(f.Services) == 0 {
+		errs = append(errs, errors.New("services: name at least one service"))
+	}
+	for k := range f.Inputs {
+		if !varName.MatchString(k) {
+			errs = append(errs, fmt.Errorf("inputs: %q is not a variable name", k))
+		}
+	}
+	for _, name := range f.Names() {
+		if !spec.ValidName(name) {
+			errs = append(errs, fmt.Errorf("services: %q: use lowercase letters, digits and dashes", name))
+			continue
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(f.Services[name], &m); err != nil {
+			errs = append(errs, fmt.Errorf("services.%s: %w", name, err))
+			continue
+		}
+		for k := range m {
+			if !specKeys[k] {
+				errs = append(errs, fmt.Errorf("services.%s: unknown field %q", name, k))
+			}
+		}
+		sp, _, err := Overlay(nil, f.Services[name], Source{Repo: "placeholder/repo", Branch: "main"}, nil)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("services.%s: %w", name, err))
+			continue
+		}
+		sp.Normalize(name)
+		if err := sp.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("services.%s: %w", name, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// Names lists the services, databases first (others reference them), then
+// by name.
+func (f *File) Names() []string {
+	names := slices.Collect(maps.Keys(f.Services))
+	sort.Slice(names, func(i, j int) bool {
+		di, dj := f.kind(names[i]) == spec.KindDatabase, f.kind(names[j]) == spec.KindDatabase
+		if di != dj {
+			return di
+		}
+		return names[i] < names[j]
+	})
+	return names
+}
+
+func (f *File) kind(name string) spec.Kind {
+	var k struct {
+		Kind     spec.Kind       `json:"kind"`
+		Database json.RawMessage `json:"database"`
+	}
+	_ = json.Unmarshal(f.Services[name], &k)
+	if k.Kind == "" && k.Database != nil {
+		return spec.KindDatabase
+	}
+	return k.Kind
+}
+
+// Source is where the file's services build from: the repository and
+// branch the file was read at. Repo is "" for templates, whose services
+// run images.
+type Source struct {
+	Repo   string
+	Branch string
+}
+
+// Overlay applies one service of the file onto its current spec (nil for
+// a new service) and returns the result and the fields the file set. The
+// file's variables are merged by name; every other field it names
+// replaces the current one. mapHost, if set, rewrites custom hosts (a
+// preview gives them generated ones); a host it maps to "" becomes the
+// service's platform address.
+func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(string) string) (*spec.Service, []string, error) {
+	var file map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return nil, nil, err
+	}
+	base := map[string]json.RawMessage{}
+	if cur != nil {
+		b, _ := json.Marshal(cur)
+		if err := json.Unmarshal(b, &base); err != nil {
+			return nil, nil, err
+		}
+	}
+	fields := slices.Sorted(maps.Keys(file))
+	// Image and Git exclude each other: whichever the file names wins.
+	if _, ok := file["image"]; ok {
+		delete(base, "git")
+		delete(base, "build")
+	}
+	if _, ok := file["git"]; ok {
+		delete(base, "image")
+	}
+	if _, ok := file["build"]; ok {
+		delete(base, "image")
+	}
+	for k, v := range file {
+		if k != "env" {
+			base[k] = v
+			continue
+		}
+		var env map[string]string
+		if err := json.Unmarshal(v, &env); err != nil {
+			return nil, nil, fmt.Errorf("env: %w", err)
+		}
+		merged := map[string]string{}
+		if old, ok := base["env"]; ok {
+			_ = json.Unmarshal(old, &merged)
+		}
+		maps.Copy(merged, env)
+		base["env"], _ = json.Marshal(merged)
+	}
+	b, _ := json.Marshal(base)
+	var sp spec.Service
+	if err := json.Unmarshal(b, &sp); err != nil {
+		return nil, nil, err
+	}
+	sp.Upgrade()
+	if sp.Kind == "" {
+		sp.Kind = inferKind(&sp)
+	}
+	if cur != nil && cur.Kind != "" {
+		var fk spec.Service
+		_ = json.Unmarshal(raw, &fk)
+		k := fk.Kind
+		if k == "" && (fk.Database != nil || fk.Compose != nil || fk.Static != nil) {
+			k = inferKind(&fk)
+		}
+		if k == spec.KindPostgres {
+			k = spec.KindDatabase
+		}
+		if k != "" && k != cur.Kind || sp.Kind != cur.Kind {
+			return nil, nil, fmt.Errorf("kind cannot change from %s to %s: remove the service first", cur.Kind, firstKind(k, sp.Kind))
+		}
+		keepValues(cur, &sp)
+	}
+	// Code comes from where the file was read, unless it says otherwise.
+	if needsSource(&sp) {
+		if sp.Git == nil {
+			sp.Git = &spec.Git{}
+		}
+		if _, set := gitRepoSet(file); !set {
+			if src.Repo == "" {
+				return nil, nil, errors.New("builds from source, but there is no repository: link one, or deploy the folder with passify up")
+			}
+			sp.Git.Repo, sp.Git.Branch = src.Repo, src.Branch
+			if !slices.Contains(fields, "git") {
+				fields = append(fields, "git")
+				sort.Strings(fields)
+			}
+		}
+	}
+	if mapHost != nil {
+		var ds []spec.Domain
+		for _, d := range sp.Domains {
+			if !d.Platform() {
+				d.Host = mapHost(d.Host)
+				if d.Host == "" {
+					d.HTTPS, d.Proxied = nil, false
+				}
+			}
+			ds = append(ds, d)
+		}
+		sp.Domains = dedupeDomains(ds)
+	}
+	return &sp, fields, nil
+}
+
+// dedupeDomains drops a domain that routes the same host and paths as an
+// earlier one, which mapping hosts can produce.
+func dedupeDomains(ds []spec.Domain) []spec.Domain {
+	seen := map[string]bool{}
+	var out []spec.Domain
+	for _, d := range ds {
+		k := d.Host + " " + strings.Join(d.Paths, ",")
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+func firstKind(a, b spec.Kind) spec.Kind {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// keepValues carries over what the file never holds: database passwords
+// and build secrets.
+func keepValues(cur, sp *spec.Service) {
+	if cur.Build != nil && sp.Build != nil && sp.Build.Secrets == nil {
+		sp.Build.Secrets = cur.Build.Secrets
+	}
+	if cur.Database == nil || sp.Database == nil {
+		return
+	}
+	if sp.Database.Password == "" {
+		sp.Database.Password = cur.Database.Password
+	}
+	for i := range sp.Database.Databases {
+		d := &sp.Database.Databases[i]
+		for _, o := range cur.Database.Databases {
+			if o.Name == d.Name && d.Password == "" {
+				d.Password = o.Password
+			}
+		}
+	}
+}
+
+func gitRepoSet(file map[string]json.RawMessage) (string, bool) {
+	raw, ok := file["git"]
+	if !ok {
+		return "", false
+	}
+	var g struct {
+		Repo string `json:"repo"`
+	}
+	_ = json.Unmarshal(raw, &g)
+	return g.Repo, g.Repo != ""
+}
+
+func inferKind(sp *spec.Service) spec.Kind {
+	switch {
+	case sp.Database != nil:
+		return spec.KindDatabase
+	case sp.Compose != nil:
+		return spec.KindCompose
+	case sp.Static != nil:
+		return spec.KindStatic
+	}
+	return spec.KindApp
+}
+
+// needsSource reports whether the service builds or reads files from a
+// repository.
+func needsSource(sp *spec.Service) bool {
+	switch sp.Kind {
+	case spec.KindApp:
+		return sp.Image == ""
+	case spec.KindStatic:
+		return true
+	case spec.KindCompose:
+		return sp.Compose != nil && sp.Compose.Path != ""
+	}
+	return false
+}
+
+// Named is one service of an environment, for Export.
+type Named struct {
+	Name string
+	Spec *spec.Service
+}
+
+// Export writes a stack file from what an environment runs. The
+// repository most services build from is left out (it is wherever the
+// file lives). Values never go in: database passwords, build secrets,
+// secret files and variables that hold a value rather than a reference
+// stay in Passify, and notes says which.
+func Export(name string, svcs []Named, inputs map[string]string) (*File, []string) {
+	f := &File{Schema: SchemaURL, Name: name, Services: map[string]json.RawMessage{}}
+	if len(inputs) > 0 {
+		f.Inputs = map[string]Input{}
+		for k, d := range inputs {
+			f.Inputs[k] = Input{Description: d}
+		}
+	}
+	primary := primaryRepo(svcs)
+	var notes []string
+	for _, n := range svcs {
+		if n.Spec == nil {
+			continue
+		}
+		b, _ := json.Marshal(n.Spec)
+		var sp spec.Service
+		_ = json.Unmarshal(b, &sp) // a deep copy
+		var kept []string
+		sp.Env, kept = refsOnly(sp.Env)
+		if len(kept) > 0 {
+			notes = append(notes, fmt.Sprintf("%s: %s hold values, not references; they stay in Passify", n.Name, strings.Join(kept, ", ")))
+		}
+		if sp.Git != nil {
+			if sameRepo(sp.Git.Repo, primary) {
+				if len(sp.Git.WatchPaths) > 0 {
+					sp.Git = &spec.Git{WatchPaths: sp.Git.WatchPaths}
+				} else {
+					sp.Git = nil
+				}
+			}
+		}
+		if b := sp.Build; b != nil {
+			if b.Dockerfile == "Dockerfile" {
+				b.Dockerfile = ""
+			}
+			if b.Context == "." {
+				b.Context = ""
+			}
+			var args []string
+			b.Args, args = refsOnly(b.Args)
+			if len(args) > 0 {
+				notes = append(notes, fmt.Sprintf("%s: build arguments %s stay in Passify", n.Name, strings.Join(args, ", ")))
+			}
+			if len(b.Secrets) > 0 {
+				notes = append(notes, fmt.Sprintf("%s: build secrets %s stay in Passify", n.Name, strings.Join(slices.Sorted(maps.Keys(b.Secrets)), ", ")))
+				b.Secrets = nil
+			}
+			if reflect.ValueOf(*b).IsZero() {
+				sp.Build = nil
+			}
+		}
+		if db := sp.Database; db != nil {
+			db.Password = ""
+			for i := range db.Databases {
+				db.Databases[i].Password = ""
+				if db.Databases[i].User == db.Databases[i].Name {
+					db.Databases[i].User = ""
+				}
+			}
+			if db.Database == strings.ReplaceAll(n.Name, "-", "_") {
+				db.Database = ""
+			}
+			if db.User == "postgres" && db.Engine == spec.EnginePostgres || db.User == "root" && db.Engine != spec.EnginePostgres {
+				db.User = ""
+			}
+			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == "data" && sp.Volumes[0].Target == db.DataDir() {
+				sp.Volumes = nil
+			}
+		}
+		var files []spec.File
+		for _, fl := range sp.Files {
+			if fl.Secret {
+				notes = append(notes, fmt.Sprintf("%s: secret file %s stays in Passify", n.Name, fl.Target))
+				continue
+			}
+			files = append(files, fl)
+		}
+		sp.Files = files
+		if sp.Kind == spec.KindStatic {
+			for i := range sp.Domains {
+				if sp.Domains[i].Port == 80 {
+					sp.Domains[i].Port = 0
+				}
+			}
+			if sp.Static != nil && reflect.ValueOf(*sp.Static).IsZero() {
+				sp.Static = &spec.Static{}
+			}
+		}
+		out, _ := json.Marshal(sp)
+		f.Services[n.Name] = out
+	}
+	sort.Strings(notes)
+	return f, notes
+}
+
+// Marshal writes the file as people read it: indented, keys in a stable
+// order.
+func (f *File) Marshal() []byte {
+	svcs := map[string]any{}
+	for k, v := range f.Services {
+		var m map[string]any
+		_ = json.Unmarshal(v, &m)
+		svcs[k] = m
+	}
+	out := map[string]any{"services": svcs}
+	if f.Schema != "" {
+		out["$schema"] = f.Schema
+	}
+	if f.Name != "" {
+		out["name"] = f.Name
+	}
+	if f.Description != "" {
+		out["description"] = f.Description
+	}
+	if len(f.Inputs) > 0 {
+		out["inputs"] = f.Inputs
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(out)
+	return buf.Bytes()
+}
+
+func refsOnly(env map[string]string) (map[string]string, []string) {
+	var kept []string
+	out := map[string]string{}
+	for k, v := range env {
+		if strings.Contains(v, "${{") {
+			out[k] = v
+		} else {
+			kept = append(kept, k)
+		}
+	}
+	sort.Strings(kept)
+	if len(out) == 0 {
+		out = nil
+	}
+	return out, kept
+}
+
+func primaryRepo(svcs []Named) string {
+	count := map[string]int{}
+	best := ""
+	for _, n := range svcs {
+		if n.Spec == nil || n.Spec.Git == nil {
+			continue
+		}
+		r := NormRepo(n.Spec.Git.Repo)
+		count[r]++
+		if count[r] > count[best] || count[r] == count[best] && r < best {
+			best = r
+		}
+	}
+	return best
+}
+
+// NormRepo turns https://github.com/Owner/Name.git into owner/name.
+func NormRepo(r string) string {
+	r = strings.TrimSpace(r)
+	for _, p := range []string{"https://", "http://", "github.com/"} {
+		r = strings.TrimPrefix(r, p)
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(r, "/"), ".git"))
+}
+
+func sameRepo(a, b string) bool { return a != "" && NormRepo(a) == NormRepo(b) }

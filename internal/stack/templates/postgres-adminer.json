@@ -1,0 +1,15 @@
+{
+  "name": "Postgres + Adminer",
+  "description": "A Postgres 17 database and Adminer, a small web page to browse and edit it.",
+  "services": {
+    "db": {
+      "kind": "database",
+      "database": { "engine": "postgres", "version": "17" }
+    },
+    "adminer": {
+      "image": "adminer:5",
+      "env": { "ADMINER_DEFAULT_SERVER": "${{db.host}}" },
+      "domains": [{ "host": "", "port": 8080 }]
+    }
+  }
+}

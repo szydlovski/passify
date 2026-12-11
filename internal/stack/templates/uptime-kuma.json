@@ -1,0 +1,12 @@
+{
+  "name": "Uptime Kuma",
+  "description": "Uptime monitoring with status pages and notifications. Data stays in a volume.",
+  "services": {
+    "kuma": {
+      "image": "louislam/uptime-kuma:2",
+      "volumes": [{ "name": "data", "target": "/app/data" }],
+      "domains": [{ "host": "", "port": 3001 }],
+      "health": { "timeout": 120 }
+    }
+  }
+}

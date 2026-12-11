@@ -1,0 +1,29 @@
+{
+  "name": "n8n",
+  "description": "Workflow automation with webhooks, on Postgres.",
+  "inputs": {
+    "N8N_ENCRYPTION_KEY": { "description": "Key n8n encrypts saved credentials with; keep it if you move the data", "generate": true }
+  },
+  "services": {
+    "db": {
+      "kind": "database",
+      "database": { "engine": "postgres", "version": "17", "database": "n8n" }
+    },
+    "n8n": {
+      "image": "n8nio/n8n:stable",
+      "env": {
+        "DB_TYPE": "postgresdb",
+        "DB_POSTGRESDB_HOST": "${{db.host}}",
+        "DB_POSTGRESDB_DATABASE": "${{db.name}}",
+        "DB_POSTGRESDB_USER": "${{db.user}}",
+        "DB_POSTGRESDB_PASSWORD": "${{db.password}}",
+        "N8N_ENCRYPTION_KEY": "${{env.N8N_ENCRYPTION_KEY}}",
+        "WEBHOOK_URL": "${{n8n.url}}",
+        "N8N_PROXY_HOPS": "1"
+      },
+      "volumes": [{ "name": "data", "target": "/home/node/.n8n" }],
+      "domains": [{ "host": "", "port": 5678 }],
+      "health": { "path": "/healthz", "timeout": 180 }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "Umami",
+  "description": "Privacy-friendly website analytics, with its own Postgres database.",
+  "inputs": {
+    "APP_SECRET": { "description": "Random secret Umami signs sessions with", "generate": true }
+  },
+  "services": {
+    "db": {
+      "kind": "database",
+      "database": { "engine": "postgres", "version": "17", "database": "umami" }
+    },
+    "umami": {
+      "image": "ghcr.io/umami-software/umami:latest",
+      "env": {
+        "DATABASE_URL": "${{db.url}}",
+        "APP_SECRET": "${{env.APP_SECRET}}"
+      },
+      "domains": [{ "host": "", "port": 3000 }],
+      "health": { "path": "/api/heartbeat", "timeout": 180 }
+    }
+  }
+}

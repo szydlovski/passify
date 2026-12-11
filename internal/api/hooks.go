@@ -64,6 +64,9 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 		changed = append(append(append(changed, c.Added...), c.Modified...), c.Removed...)
 	}
 
+	// Stack files first: services they change deploy with this push.
+	fromStack := s.syncStacksOnPush(r.Context(), ev.Repository.FullName, branch, changed)
+
 	all, err := s.st.Services(r.Context(), store.ServiceFilter{})
 	if err != nil {
 		return err
@@ -78,14 +81,18 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 	r.Header.Del("Idempotency-Key")
 	for _, lite := range all {
 		v, err := s.st.Service(r.Context(), lite.ID)
-		if err != nil || v.Spec.Git == nil || !v.Spec.AutoDeploy {
+		if err != nil || v.Spec == nil {
 			continue
 		}
-		if !sameRepo(v.Spec.Git.Repo, ev.Repository.FullName) || v.Spec.Git.Branch != branch {
+		forced := fromStack[v.ID]
+		if !forced && (v.Spec.Git == nil || !v.Spec.AutoDeploy) {
+			continue
+		}
+		if !forced && (!sameRepo(v.Spec.Git.Repo, ev.Repository.FullName) || v.Spec.Git.Branch != branch) {
 			continue
 		}
 		name := v.Project + "/" + v.Environment + "/" + v.Name
-		if !watched(v.Spec.Git.WatchPaths, changed) {
+		if !forced && !watched(v.Spec.Git.WatchPaths, changed) {
 			results = append(results, result{Service: name, Skipped: "no watched path changed"})
 			continue
 		}

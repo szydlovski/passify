@@ -63,6 +63,9 @@ func (e *Engine) fetchSource(ctx context.Context, rep *ops.Reporter, s store.Ser
 		return "", "", err
 	}
 	_ = os.RemoveAll(dir)
+	if id, ok := UploadID(g.Repo); ok {
+		return e.fetchUpload(rep, id, dir)
+	}
 	url := repoURL(g.Repo)
 	rep.Logf("git clone %s (%s)", g.Repo, g.Branch)
 	w := rep.Writer()

@@ -89,6 +89,7 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		`ALTER TABLE environments ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE service_specs ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE operations ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN stack TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -145,6 +146,28 @@ type Environment struct {
 	BaseEnvID string `json:"baseEnvironmentId,omitempty"`
 	// Preview is set on a pull request's preview environment.
 	Preview *Preview `json:"preview,omitempty"`
+	// Stack is set when the environment follows a stack file.
+	Stack *Stack `json:"stack,omitempty"`
+}
+
+// Stack links an environment to a stack file (passify.json) and records
+// the last sync.
+type Stack struct {
+	// Repo and Branch say where the file lives; Path is its path in the
+	// repository (default passify.json). Repo "upload:<id>" is a folder
+	// sent with passify up.
+	Repo   string `json:"repo"`
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path,omitempty"`
+	// Auto applies the file when a push changes it (default on).
+	Auto bool `json:"auto"`
+	// The last sync: when, at which commit, and what failed.
+	SyncedAt string `json:"syncedAt,omitempty"`
+	SHA      string `json:"sha,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// Managed lists, per service, the fields the file sets: the panel
+	// shows them as "from repo".
+	Managed map[string][]string `json:"managed,omitempty"`
 }
 
 // Preview describes the pull request a preview environment follows.
@@ -171,13 +194,19 @@ type Preview struct {
 	Built []string `json:"built,omitempty"`
 }
 
-const envCols = `id,project_id,name,created_at,base_env_id,preview`
+const envCols = `id,project_id,name,created_at,base_env_id,preview,stack`
 
 func scanEnv(r interface{ Scan(...any) error }) (Environment, error) {
 	var e Environment
-	var pv string
-	if err := r.Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt, &e.BaseEnvID, &pv); err != nil {
+	var pv, st string
+	if err := r.Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt, &e.BaseEnvID, &pv, &st); err != nil {
 		return e, err
+	}
+	if st != "" {
+		e.Stack = &Stack{}
+		if err := json.Unmarshal([]byte(st), e.Stack); err != nil {
+			return e, err
+		}
 	}
 	if pv != "" {
 		e.Preview = &Preview{}
@@ -301,6 +330,24 @@ func (s *Store) SetPreview(ctx context.Context, envID string, pv *Preview) error
 		raw = string(b)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE environments SET preview=? WHERE id=?`, raw, envID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetStack links an environment to a stack file, records a sync, or
+// (nil) unlinks it.
+func (s *Store) SetStack(ctx context.Context, envID string, st *Stack) error {
+	raw := ""
+	if st != nil {
+		b, _ := json.Marshal(st)
+		raw = string(b)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE environments SET stack=? WHERE id=?`, raw, envID)
 	if err != nil {
 		return err
 	}

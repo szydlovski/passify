@@ -33,6 +33,9 @@ type Detection struct {
 	// variables the app expects, proposed as inputs.
 	EnvFile string    `json:"envFile,omitempty"`
 	Env     []EnvHint `json:"env,omitempty"`
+	// Stack: the repository has a passify.json describing its services;
+	// linking an environment to it is better than adding them one by one.
+	Stack bool `json:"stack,omitempty"`
 }
 
 // EnvHint is one variable from an example env file. Example is its value
@@ -150,6 +153,7 @@ func (c *Client) Detect(ctx context.Context, repo, branch string) (Detection, er
 		return string(b)
 	}
 
+	d.Stack = has["passify.json"]
 	if has["package.json"] {
 		var pkg struct {
 			Dependencies    map[string]string `json:"dependencies"`

@@ -61,6 +61,11 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 		return os.WriteFile(filepath.Join(root, "docker-compose.yml"), []byte(sp.Compose.Inline), 0o600)
 	}
 	repo := filepath.Join(root, "repo")
+	if id, ok := UploadID(sp.Git.Repo); ok {
+		// Unpacked over the last one: files the stack wrote stay.
+		rep.Logf("unpacking upload %s", id)
+		return e.extractUpload(id, repo)
+	}
 	url := repoURL(sp.Git.Repo)
 	env := e.gitEnv(ctx, url)
 	w := rep.Writer()

@@ -22,6 +22,8 @@ import (
 //	                              also as .DATABASE_URL / .REDIS_URL)
 //	${{db.crm.url}}               ...or one of its extra databases
 //	                              (also .user .password .name .host .port)
+//	${{web.url}}                  a web service's public address: its
+//	                              first domain, or its platform address
 //
 // They are resolved when a deploy starts, so the panel and the spec keep
 // the reference and every service picks up a change on its next deploy.
@@ -96,7 +98,10 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 		return host, nil
 	}
 	if sp.Kind != spec.KindDatabase || sp.Database == nil {
-		return "", fmt.Errorf("%s is not a database; only .host is available", parts[0])
+		if len(parts) == 2 && parts[1] == "url" {
+			return e.publicURL(ctx, r.services[parts[0]], sp)
+		}
+		return "", fmt.Errorf("%s is not a database; only .host and .url are available", parts[0])
 	}
 	p := sp.Database
 	db, user, pass := p.Database, p.User, p.Password
@@ -135,6 +140,28 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 		return strconv.Itoa(p.Port()), nil
 	}
 	return "", fmt.Errorf("unknown field %q (use url, user, password, name, host or port)", field)
+}
+
+// publicURL is where a service answers from outside: its first domain
+// with its first path, https unless the domain turns it off.
+func (e *Engine) publicURL(ctx context.Context, s store.Service, sp *spec.Service) (string, error) {
+	if len(sp.Domains) == 0 {
+		return "", fmt.Errorf("%s has no domain", s.Name)
+	}
+	d := sp.Domains[0]
+	host := domainHost(d, s, e.PlatformDomain(ctx))
+	if host == "" {
+		return "", fmt.Errorf("%s answers only at its platform address, and no platform domain is set", s.Name)
+	}
+	scheme := "https://"
+	if !d.TLS() {
+		scheme = "http://"
+	}
+	p := ""
+	if len(d.Paths) > 0 && d.Paths[0] != "/" {
+		p = strings.TrimSuffix(d.Paths[0], "/")
+	}
+	return scheme + host + p, nil
 }
 
 func (r *resolver) expand(ctx context.Context, e *Engine, v string, depth int) (string, error) {

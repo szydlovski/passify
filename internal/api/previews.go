@@ -194,9 +194,25 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 		return fmt.Errorf("list changed files: %w", err)
 	}
 	plan := previewPlan(pr, files)
-	var built []string
+	var built, stackProblems []string
+	// A pull request that edits the stack file previews the edit.
+	pstack, err := s.previewStack(ctx, base, pr, files)
+	if err != nil {
+		stackProblems = append(stackProblems, "stack file: "+err.Error())
+	}
+	bases0, err := s.baseServices(ctx, base.ID)
+	if err != nil {
+		return err
+	}
+	stackHosts, _ := hostMap(bases0, name, p.Name, s.eng.PlatformDomain(ctx))
 	prepare := func(b store.Service, sp *spec.Service) {
-		if plan(b, sp) {
+		build := plan(b, sp)
+		if ok, err := pstack.overlay(b, sp, stackHosts); err != nil {
+			stackProblems = append(stackProblems, b.Name+": "+err.Error())
+		} else if ok {
+			build = true
+		}
+		if build {
 			built = append(built, b.Name)
 		}
 	}
@@ -277,6 +293,12 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 		env.Preview.Title, env.Preview.Branch, env.Preview.SHA = pr.Title, pr.Head.Ref, pr.Head.SHA
 		env.Preview.State, env.Preview.Message, env.Preview.ExpiresAt, env.Preview.Built = "deploying", "", expires, built
 	}
+	extra, extraNames, err := s.previewExtraServices(ctx, env, pstack, bases0, stackHosts, who)
+	if err != nil {
+		stackProblems = append(stackProblems, err.Error())
+	}
+	svcs = append(svcs, extra...)
+	env.Preview.Built = append(env.Preview.Built, extraNames...)
 	pv := env.Preview
 	s.savePreview(ctx, env.ID, pv)
 
@@ -296,6 +318,9 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 		between = func(ctx context.Context) error { return s.restorePreviewData(ctx, base, svcs) }
 	}
 	failed := s.deployAll(ctx, svcs, "GitHub pull request #"+strconv.Itoa(pr.Number), between)
+	if len(stackProblems) > 0 {
+		failed["passify.json"] = strings.Join(stackProblems, "; ")
+	}
 	if fresh && len(failed) == 0 && cfg.SeedService != "" && strings.TrimSpace(cfg.SeedCommand) != "" {
 		if err := s.seedPreview(ctx, svcs, cfg); err != nil {
 			failed["seed"] = err.Error()

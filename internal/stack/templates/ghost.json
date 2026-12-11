@@ -1,0 +1,24 @@
+{
+  "name": "Ghost",
+  "description": "A blog and newsletter platform, on MySQL. Uploaded images stay in a volume.",
+  "services": {
+    "db": {
+      "kind": "database",
+      "database": { "engine": "mysql", "version": "8.4", "database": "ghost" }
+    },
+    "ghost": {
+      "image": "ghost:6",
+      "env": {
+        "url": "${{ghost.url}}",
+        "database__client": "mysql",
+        "database__connection__host": "${{db.host}}",
+        "database__connection__user": "${{db.user}}",
+        "database__connection__password": "${{db.password}}",
+        "database__connection__database": "${{db.name}}"
+      },
+      "volumes": [{ "name": "content", "target": "/var/lib/ghost/content" }],
+      "domains": [{ "host": "", "port": 2368 }],
+      "health": { "timeout": 180 }
+    }
+  }
+}
