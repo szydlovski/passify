@@ -1,15 +1,16 @@
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as BackupsInfo, type S3Config, type S3View } from "../api";
 import { bytes } from "../metrics";
-import { ago, Crumbs, describeError, Dialog, Icon, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, describeError, Dialog, Icon, Sheet, useConfirm, useToast } from "../ui";
 
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
 //   - Client apps: only the databases and volumes you pick, per service.
 // Both are encrypted with the backup key and kept here and/or in S3.
 export function Backups() {
+  const [sheet, setSheet] = useState<null | "system" | "apps" | "key">(null);
   const q = useQuery({
     queryKey: ["backups"], queryFn: api.backups,
     refetchInterval: (query) => (query.state.data?.system.running || query.state.data?.apps.running ? 3000 : 30_000),
@@ -23,37 +24,95 @@ export function Backups() {
       </div>
       {q.error && <div className="error-box">{describeError(q.error).title}</div>}
       {d && (
-        <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 16 }}>
-          <Section title="Passify" kind="system" info={d}
-            about="Passify's own state: its database (projects, services, settings, sealed secrets), master key and API token. Automatic, every night. Your apps' data is not in it." />
+        <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
           {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}.</div>}
-          <SystemSchedule info={d} />
-          <S3Card kind="system" info={d} />
-          <Runs kind="system" info={d} />
-
-          <div style={{ height: 8 }} />
-          <Section title="Client apps" kind="apps" info={d}
-            about="Nothing of your apps is backed up until you pick it here: which databases and named volumes, and at what hour. Large file volumes you don't need can stay out." />
           {d.apps.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
-          <Policies info={d} />
-          <AppDestination info={d} />
-          <S3Card kind="apps" info={d} />
+          <JobList info={d} onSettings={setSheet} />
+          <div className="list-head"><span className="section-label">Recent runs</span></div>
+          <Runs kind="system" info={d} />
           <Runs kind="apps" info={d} />
-
-          <div style={{ height: 8 }} />
-          <KeyCard />
           <RestoreHelp />
         </div>
       )}
+      {d && <SettingsSheets which={sheet} info={d} onClose={() => setSheet(null)} />}
     </>
   );
+}
+
+// JobList is the summary: Passify's own job first, then one row per
+// service job, each linking to where it is configured.
+function JobList({ info, onSettings }: { info: BackupsInfo; onSettings: (s: "system" | "apps" | "key") => void }) {
+  const lastFor = (id: string) => info.apps.runs.find((r) => r.items.some((it) => it.serviceId === id));
+  const sizeOf = (r: BackupRun | undefined, id?: string) => r ? r.items.filter((it) => !id || it.serviceId === id).reduce((n, it) => n + (it.size ?? 0), 0) : 0;
+  const lastSys = info.system.runs[0];
+  return (
+    <div className="card table-wrap">
+      <div className="card-pad" style={{ paddingBottom: 8 }}>
+        <div className="card-head">
+          <div className="card-title">Jobs</div>
+          <div className="actions" style={{ flexWrap: "nowrap" }}>
+            <button type="button" className="btn sm" onClick={() => onSettings("apps")}>App storage</button>
+            <button type="button" className="btn sm" onClick={() => onSettings("key")}>Backup key</button>
+          </div>
+        </div>
+      </div>
+      <table className="t">
+        <thead><tr><th>What</th><th>Schedule</th><th>Last run</th><th>Size</th><th></th></tr></thead>
+        <tbody>
+          <tr className="row-link" onClick={() => onSettings("system")}>
+            <td><div className="svc-name">Passify</div><div className="svc-sub">Its database, master key and token</div></td>
+            <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.s3 ? " · S3" : ""}</td>
+            <td>{lastSys ? <><RunState r={lastSys} /> <span className="muted">{ago(lastSys.startedAt)}</span></> : <span className="faint">—</span>}</td>
+            <td className="muted">{lastSys ? bytes(sizeOf(lastSys)) : ""}</td>
+            <td style={{ textAlign: "right" }}><Section kind="system" info={info} compact /></td>
+          </tr>
+          {info.apps.services.map((svc) => {
+            const p = svc.policy;
+            const on = !!p?.enabled && (p.databases?.length ?? 0) + (p.volumes?.length ?? 0) > 0;
+            const last = lastFor(svc.serviceId);
+            const [pr, en, nm] = svc.service.split(".");
+            return (
+              <tr key={svc.serviceId}>
+                <td><Link to={`/p/${pr}/${en}/${nm}/backups`} className="svc-name">{pr} / {nm}</Link>
+                  <div className="svc-sub">{[...(p?.databases ?? []).map((x) => "db " + x), ...(p?.volumes ?? []).map((x) => "vol " + x)].join(", ") || "Nothing picked"} · {en}</div></td>
+                <td>{on ? `Daily ${hh(p!.hour)}` : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
+                <td>{last ? <><RunState r={{ ...last, state: last.items.some((it) => it.serviceId === svc.serviceId && it.error && !it.error.endsWith("not backed up")) ? "failed" : last.state }} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
+                <td className="muted">{last ? bytes(sizeOf(last, svc.serviceId)) : ""}</td>
+                <td style={{ textAlign: "right" }}><Link to={`/p/${pr}/${en}/${nm}/backups`} className="btn sm">Configure</Link></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {info.apps.services.length === 0 && <div className="muted" style={{ padding: "0 20px 18px", fontSize: 13 }}>No service has a database or a named volume yet.</div>}
+    </div>
+  );
+}
+
+function SettingsSheets({ which, info, onClose }: { which: "system" | "apps" | "key" | null; info: BackupsInfo; onClose: () => void }) {
+  if (!which) return null;
+  if (which === "system") return (
+    <Sheet title="Passify backup" wide onClose={onClose}>
+      <div className="muted" style={{ fontSize: 13 }}>Passify's own state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it.</div>
+      <SystemSchedule info={info} />
+      <S3Card kind="system" info={info} />
+    </Sheet>
+  );
+  if (which === "apps") return (
+    <Sheet title="App backup storage" wide onClose={onClose}>
+      <div className="muted" style={{ fontSize: 13 }}>Where service backups go. What each service backs up, and when, is set on its Backups tab.</div>
+      <AppDestination info={info} />
+      <S3Card kind="apps" info={info} />
+    </Sheet>
+  );
+  return <Sheet title="Backup key" onClose={onClose}><KeyCard /></Sheet>;
 }
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 const sys = (info: BackupsInfo, kind: BackupKind) => (kind === "system" ? info.system : info.apps);
 
-function Section({ title, kind, info, about }: { title: string; kind: BackupKind; info: BackupsInfo; about: string }) {
+function Section({ title, kind, info, about, compact }: { title?: string; kind: BackupKind; info: BackupsInfo; about?: string; compact?: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [starting, setStarting] = useState(false);
@@ -71,6 +130,11 @@ function Section({ title, kind, info, about }: { title: string; kind: BackupKind
       setStarting(false);
     }
   };
+  if (compact) return (
+    <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); void run(); }} disabled={!!s.running || starting}>
+      {starting || s.running ? <><span className="spinner" /> Backing up…</> : "Back up now"}
+    </button>
+  );
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -86,9 +150,12 @@ function Section({ title, kind, info, about }: { title: string; kind: BackupKind
   );
 }
 
-function Runs({ kind, info }: { kind: BackupKind; info: BackupsInfo }) {
+export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: BackupsInfo; serviceId?: string }) {
   const [restore, setRestore] = useState<{ run: BackupRun; item: BackupItem } | null>(null);
-  const runs = sys(info, kind).runs;
+  // For one service: only the runs that included it, and only its items.
+  const runs = sys(info, kind).runs
+    .map((r) => (serviceId ? { ...r, items: r.items.filter((it) => it.serviceId === serviceId) } : r))
+    .filter((r) => !serviceId || r.items.length > 0);
   if (runs.length === 0) {
     return (
       <div className="card card-pad">
@@ -332,31 +399,7 @@ function HourField({ value, onChange, label = "At (server time)" }: { value: num
   );
 }
 
-function Policies({ info }: { info: BackupsInfo }) {
-  const svcs = info.apps.services;
-  return (
-    <div className="card card-pad">
-      <div className="card-head">
-        <div>
-          <div className="card-title">What to back up</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Databases are saved with their own dump tool (<span className="mono">pg_dump</span>, <span className="mono">mysqldump</span>), so they're consistent while the server runs. Redis is saved as its data volume. Volumes are copied file by file;
-            an app that writes to one during the copy can leave it half-changed, so pick an hour when it's quiet.
-          </div>
-        </div>
-      </div>
-      {svcs.length === 0 ? (
-        <div className="muted" style={{ fontSize: 13 }}>No service has a database or a named volume yet.</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          {svcs.map((s) => <PolicyRow key={s.serviceId + JSON.stringify(s.policy ?? null)} svc={s} />)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number] }) {
+export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number] }) {
   const qc = useQueryClient();
   const toast = useToast();
   const p = svc.policy;
