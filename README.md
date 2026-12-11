@@ -63,6 +63,37 @@ host; the longest matching path wins), HTTPS and DNS records. A domain works
 once its DNS points at the server; Let's Encrypt certificates follow on their
 own. With Cloudflare connected, Passify writes the records.
 
+**Platform domain** (Settings → Server). Set one, say `apps.example.com`,
+and every routed service also answers at
+`<service>-<environment>-<project>.apps.example.com`, with no DNS work per
+service: Passify keeps one `*.apps.example.com` record (DNS only, not
+proxied) in the connected Cloudflare zone and gets one wildcard certificate
+from Let's Encrypt through a DNS challenge, renewed 30 days before it
+expires (`PASSIFY_ACME_EMAIL` sets the ACME contact). A service can use only
+its platform address: Domains → Add platform address. Copies of an
+environment and previews get their addresses here.
+
+**Environments.** New environment can start as a copy of another: every
+service's settings and the shared variables are copied, databases and
+volumes start empty, and custom domains become platform addresses, with
+variables that mention the old addresses rewritten to the new ones.
+
+**Pull request previews** (project → Previews). Turn them on and every pull
+request on a repo the project builds from gets `pr-<number>`, a copy of the
+base environment (production by default). Services whose watched paths the
+pull request touches are built from its branch; the rest reuse the base's
+images. Databases start empty (an optional seed command runs once) or from
+the base's latest app backup. GitHub gets a deployment with a View
+deployment button and one pull request comment, kept up to date, listing the
+addresses. Pushing redeploys; closing or merging removes the preview and its
+data. Rules per project: at most N at once (3), removed some hours after the
+last push (72), put to sleep after idle minutes (the next request wakes it),
+and who may open them: people signed in to the panel (default), a shared
+password, or anyone. Variable overrides can use `${{preview.url}}`,
+`${{preview.host}}`, `${{preview.number}}` and `${{preview.branch}}`. The
+GitHub App needs **Pull requests** and **Deployments** (read and write) and
+the **Pull request** event; the Previews tab says what's missing.
+
 **Sign-in.** There is one secret: the API token in `data/api-token` (keep it
 in your password manager), plus Pipeville ID or another OpenID Connect
 provider if you set one. Sessions are stored server-side: Settings → Signed-in browsers
