@@ -172,7 +172,7 @@ func (s *Server) backupKey(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.log.Info("backup key viewed", "by", actor(r), "ip", s.clientIP(r))
-	writeJSON(w, 200, map[string]string{"key": s.backups.Key()})
+	writeJSON(w, 200, map[string]string{"backupKey": s.backups.Key()})
 	return nil
 }
 
