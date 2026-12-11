@@ -16,6 +16,7 @@ self.addEventListener("push", (e) => {
     self.registration.showNotification(d.title || "Passify", {
       body: d.body || "",
       icon: "/icon-192.png",
+      badge: "/badge-96.png",
       tag: d.kind === "test" ? undefined : d.kind,
       renotify: !!d.kind && d.kind !== "test",
       requireInteraction: critical,

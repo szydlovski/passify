@@ -31,7 +31,7 @@ export function Overview() {
     <>
       <div className="topbar"><Crumbs items={[{ label: "Overview" }]} /></div>
       <div className="page-head"><h1>Overview</h1></div>
-      <div className="grid-cards" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))" }}>
+      <div className="grid-cards stats">
         {stats.map((s) => (
           <Link key={s.label} to={s.to} className="card stat" style={{ color: "inherit" }}>
             <span className="n">{s.n}</span>

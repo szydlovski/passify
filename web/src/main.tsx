@@ -47,7 +47,7 @@ const router = createBrowserRouter([
       { path: "/agents", element: <Later view="agents" /> },
       { path: "/servers/:id", element: <ServerPage /> },
       { path: "/settings", element: <Settings /> },
-      { path: "/settings/github", element: <Settings /> },
+      { path: "/settings/:section", element: <Settings /> },
       { path: "/settings/github/callback", element: <GitHubCallback /> },
       { path: "*", element: <Later view="404" /> },
     ] }],

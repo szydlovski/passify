@@ -41,7 +41,7 @@ export function Domains() {
             certificates are then issued automatically.{" "}
             {managed
               ? "Domains in a connected Cloudflare zone get their records from Passify."
-              : <><Link to="/settings">Connect Cloudflare</Link> and Passify creates the records for you.</>}{" "}
+              : <><Link to="/settings/integrations">Connect Cloudflare</Link> and Passify creates the records for you.</>}{" "}
             Names ending in <span className="mono">.localhost</span> always point at your own computer.
             {srv && srv.httpPort !== 80 && <> This server's proxy listens on ports <span className="mono">{srv.httpPort}</span> and <span className="mono">{srv.httpsPort}</span>, so links include the port.</>}
           </div>
@@ -76,7 +76,7 @@ export function Domains() {
                       )}
                       <td className="mono" style={{ fontSize: 12.5 }}>{r.paths?.length ? r.paths.join(", ") : <span className="muted">{rs.length > 1 ? "/ (everything else)" : "/"}</span>}</td>
                       <td>{s ? <Link to={`/p/${s.project}/${s.environment}/${s.name}`} style={{ color: "var(--text-2)" }}><span className="muted">{s.project} / </span>{s.name}</Link>
-                        : r.serviceId === "passify" ? <Link to="/settings" style={{ color: "var(--text-2)" }}>Passify panel</Link> : "—"}</td>
+                        : r.serviceId === "passify" ? <Link to="/settings/server" style={{ color: "var(--text-2)" }}>Passify panel</Link> : "—"}</td>
                       <td className="mono muted" style={{ fontSize: 12 }}>{r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}</td>
                       {first && (
                         <td rowSpan={rs.length}>

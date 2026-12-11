@@ -388,7 +388,7 @@ function Overview({ s }: { s: Service }) {
             <div><dt>Running image</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage || (s.kind === "compose" ? "per compose service" : "—")}</dd></div>
             <div><dt>Container</dt><dd className="mono" style={{ fontSize: 12 }}>{s.status.container || (s.kind === "compose" ? `${s.status.running}/${s.status.total} running` : "—")}</dd></div>
             <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
-            <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
+            <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
             <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
             <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "postgres" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>
           </dl>
@@ -583,7 +583,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="muted" style={{ fontSize: 13, maxWidth: 760, lineHeight: 1.55 }}>
         Each domain sends its traffic to a port of this service. Passify's proxy gets an HTTPS certificate from Let's Encrypt and renews it.
-        {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings">Settings</Link> and Passify also creates the DNS records.</>}
+        {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings/integrations">Settings</Link> and Passify also creates the DNS records.</>}
       </div>
       {rows.length === 0 && (
         <Empty title="No domains" action={<button type="button" className="btn primary" onClick={add}>Add domain</button>}>
@@ -633,7 +633,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                       </>
                     ) : (
                       <>You manage this record: point <span className="mono">{host}</span> at this server{dns?.address.ipv4 ? <> (<span className="mono">{dns.address.ipv4}</span>)</> : ""}.{" "}
-                        {dns && dns.connections.length === 0 && <Link to="/settings">Connect Cloudflare</Link>}</>
+                        {dns && dns.connections.length === 0 && <Link to="/settings/integrations">Connect Cloudflare</Link>}</>
                     )}
                 </StatusLine>
                 <StatusLine icon="lock" title="Certificate">

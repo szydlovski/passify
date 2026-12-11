@@ -168,7 +168,7 @@ function PassifyCard() {
         <div><dt>Proxy</dt><dd>Caddy <span className="muted">(passify-caddy)</span></dd></div>
         <div><dt>Cloudflare Tunnel</dt><dd>{tunnel.data?.enabled
           ? <>{tunnel.data.status ?? "unknown"} · <span className="muted">passify-cloudflared</span></>
-          : <Link to="/settings">off</Link>}</dd></div>
+          : <Link to="/settings/integrations">off</Link>}</dd></div>
         {u && <div><dt>Last update</dt><dd>
           <span className="mono">{u.from} → {u.to}</span> <span className={"pill " + (u.state === "done" ? "ok" : u.state === "restarting" ? "warn" : "bad")}>{u.state.replace("_", " ")}</span>
           <div className="muted" style={{ fontSize: 12 }}>{u.actor} · {ago(u.at)}{u.message ? ` · ${u.message}` : ""}</div>

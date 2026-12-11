@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError, type Operation, type Service, type Step } from "./api";
@@ -32,12 +32,38 @@ const paths: Record<string, string> = {
   "bell-off": "M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l2 2H4l2-2M10 20a2 2 0 0 0 4 0M3 3l18 18",
   send: "M4 12l16-8-6 16-3-6zM11 14l9-10",
   logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  plug: "M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4",
+  server: "M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01",
+  more: "M6.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M20.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0",
   settings: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
 };
 export function Icon({ name, size = 16 }: { name: keyof typeof paths | string; size?: number }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d={paths[name] ?? ""} />
+    </svg>
+  );
+}
+
+// ---------- brand ----------
+// Two halves of a rounded square with a diagonal gap between them: the
+// passage traffic goes through.
+export function BrandMark({ size = 28 }: { size?: number }) {
+  // Each copy needs its own gradient id: a hidden copy's gradient would
+  // leave the others unpainted.
+  const g = "pfy-mark-" + useId().replace(/:/g, "");
+  return (
+    <svg className="brand-mark" aria-hidden="true" width={size} height={size} viewBox="0 0 64 64">
+      <defs>
+        <linearGradient id={g} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#c3d0ff" />
+          <stop offset="1" stopColor="#7d97ff" />
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="15" fill="#16181f" />
+      <path d="M24 12h22L12 46V24a12 12 0 0 1 12-12z" fill={`url(#${g})`} />
+      <path d="M40 52H18l34-34v22a12 12 0 0 1-12 12z" fill="#e6e7ea" />
     </svg>
   );
 }
@@ -475,6 +501,90 @@ export function Dialog({ title, onClose, children, footer, size }: { title: stri
       </div>
     </div>
   );
+}
+
+// ---------- side sheet ----------
+// A secondary surface that slides in from the right (full screen on phones),
+// for details that should not crowd the page they open from.
+export function Sheet({ title, onClose, children, footer, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
+  }, [onClose]);
+  return (
+    <div className="sheet-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <aside className={"sheet" + (wide ? " wide" : "")} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}>
+        <div className="sheet-head">
+          <h2>{title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
+        </div>
+        <div className="sheet-body">{children}</div>
+        {footer && <div className="sheet-foot">{footer}</div>}
+      </aside>
+    </div>
+  );
+}
+
+// ---------- section nav ----------
+// A secondary sidebar for pages with several sections (Settings). On phones
+// it turns into a horizontal strip above the content.
+export function SectionLayout({ sections, active, onSelect, children }: {
+  sections: { id: string; label: string; icon?: string; to?: string }[];
+  active: string;
+  onSelect?: (id: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="section-layout">
+      <nav className="section-nav" aria-label="Sections">
+        {sections.map((s) => s.to ? (
+          <Link key={s.id} to={s.to} className={"section-item" + (s.id === active ? " active" : "")} aria-current={s.id === active ? "page" : undefined}>
+            {s.icon && <Icon name={s.icon} />}<span>{s.label}</span>
+          </Link>
+        ) : (
+          <button key={s.id} type="button" className={"section-item" + (s.id === active ? " active" : "")} aria-current={s.id === active ? "page" : undefined} onClick={() => onSelect?.(s.id)}>
+            {s.icon && <Icon name={s.icon} />}<span>{s.label}</span>
+          </button>
+        ))}
+      </nav>
+      <div className="section-body">{children}</div>
+    </div>
+  );
+}
+
+// ---------- stacked tables ----------
+// On phones a table row becomes a card, with each cell labelled by its column
+// header. Labels are copied from <th> onto <td data-label> here so that no
+// table has to repeat them.
+export function useTableLabels(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let queued = false;
+    const label = () => {
+      queued = false;
+      el.querySelectorAll<HTMLTableElement>("table.t").forEach((t) => {
+        const heads = Array.from(t.tHead?.rows[0]?.cells ?? []).map((th) => th.textContent?.trim() ?? "");
+        if (!heads.length) return;
+        t.classList.add("stackable");
+        Array.from(t.tBodies).forEach((b) => Array.from(b.rows).forEach((r) => {
+          let col = 0;
+          Array.from(r.cells).forEach((c) => {
+            const h = heads[col] ?? "";
+            if (c.getAttribute("data-label") !== h) c.setAttribute("data-label", h);
+            col += c.colSpan || 1;
+          });
+        }));
+      });
+    };
+    const mo = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(label); } });
+    mo.observe(el, { childList: true, subtree: true });
+    label();
+    return () => mo.disconnect();
+  }, [root]);
 }
 
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {

@@ -100,7 +100,7 @@ export function RepoPicker({ value, onChange, onPick, onLeave }: {
             </button>
           </>
         ) : (
-          <span>Public repositories only. <Link to="/settings">Connect GitHub</Link> to deploy private ones.</span>
+          <span>Public repositories only. <Link to="/settings/integrations">Connect GitHub</Link> to deploy private ones.</span>
         )}
       </small>
     </div>
