@@ -206,8 +206,18 @@ export interface EmailSettings { provider: "smtp" | "resend"; from: string; to: 
 export interface Alerts {
   pushPublicKey: string; devices: PushDevice[];
   email?: Omit<EmailSettings, "smtp" | "resendApiKey"> & { smtp?: Omit<SMTPSettings, "password"> & { hasPassword: boolean }; hasResendApiKey: boolean };
-  webhookUrl: string; failedOperations: boolean; diskFreePercent: number; recent: AlertSent[];
+  webhookUrl: string; failedOperations: boolean; diskFreePercent: number;
+  cpuPercent: number; memoryPercent: number; restarts: boolean; recent: AlertSent[];
 }
+
+export interface MetricSample {
+  t: number; cpu: number; load: number; memUsed: number; memTotal: number;
+  diskRead: number; diskWrite: number; netRx: number; netTx: number;
+  net?: Record<string, { rx: number; tx: number }>;
+  disks?: Record<string, { used: number; total: number }>;
+  services?: Record<string, { cpu: number; memory: number }>;
+}
+export interface ServerMetrics { range: string; step: number; points: MetricSample[]; latest: MetricSample | null; services: Record<string, string> }
 export interface AlertTest { results: AlertResult[]; delivered: number; failed: number }
 export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; errors?: string[] }
 
@@ -263,7 +273,7 @@ export const api = {
   restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>
     call<Operation>("POST", "/backups/restore", body, true),
   alerts: () => call<Alerts>("GET", "/system/alerts"),
-  setAlerts: (body: { email: EmailSettings | null; webhookUrl: string; failedOperations: boolean; diskFreePercent: number }) => call<Alerts>("PUT", "/system/alerts", body),
+  setAlerts: (body: { email: EmailSettings | null; webhookUrl: string; failedOperations: boolean; diskFreePercent: number; cpuPercent: number; memoryPercent: number; restarts: boolean }) => call<Alerts>("PUT", "/system/alerts", body),
   testAlert: (only: { channel?: "push" | "email" | "webhook"; device?: string } = {}) => call<AlertTest>("POST", "/system/alerts/test", only),
   subscribePush: (sub: PushSubscriptionJSON) => call<PushDevice>("POST", "/system/alerts/devices", sub),
   unsubscribePush: (id: string) => call<void>("DELETE", `/system/alerts/devices/${encodeURIComponent(id)}`),
@@ -360,6 +370,7 @@ export const api = {
 
   routes: () => call<Route[]>("GET", "/routes"),
   servers: () => call<ServerInfo[]>("GET", "/servers"),
+  serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),
 };
 
 // streamLogs follows a service's container output until aborted.

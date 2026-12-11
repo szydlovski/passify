@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { ago, Crumbs, Empty, useConfirm, useToast } from "../ui";
+import { ServerHistory } from "../serverMetrics";
 
 export function ServerPage() {
   const { id } = useParams();
@@ -30,6 +31,7 @@ export function ServerPage() {
           <div><dt>Images</dt><dd>{s.images} <CleanupButton /></dd></div>
         </dl>
       </div>
+      <ServerHistory id={s.id} />
       <PassifyCard />
     </>
   );

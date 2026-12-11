@@ -44,6 +44,17 @@ func TestNotificationsAPI(t *testing.T) {
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), "re_secret") || !strings.Contains(rec.Body.String(), `"hasResendApiKey": true`) {
 		t.Fatalf("put: %d %s", rec.Code, rec.Body)
 	}
+	// Rules a client leaves out keep their values; ones it sends change.
+	if !strings.Contains(rec.Body.String(), `"cpuPercent": 90`) || !strings.Contains(rec.Body.String(), `"restarts": true`) {
+		t.Fatalf("defaults lost: %s", rec.Body)
+	}
+	rec = call("PUT", "/api/v1/system/alerts", `{"failedOperations":true,"diskFreePercent":10,"cpuPercent":0,"memoryPercent":80,"restarts":false}`, s.putAlerts, "")
+	if !strings.Contains(rec.Body.String(), `"cpuPercent": 0`) || !strings.Contains(rec.Body.String(), `"memoryPercent": 80`) || !strings.Contains(rec.Body.String(), `"restarts": false`) {
+		t.Fatalf("rules not saved: %s", rec.Body)
+	}
+	if rec := call("PUT", "/api/v1/system/alerts", `{"failedOperations":true,"diskFreePercent":10,"cpuPercent":5}`, s.putAlerts, ""); rec.Code != 400 {
+		t.Fatalf("cpu 5%% accepted: %d", rec.Code)
+	}
 	rec = call("GET", "/api/v1/system/alerts", "", s.getAlerts, "")
 	if strings.Contains(rec.Body.String(), "push.example.com/abc") || !strings.Contains(rec.Body.String(), `"pushPublicKey": "B`) {
 		t.Fatalf("view: %s", rec.Body)

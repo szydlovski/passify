@@ -26,6 +26,7 @@ import (
 	"passify/internal/engine"
 	"passify/internal/github"
 	"passify/internal/mcp"
+	"passify/internal/metrics"
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
@@ -222,13 +223,46 @@ func run(log *slog.Logger) error {
 			Title: map[backup.Kind]string{backup.System: "Passify backup ", backup.Apps: "App backup "}[r.Kind] + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
 	}
 	go backups.Loop(ctx)
-	go alerts.WatchDisk(ctx, func(ctx context.Context) []string {
+	diskPaths := func(ctx context.Context) []string {
 		paths := []string{dataDir}
-		if d := eng.DockerRootDir(ctx); d != "" {
+		if d := eng.DockerRootDir(ctx); d != "" && d != dataDir {
 			paths = append(paths, d)
 		}
 		return paths
-	}, alert.StatFS, 5*time.Minute)
+	}
+	go alerts.WatchDisk(ctx, diskPaths, alert.StatFS, 5*time.Minute)
+	collector := metrics.New()
+	collector.Store, collector.Log = st, log
+	collector.Disks, collector.DiskUsage = diskPaths, alert.StatFS
+	collector.Containers = func(ctx context.Context) (metrics.Containers, error) {
+		u, restarting, err := eng.Usage(ctx)
+		out := metrics.Containers{Usage: map[string]metrics.Usage{}, Restarting: restarting}
+		for id, v := range u {
+			out.Usage[id] = metrics.Usage{CPU: v.CPU, Memory: v.Memory}
+		}
+		return out, err
+	}
+	collector.Rules = func(ctx context.Context) metrics.Rules {
+		c, err := alerts.Config(ctx)
+		if err != nil {
+			return metrics.Rules{}
+		}
+		return metrics.Rules{CPUPercent: c.CPUPercent, MemoryPercent: c.MemoryPercent, Restarts: c.Restarts}
+	}
+	collector.Names = func(ctx context.Context) map[string]string {
+		out := map[string]string{}
+		if svcs, err := st.Services(ctx, store.ServiceFilter{}); err == nil {
+			for _, v := range svcs {
+				out[v.ID] = v.Project + "." + v.Environment + "." + v.Name
+			}
+		}
+		return out
+	}
+	collector.Alert = func(ctx context.Context, a metrics.Alert) {
+		_ = alerts.Send(ctx, alert.Alert{Kind: a.Kind, Severity: a.Severity, Title: a.Title, Message: a.Message,
+			Link: panelLink("/servers/local")}, "", 0)
+	}
+	go collector.Run(ctx)
 	// Daily image cleanup, the first a while after boot.
 	go func() {
 		wait := 15 * time.Minute
@@ -253,6 +287,7 @@ func run(log *slog.Logger) error {
 		Backups: backups,
 		Alerts:  alerts,
 		MCP:     mcp.HTTPHandler,
+		Metrics: collector,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -47,6 +50,9 @@ type alertsView struct {
 	WebhookURL       string       `json:"webhookUrl"`
 	FailedOperations bool         `json:"failedOperations"`
 	DiskFreePercent  int          `json:"diskFreePercent"`
+	CPUPercent       int          `json:"cpuPercent"`
+	MemoryPercent    int          `json:"memoryPercent"`
+	Restarts         bool         `json:"restarts"`
 	Recent           []alert.Sent `json:"recent"`
 }
 
@@ -71,7 +77,8 @@ func (s *Server) alertsView(ctx context.Context, c alert.Config) (alertsView, er
 		return alertsView{}, err
 	}
 	v := alertsView{PushPublicKey: key, Devices: []deviceView{}, WebhookURL: c.WebhookURL,
-		FailedOperations: c.FailedOperations, DiskFreePercent: c.DiskFreePercent, Recent: recent}
+		FailedOperations: c.FailedOperations, DiskFreePercent: c.DiskFreePercent, CPUPercent: c.CPUPercent,
+		MemoryPercent: c.MemoryPercent, Restarts: c.Restarts, Recent: recent}
 	for _, d := range ds {
 		host := d.Endpoint
 		if u, err := url.Parse(d.Endpoint); err == nil {
@@ -111,15 +118,33 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 }
 
 // putAlerts: PUT /api/v1/system/alerts {"email","webhookUrl",
-// "failedOperations","diskFreePercent"}. Blank email secrets keep the
+// "failedOperations","diskFreePercent","cpuPercent","memoryPercent","restarts"}. Blank email secrets keep the
 // stored ones; "email": null turns email off.
 func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err := s.alertsOff(); err != nil {
 		return err
 	}
-	var req alert.Config
-	if err := readJSON(r, &req); err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
 		return err
+	}
+	var req alert.Config
+	if err := readJSON(&http.Request{Body: io.NopCloser(bytes.NewReader(body))}, &req); err != nil {
+		return err
+	}
+	// Rules a client doesn't send (an older panel or agent) keep their values.
+	var sent map[string]json.RawMessage
+	_ = json.Unmarshal(body, &sent)
+	if cur, err := s.alerts.Config(r.Context()); err == nil {
+		if _, ok := sent["cpuPercent"]; !ok {
+			req.CPUPercent = cur.CPUPercent
+		}
+		if _, ok := sent["memoryPercent"]; !ok {
+			req.MemoryPercent = cur.MemoryPercent
+		}
+		if _, ok := sent["restarts"]; !ok {
+			req.Restarts = cur.Restarts
+		}
 	}
 	c, err := s.alerts.SetConfig(r.Context(), req)
 	if err != nil {
