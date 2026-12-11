@@ -1,24 +1,46 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, type DNSHost, type Route, type Service } from "../api";
 import { DNSPill, TakeOver, useDNS } from "../dns";
-import { Crumbs, describeError, Empty, useDomainHref, useToast } from "../ui";
+import { Crumbs, describeError, Empty, Icon, Sheet, useDomainHref, useToast } from "../ui";
+
+interface Domain { host: string; routes: Route[]; dns?: DNSHost }
+type Health = { tone: "ok" | "warn" | "bad" | "idle"; label: string; why?: string };
+
+// health folds routes, HTTPS and DNS into the one status a domain row shows.
+function health(d: Domain): Health {
+  const h = d.dns;
+  if (h?.state === "error") return { tone: "bad", label: "DNS error", why: h.message };
+  if (h?.state === "conflict") return { tone: "warn", label: "DNS conflict", why: h.message };
+  if (h?.state === "no_address") return { tone: "warn", label: "Needs server IP", why: h.message };
+  if (d.routes.every((r) => r.stopped)) return { tone: "warn", label: "Stopped", why: "Every service on it is stopped, so it answers 503." };
+  if (h?.state === "local") return { tone: "idle", label: "Local" };
+  if (!h || h.state === "no_zone") return { tone: "idle", label: "DNS not managed", why: "Point its DNS at this server yourself." };
+  return { tone: "ok", label: "Working" };
+}
 
 export function Domains() {
   const routes = useQuery({ queryKey: ["routes"], queryFn: api.routes });
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const dns = useDNS().data;
-  const href = useDomainHref();
-  const srv = useQuery({ queryKey: ["servers"], queryFn: api.servers }).data?.[0];
   const qc = useQueryClient();
   const toast = useToast();
   const [syncing, setSyncing] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "attention">("all");
   const byId = new Map((services.data ?? []).map((s) => [s.id, s]));
   const dnsByHost = new Map((dns?.hosts ?? []).map((h) => [h.host, h]));
-  const rows = [...(routes.data ?? [])].sort((a, b) => a.host.localeCompare(b.host) || (b.paths?.[0] ?? "").length - (a.paths?.[0] ?? "").length);
   const managed = (dns?.connections.length ?? 0) > 0;
-  const groups = [...rows.reduce((m, r) => m.set(r.host, [...(m.get(r.host) ?? []), r]), new Map<string, typeof rows>())];
+  const grouped = new Map<string, Route[]>();
+  for (const r of routes.data ?? []) grouped.set(r.host, [...(grouped.get(r.host) ?? []), r]);
+  const domains: Domain[] = [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([host, rs]) => ({
+    host, dns: dnsByHost.get(host.toLowerCase()),
+    routes: rs.sort((a, b) => (b.paths?.[0] ?? "").length - (a.paths?.[0] ?? "").length),
+  }));
+  const needs = domains.filter((d) => ["bad", "warn"].includes(health(d).tone));
+  const shown = filter === "attention" ? needs : domains;
+  const current = domains.find((d) => d.host === open);
 
   const sync = async () => {
     setSyncing(true);
@@ -36,14 +58,10 @@ export function Domains() {
       <div className="page-head">
         <div>
           <h1>Domains</h1>
-          <div className="muted" style={{ fontSize: 13, marginTop: 6, maxWidth: 720, lineHeight: 1.55 }}>
-            Every domain Passify's proxy answers for. A domain works once its DNS points at this server, and HTTPS
-            certificates are then issued automatically.{" "}
-            {managed
-              ? "Domains in a connected Cloudflare zone get their records from Passify."
-              : <><Link to="/settings/integrations">Connect Cloudflare</Link> and Passify creates the records for you.</>}{" "}
-            Names ending in <span className="mono">.localhost</span> always point at your own computer.
-            {srv && srv.httpPort !== 80 && <> This server's proxy listens on ports <span className="mono">{srv.httpPort}</span> and <span className="mono">{srv.httpsPort}</span>, so links include the port.</>}
+          <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
+            {domains.length} {domains.length === 1 ? "domain" : "domains"}
+            {needs.length > 0 && <> · <span style={{ color: "var(--warn)" }}>{needs.length} need attention</span></>}
+            {!managed && <> · <Link to="/settings/integrations">Connect Cloudflare</Link> to manage DNS</>}
           </div>
         </div>
         {managed && (
@@ -54,57 +72,89 @@ export function Domains() {
           </div>
         )}
       </div>
-      {rows.length === 0 ? (
+      {domains.length === 0 ? (
         <Empty title="No domains routed">Give a deployed service a domain and it appears here.</Empty>
       ) : (
-        <div className="card table-wrap">
-          <table className="t domains-t">
-            <thead><tr><th>Domain</th><th>Path</th><th>Service</th><th>Upstream</th><th>HTTPS</th><th>DNS</th></tr></thead>
-            <tbody>
-              {groups.map(([host, rs]) => {
-                const h = dnsByHost.get(host.toLowerCase());
-                return rs.map((r, i) => {
-                  const s = byId.get(r.serviceId);
-                  const first = i === 0;
-                  return (
-                    <tr key={host + i} className={first ? "host-first" : "host-more"}>
-                      {first && (
-                        <td rowSpan={rs.length}>
-                          <a href={href(host, "", r.tls || !!h?.tunnel)} target="_blank" rel="noreferrer" style={{ color: "#fff" }}>{host}</a>
-                          {rs.length > 1 && <div className="faint" style={{ fontSize: 11 }}>{rs.length} services share this host</div>}
-                        </td>
-                      )}
-                      <td className="mono" style={{ fontSize: 12.5 }}>{r.paths?.length ? r.paths.join(", ") : <span className="muted">{rs.length > 1 ? "/ (everything else)" : "/"}</span>}</td>
-                      <td>{s ? <Link to={`/p/${s.project}/${s.environment}/${s.name}`} style={{ color: "var(--text-2)" }}><span className="muted">{s.project} / </span>{s.name}</Link>
-                        : r.serviceId === "passify" ? <Link to="/settings/server" style={{ color: "var(--text-2)" }}>Passify panel</Link> : "—"}</td>
-                      <td className="mono muted" style={{ fontSize: 12 }}>{r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}</td>
-                      {first && (
-                        <td rowSpan={rs.length}>
-                          {h?.tunnel ? <span className="pill ok" title="Cloudflare serves HTTPS and forwards through the tunnel">Cloudflare</span>
-                            : r.tls ? <span className="pill ok">Let's Encrypt</span> : <span className="pill idle">HTTP only</span>}
-                        </td>
-                      )}
-                      {first && (
-                        <td rowSpan={rs.length}>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                            <DNSPill h={h} />
-                            {h?.tunnel && h.state === "ok" && <span className="muted" style={{ fontSize: 12 }}>via Cloudflare Tunnel</span>}
-                            {h && h.state !== "ok" && h.state !== "local" && <span className="muted" style={{ fontSize: 12, maxWidth: 320 }}>{h.message}</span>}
-                            {h && <TakeOver h={h} />}
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  );
-                });
-              })}
-            </tbody>
-          </table>
-          <div className="muted" style={{ fontSize: 12, padding: "0 18px 14px" }}>
-            When several services share a host, the longest matching path wins; the service on <span className="mono">/</span> gets everything else.
+        <>
+          {needs.length > 0 && (
+            <div className="seg sm" style={{ marginBottom: 12 }}>
+              <button type="button" className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>All</button>
+              <button type="button" className={filter === "attention" ? "on" : ""} onClick={() => setFilter("attention")}>Needs attention</button>
+            </div>
+          )}
+          <div className="card dom-list">
+            {shown.map((d) => {
+              const st = health(d);
+              const svcs = d.routes.map((r) => byId.get(r.serviceId)?.name ?? (r.serviceId === "passify" ? "Passify panel" : "—"));
+              return (
+                <button key={d.host} type="button" className="dom-row" onClick={() => setOpen(d.host)}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="dom-host">{d.host}</div>
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      {svcs.length > 2 ? `${svcs.length} services` : svcs.join(" · ")}
+                    </div>
+                  </div>
+                  {d.routes.some((r) => r.tls) || d.dns?.tunnel ? <span className="faint" title="HTTPS"><Icon name="lock" size={14} /></span> : null}
+                  <span className={"pill " + st.tone} title={st.why}>{st.label}</span>
+                </button>
+              );
+            })}
           </div>
-        </div>
+        </>
       )}
+      {current && <DomainSheet d={current} byId={byId} onClose={() => setOpen(null)} />}
     </>
+  );
+}
+
+function DomainSheet({ d, byId, onClose }: { d: Domain; byId: Map<string, Service>; onClose: () => void }) {
+  const href = useDomainHref();
+  const srv = useQuery({ queryKey: ["servers"], queryFn: api.servers }).data?.[0];
+  const h = d.dns;
+  const tls = d.routes.some((r) => r.tls);
+  const st = health(d);
+  return (
+    <Sheet title={d.host} onClose={onClose}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
+        <span className={"pill " + st.tone}>{st.label}</span>
+        <a className="btn sm" href={href(d.host, "", tls || !!h?.tunnel)} target="_blank" rel="noreferrer">Open <Icon name="external" size={12} /></a>
+      </div>
+      {st.why && <div className="muted" style={{ fontSize: 13, marginBottom: 16 }}>{st.why}</div>}
+
+      <div className="section-label">Routes</div>
+      <div className="dom-routes">
+        {d.routes.map((r, i) => {
+          const s = byId.get(r.serviceId);
+          return (
+            <div key={i} className="dom-route">
+              <span className="mono" style={{ fontSize: 12.5 }}>{r.paths?.length ? r.paths.join(", ") : d.routes.length > 1 ? "/ (everything else)" : "/"}</span>
+              <span>{s ? <Link to={`/p/${s.project}/${s.environment}/${s.name}`}><span className="muted">{s.project} / </span>{s.name}</Link>
+                : r.serviceId === "passify" ? <Link to="/settings/server">Passify panel</Link> : "—"}</span>
+              <span className="mono muted" style={{ fontSize: 12 }}>{r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}</span>
+            </div>
+          );
+        })}
+      </div>
+      {d.routes.length > 1 && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>The longest matching path wins.</div>}
+
+      <dl className="kv" style={{ marginTop: 20 }}>
+        <div>
+          <dt>HTTPS</dt>
+          <dd>{h?.tunnel ? "Cloudflare, through the tunnel" : tls ? "Let's Encrypt, renewed automatically" : "HTTP only"}</dd>
+        </div>
+        <div>
+          <dt>DNS</dt>
+          <dd><DNSPill h={h} /></dd>
+        </div>
+        {srv && srv.httpPort !== 80 && (
+          <div>
+            <dt>Proxy ports</dt>
+            <dd className="mono">{srv.httpPort} / {srv.httpsPort}</dd>
+          </div>
+        )}
+      </dl>
+      {h && !["ok", "local"].includes(h.state) && h.message && <div className="muted" style={{ fontSize: 13, marginTop: 12 }}>{h.message}</div>}
+      {h && <div style={{ marginTop: 12 }}><TakeOver h={h} /></div>}
+    </Sheet>
   );
 }

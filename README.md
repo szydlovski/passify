@@ -56,6 +56,13 @@ else's wrong tokens don't lock you out.
 done: connect GitHub, add backup storage, save the backup key, deploy a first
 service. Hide closes it for good in that browser.
 
+**Domains.** The Domains page lists every host the proxy answers for, with
+one status each: Working, Local (`*.localhost`), DNS not managed, Stopped, or
+a DNS problem. Open a domain for its routes (several services can share a
+host; the longest matching path wins), HTTPS and DNS records. A domain works
+once its DNS points at the server; Let's Encrypt certificates follow on their
+own. With Cloudflare connected, Passify writes the records.
+
 **Sign-in.** There is one secret: the API token in `data/api-token` (keep it
 in your password manager), plus Pipeville ID or another OpenID Connect
 provider if you set one. Sessions are stored server-side: Settings → Signed-in browsers

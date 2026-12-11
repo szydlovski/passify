@@ -394,7 +394,6 @@ a.chip:hover { color: #fff; }
 .kv2 > span:nth-child(odd) { color: var(--text-2); }
 .ref-row { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; }
 .db-row, .file-row { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-.domains-t tr.host-more td { border-top-color: transparent; }
 .zone-chip { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--surface-3); border: 1px solid transparent; color: var(--text-1, #ddd); cursor: pointer; }
 .zone-chip:hover { border-color: var(--line-2); color: #fff; }
 
@@ -567,3 +566,16 @@ a.chip:hover { color: #fff; }
 .onboard-step.done { opacity: .6; }
 .onboard-mark { flex: 0 0 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--surface-3); color: var(--muted); }
 .onboard-step.done .onboard-mark { background: var(--ok-bg); color: var(--ok); }
+
+/* Domains list */
+.dom-list { padding: 4px 0; }
+.dom-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 18px; background: none; border: 0; border-top: 1px solid var(--line); color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.dom-row:first-child { border-top: 0; }
+.dom-row:hover { background: var(--surface-2); }
+.dom-host { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dom-routes { display: flex; flex-direction: column; margin-top: 8px; }
+.dom-route { display: grid; grid-template-columns: 150px 1fr; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dom-route:first-child { border-top: 0; }
+.dom-route > :first-child { overflow-wrap: anywhere; }
+.dom-route > :last-child { grid-column: 2; }
+@media (max-width: 640px) { .dom-route { grid-template-columns: 1fr; } .dom-route > :last-child { grid-column: 1; } }
