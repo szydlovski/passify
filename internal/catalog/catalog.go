@@ -1,12 +1,16 @@
-package mcp
+// Package catalog describes every operation of Passify's HTTP API: name,
+// method, path, description. The MCP server and the CLI are generated from
+// it, and a test keeps it in step with the API's router.
+package catalog
 
 import (
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 )
 
-// Route is one API endpoint, for the search tool. routes_test.go checks this
-// list against internal/api so it cannot drift.
+// Route is one API operation.
 type Route struct {
 	Name        string `json:"name"`
 	Method      string `json:"method"`
@@ -117,9 +121,9 @@ var Routes = []Route{
 	{"github.disconnect", "DELETE", "/api/v1/github", "Disconnect the GitHub App. Private repositories stop building.", true},
 }
 
-// SearchRoutes ranks routes by how many query words appear in their method,
+// Search ranks routes by how many query words appear in their method,
 // path or description. An empty query lists everything.
-func SearchRoutes(query string) []Route {
+func Search(query string) []Route {
 	words := strings.Fields(strings.ToLower(query))
 	type scored struct {
 		r Route
@@ -150,4 +154,56 @@ func SearchRoutes(query string) []Route {
 		out[i] = h.r
 	}
 	return out
+}
+
+var paramRe = regexp.MustCompile(`\{([a-z]+)\}`)
+
+// Params lists a route's path parameters, e.g. [id] or [ref env].
+func (r Route) Params() []string {
+	var out []string
+	for _, m := range paramRe.FindAllStringSubmatch(r.Path, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// Fill puts args into the path parameters (escaped) and returns the path
+// without the /api/v1 prefix, the args left over, and any missing parameter.
+func (r Route) Fill(args map[string]string) (path string, rest map[string]string, missing []string) {
+	rest = map[string]string{}
+	used := map[string]bool{}
+	path = strings.TrimPrefix(r.Path, "/api/v1")
+	path = paramRe.ReplaceAllStringFunc(path, func(m string) string {
+		k := m[1 : len(m)-1]
+		v := strings.TrimSpace(args[k])
+		if v == "" {
+			missing = append(missing, k)
+			return m
+		}
+		used[k] = true
+		return url.PathEscape(v)
+	})
+	for k, v := range args {
+		if !used[k] {
+			rest[k] = v
+		}
+	}
+	return path, rest, missing
+}
+
+// ByName finds an operation.
+func ByName(name string) (Route, bool) {
+	name = strings.TrimSpace(name)
+	for _, r := range Routes {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return Route{}, false
+}
+
+// Stream reports operations that answer with a stream or a download
+// rather than one value.
+func (r Route) Stream() bool {
+	return r.Name == "services.terminal" || r.Name == "events" || r.Name == "backups.download"
 }

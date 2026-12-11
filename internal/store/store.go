@@ -77,6 +77,7 @@ func Open(path string, box *secret.Box) (*Store, error) {
 	for _, m := range []string{
 		`ALTER TABLE operations ADD COLUMN target TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE operations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE oauth_grants ADD COLUMN audience TEXT NOT NULL DEFAULT 'mcp'`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)

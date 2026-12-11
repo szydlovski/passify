@@ -206,10 +206,35 @@ Claude Desktop (`claude_desktop_config.json`):
 
 Everything it starts shows up in Deployments with actor "Claude via MCP".
 
+## CLI
+
+`passify` signs in to a server once through the browser (the same OAuth flow,
+with a one-off listener on 127.0.0.1) and keeps a token per server in your
+config directory. Release pages carry builds for Linux, macOS and Windows.
+
+```sh
+go build -o passify ./cmd/passify
+passify login https://passify.example.com
+passify status                      # services and what needs attention
+passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wait
+passify logs acme.production.api -f
+passify vars acme                   # set or missing per environment, never values
+passify vars set acme production MODE=live
+passify op --list volumes           # any operation in the API catalog…
+passify op services.volumes id=acme.production.api
+passify run copy-vars.js            # a script: api.call(name, args, body)
+passify api GET /api/v1/system      # a raw request
+```
+
+The CLI's token opens the whole API, like the panel, so the consent page
+says so. In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token)
+instead of signing in. Add `--json` for machine-readable output.
+
 ## Layout
 
 ```
 cmd/passifyd        daemon entry point
+cmd/passify         the CLI
 cmd/passify-mcp     MCP server for agents over stdio (passifyd serves /mcp)
 internal/spec       service spec, validation, plan diff
 internal/store      SQLite state, revisions, operations
@@ -217,5 +242,7 @@ internal/ops        operation runner and event hub
 internal/engine     Docker: build, deploy, health, compose, routes
 internal/proxy      Caddy config rendering and admin API
 internal/api        HTTP API, OAuth for MCP clients, GitHub webhook
+internal/catalog    every API operation by name, for the MCP and the CLI
 internal/mcp        MCP tools over the HTTP API
+internal/cli        the passify command
 ```

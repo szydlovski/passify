@@ -46,8 +46,9 @@ type identity struct {
 type identityKey struct{}
 
 // internalKey marks requests the MCP server makes to the API in-process.
-// App tokens are issued for /mcp and work only there, so an app can't skip
-// the MCP's redaction of secrets by calling the API directly.
+// Most app tokens are issued for /mcp and work only there, so an assistant
+// can't skip the MCP's redaction of secrets by calling the API directly.
+// Tokens for the API itself (resource …/api: the CLI) work everywhere.
 type internalKey struct{}
 
 func identityOf(ctx context.Context) (identity, bool) {
@@ -71,8 +72,8 @@ func (s *Server) identify(r *http.Request, allowApp bool) (identity, bool) {
 			}
 			return identity{Kind: "token", Who: "token", Actor: a}, true
 		}
-		if strings.HasPrefix(t, "pfa_") && allowApp {
-			return s.appIdentity(r.Context(), t)
+		if strings.HasPrefix(t, "pfa_") {
+			return s.appIdentity(r.Context(), t, allowApp)
 		}
 		return identity{}, false
 	}
@@ -87,13 +88,13 @@ func (s *Server) identify(r *http.Request, allowApp bool) (identity, bool) {
 	return identity{Kind: "session", Who: se.Who, Actor: a}, true
 }
 
-func (s *Server) appIdentity(ctx context.Context, token string) (identity, bool) {
+func (s *Server) appIdentity(ctx context.Context, token string, mcp bool) (identity, bool) {
 	if s.st == nil {
 		return identity{}, false
 	}
 	now := time.Now()
 	g, err := s.st.GrantByAccess(ctx, hashSecret(token), now)
-	if err != nil || subtle.ConstantTimeCompare([]byte(g.TokenFP), []byte(s.tokenFP())) != 1 {
+	if err != nil || subtle.ConstantTimeCompare([]byte(g.TokenFP), []byte(s.tokenFP())) != 1 || (!mcp && g.Audience != "api") {
 		return identity{}, false
 	}
 	if now.Sub(g.LastUsed) > 5*time.Minute {
@@ -255,6 +256,7 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) error {
 // ---------- consent (panel) ----------
 
 type authCode struct {
+	Audience  string
 	ClientID  string
 	Redirect  string
 	Challenge string
@@ -297,7 +299,18 @@ type authorizeReq struct {
 	State               string `json:"state"`
 	CodeChallenge       string `json:"codeChallenge"`
 	CodeChallengeMethod string `json:"codeChallengeMethod"`
+	Resource            string `json:"resource"`
 	Approve             bool   `json:"approve"`
+}
+
+// audience reads the resource an app asks for (RFC 8707): …/api is the
+// whole API (the CLI); anything else, or nothing, is /mcp.
+func audience(resource string) string {
+	u, err := url.Parse(resource)
+	if err == nil && (strings.HasSuffix(u.Path, "/api") || strings.HasSuffix(u.Path, "/api/v1")) {
+		return "api"
+	}
+	return "mcp"
 }
 
 // checkAuthorize validates a request from the consent page. Errors here are
@@ -333,7 +346,8 @@ func (s *Server) authorizeInfo(w http.ResponseWriter, r *http.Request) error {
 	}
 	u, _ := url.Parse(q.Get("redirect_uri"))
 	id, _ := identityOf(r.Context())
-	writeJSON(w, 200, map[string]any{"name": c.Name, "redirectHost": u.Host, "redirectScheme": u.Scheme, "who": id.Who})
+	writeJSON(w, 200, map[string]any{"name": c.Name, "redirectHost": u.Host, "redirectScheme": u.Scheme, "who": id.Who,
+		"audience": audience(q.Get("resource"))})
 	return nil
 }
 
@@ -363,10 +377,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) error {
 		v.Set("error_description", "the request was denied in the Passify panel")
 	} else {
 		code := "pfc_" + randomString(32)
-		s.codes.put(hashSecret(code), authCode{ClientID: c.ID, Redirect: q.RedirectURI, Challenge: q.CodeChallenge,
+		s.codes.put(hashSecret(code), authCode{Audience: audience(q.Resource), ClientID: c.ID, Redirect: q.RedirectURI, Challenge: q.CodeChallenge,
 			Who: id.Who, Exp: time.Now().Add(codeTTL)})
 		v.Set("code", code)
-		s.log.Info("oauth app approved", "app", c.ID, "name", c.Name, "by", id.Actor, "ip", s.clientIP(r))
+		s.log.Info("oauth app approved", "app", c.ID, "name", c.Name, "audience", audience(q.Resource), "by", id.Actor, "ip", s.clientIP(r))
 	}
 	u.RawQuery = v.Encode()
 	writeJSON(w, 200, map[string]string{"redirect": u.String()})
@@ -406,7 +420,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		var err error
-		g, err = s.st.CreateOAuthGrant(r.Context(), store.OAuthGrant{ClientID: a.ClientID, Who: a.Who, TokenFP: s.tokenFP(),
+		g, err = s.st.CreateOAuthGrant(r.Context(), store.OAuthGrant{ClientID: a.ClientID, Who: a.Who, TokenFP: s.tokenFP(), Audience: a.Audience,
 			CreatedAt: now, LastUsed: now, ExpiresAt: now.Add(refreshTTL), AccessExpires: now.Add(accessTTL)},
 			hashSecret(access), hashSecret(refresh))
 		if err != nil {
@@ -467,7 +481,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {
 		if g.TokenFP != fp {
 			continue
 		}
-		out = append(out, map[string]any{"id": g.ID, "name": g.ClientName, "who": g.Who, "createdAt": g.CreatedAt,
+		out = append(out, map[string]any{"id": g.ID, "name": g.ClientName, "who": g.Who, "audience": g.Audience, "createdAt": g.CreatedAt,
 			"lastUsed": g.LastUsed, "expiresAt": g.ExpiresAt, "current": g.ID == id.GrantID})
 	}
 	writeJSON(w, 200, map[string]any{"apps": out, "mcpUrl": s.publicOrigin(r) + mcpPath})

@@ -193,18 +193,18 @@ func TestOAuthRefreshRotatesAndRevokes(t *testing.T) {
 	if code, _ := postForm(t, hs.URL+"/oauth/token", ref); code != 400 {
 		t.Error("a used refresh token worked again")
 	}
-	if _, ok := s.appIdentity(context.Background(), access); ok {
+	if _, ok := s.appIdentity(context.Background(), access, true); ok {
 		t.Error("the old access token still works after a refresh")
 	}
 	newAccess := toks["access_token"].(string)
-	id, ok := s.appIdentity(context.Background(), newAccess)
+	id, ok := s.appIdentity(context.Background(), newAccess, true)
 	if !ok {
 		t.Fatal("new access token refused")
 	}
 	if err := s.st.DeleteOAuthGrant(context.Background(), id.GrantID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.appIdentity(context.Background(), newAccess); ok {
+	if _, ok := s.appIdentity(context.Background(), newAccess, true); ok {
 		t.Error("a disconnected app still gets in")
 	}
 }

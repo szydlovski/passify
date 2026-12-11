@@ -1,7 +1,8 @@
 # Publishes a Passify release when a version tag is pushed:
 #   git tag v0.2.0 && git push origin v0.2.0
 # Each release carries passifyd-linux-<arch> (panel inside) with its .sha256,
-# which running Passify servers check for and install (Server → Passify).
+# which running Passify servers check for and install (Server → Passify),
+# and the passify CLI for Linux, macOS and Windows.
 name: release
 
 on:
@@ -48,6 +49,13 @@ jobs:
               -ldflags "-s -w -X main.version=$VERSION" -o dist/passifyd-linux-$ARCH ./cmd/passifyd
             CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
               -ldflags "-s -w" -o dist/passify-mcp-linux-$ARCH ./cmd/passify-mcp
+          done
+          for OS in linux darwin windows; do
+            for ARCH in amd64 arm64; do
+              EXT=""; [ "$OS" = windows ] && EXT=".exe"
+              CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -trimpath \
+                -ldflags "-s -w" -o dist/passify-$OS-$ARCH$EXT ./cmd/passify
+            done
           done
           for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
           ./dist/passifyd-linux-amd64 --version

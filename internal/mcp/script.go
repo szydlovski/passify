@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"passify/internal/catalog"
+
 	"github.com/dop251/goja"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,11 +32,19 @@ type scriptIn struct {
 	AllowDestructive bool   `json:"allowDestructive,omitempty" jsonschema:"let the script run destructive operations; only once the user agreed to exactly that"`
 }
 
-type scriptOut struct {
+// ScriptResult is what a script gave back.
+type ScriptResult struct {
 	Result any      `json:"result,omitempty"`
 	Log    []string `json:"log,omitempty"`
 	Calls  int      `json:"calls"`
 	Error  string   `json:"error,omitempty"`
+}
+
+// RunScript runs a script against the API through c: the CLI's
+// "passify run". Answers are redacted as they are for agents.
+func RunScript(ctx context.Context, c *Client, script string, timeoutSeconds int, allowDestructive bool) (ScriptResult, error) {
+	t := &tools{c: c, poll: time.Second}
+	return t.run(ctx, scriptIn{Script: script, TimeoutSeconds: timeoutSeconds, AllowDestructive: allowDestructive})
 }
 
 func (t *tools) runScript(ctx context.Context, _ *sdk.CallToolRequest, in scriptIn) (*sdk.CallToolResult, any, error) {
@@ -54,7 +64,7 @@ func (t *tools) runScript(ctx context.Context, _ *sdk.CallToolRequest, in script
 
 // run executes a script and reports its result, log and error. A script's
 // own failure is part of the answer, not a Go error.
-func (t *tools) run(ctx context.Context, in scriptIn) (scriptOut, error) {
+func (t *tools) run(ctx context.Context, in scriptIn) (ScriptResult, error) {
 	limit := scriptDefaultTimeout
 	if in.TimeoutSeconds > 0 {
 		limit = min(time.Duration(in.TimeoutSeconds)*time.Second, scriptMaxTimeout)
@@ -64,7 +74,7 @@ func (t *tools) run(ctx context.Context, in scriptIn) (scriptOut, error) {
 
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
-	var out scriptOut
+	var out ScriptResult
 	size := 0
 	logf := func(call goja.FunctionCall) goja.Value {
 		parts := make([]string, 0, len(call.Arguments))
@@ -108,7 +118,7 @@ func (t *tools) run(ctx context.Context, in scriptIn) (scriptOut, error) {
 	})
 	_ = api.Set("find", func(q string) any {
 		var ops []opView
-		for _, r := range SearchRoutes(q) {
+		for _, r := range catalog.Search(q) {
 			ops = append(ops, viewOf(r))
 		}
 		return toPlain(ops)

@@ -165,13 +165,13 @@ export interface OIDCInfo {
   allowAnyone: boolean; redirectUri: string; signedInAs?: string; warning?: string;
 }
 export interface ConnectedApp {
-  id: string; name: string; who: string; createdAt: string; lastUsed: string; expiresAt: string; current: boolean;
+  id: string; name: string; who: string; audience: "mcp" | "api"; createdAt: string; lastUsed: string; expiresAt: string; current: boolean;
 }
 
-export interface AuthorizeInfo { name: string; redirectHost: string; redirectScheme: string; who: string }
+export interface AuthorizeInfo { name: string; redirectHost: string; redirectScheme: string; who: string; audience: "mcp" | "api" }
 
 export interface AuthorizeRequest {
-  clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; approve: boolean;
+  clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; resource: string; approve: boolean;
 }
 
 export interface PanelSession {

@@ -9,38 +9,13 @@ import (
 	"regexp"
 	"strings"
 
+	"passify/internal/catalog"
+
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Operations: every API route by name, for find_operations, call_operation
 // and the api object of run_script.
-
-var paramRe = regexp.MustCompile(`\{([a-z]+)\}`)
-
-// Params lists a route's path parameters, e.g. [id] or [ref env].
-func (r Route) Params() []string {
-	var out []string
-	for _, m := range paramRe.FindAllStringSubmatch(r.Path, -1) {
-		out = append(out, m[1])
-	}
-	return out
-}
-
-// RouteByName finds an operation in the catalog.
-func RouteByName(name string) (Route, bool) {
-	name = strings.TrimSpace(name)
-	for _, r := range Routes {
-		if r.Name == name {
-			return r, true
-		}
-	}
-	return Route{}, false
-}
-
-// streams can't be answered as one value.
-func stream(r Route) bool {
-	return r.Name == "services.terminal" || r.Name == "events" || r.Name == "backups.download"
-}
 
 type opView struct {
 	Name        string   `json:"name"`
@@ -51,7 +26,7 @@ type opView struct {
 	Destructive bool     `json:"destructive,omitempty"`
 }
 
-func viewOf(r Route) opView {
+func viewOf(r catalog.Route) opView {
 	return opView{r.Name, r.Method, r.Path, r.Params(), r.Description, r.Destructive}
 }
 
@@ -74,37 +49,29 @@ var specPath = regexp.MustCompile(`^/services/([^/]+)/(spec|plan)$`)
 // invoke runs one catalog operation. args fill the path parameters; the
 // rest become query parameters. Destructive operations need confirm.
 func (t *tools) invoke(ctx context.Context, name string, args map[string]any, body any, confirm bool) (callResult, error) {
-	r, ok := RouteByName(name)
+	r, ok := catalog.ByName(name)
 	if !ok {
 		return callResult{}, fmt.Errorf("no operation %q; find one with find_operations", name)
 	}
-	if stream(r) {
+	if r.Stream() {
 		return callResult{}, fmt.Errorf("%s is a stream or a download; use service_logs or get_operation instead", name)
 	}
 	if r.Destructive && !confirm {
 		return callResult{}, fmt.Errorf("%s is destructive: ask the user first, then call again with confirm=true", name)
 	}
-	q := url.Values{}
-	used := map[string]bool{}
-	path := strings.TrimPrefix(r.Path, "/api/v1")
-	var missing []string
-	path = paramRe.ReplaceAllStringFunc(path, func(m string) string {
-		k := m[1 : len(m)-1]
-		v := strings.TrimSpace(fmt.Sprint(args[k]))
-		if args[k] == nil || v == "" {
-			missing = append(missing, k)
-			return m
+	sargs := map[string]string{}
+	for k, v := range args {
+		if v != nil {
+			sargs[k] = fmt.Sprint(v)
 		}
-		used[k] = true
-		return esc(v)
-	})
+	}
+	path, rest, missing := r.Fill(sargs)
 	if len(missing) > 0 {
 		return callResult{}, fmt.Errorf("%s needs %s in args", name, strings.Join(missing, ", "))
 	}
-	for k, v := range args {
-		if !used[k] && v != nil {
-			q.Set(k, fmt.Sprint(v))
-		}
+	q := url.Values{}
+	for k, v := range rest {
+		q.Set(k, v)
 	}
 	if q.Get("follow") == "1" {
 		q.Del("follow") // a followed log never ends
@@ -159,7 +126,7 @@ type callOpIn struct {
 }
 
 func (t *tools) findOperations(_ context.Context, _ *sdk.CallToolRequest, in findIn) (*sdk.CallToolResult, any, error) {
-	rs := SearchRoutes(in.Query)
+	rs := catalog.Search(in.Query)
 	if len(rs) == 0 {
 		return text("no operation matches; search with fewer words, or an empty query to list all"), nil, nil
 	}
