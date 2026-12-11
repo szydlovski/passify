@@ -82,6 +82,8 @@ func Open(path string, box *secret.Box) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
+	// Postgres services became databases with engines (v0.3).
+	_, _ = db.Exec(`UPDATE services SET kind='database' WHERE kind='postgres'`)
 	// Backfill operations recorded before target/project_id existed.
 	_, _ = db.Exec(`UPDATE operations SET
 		project_id = (SELECT e.project_id FROM services s JOIN environments e ON e.id=s.env_id WHERE s.id=operations.service_id),
@@ -370,7 +372,11 @@ func (s *Store) Spec(ctx context.Context, id string, rev int) (*spec.Service, er
 		return nil, fmt.Errorf("unseal spec %s@%d: %w", id, rev, err)
 	}
 	var sp spec.Service
-	return &sp, json.Unmarshal(raw, &sp)
+	if err := json.Unmarshal(raw, &sp); err != nil {
+		return nil, err
+	}
+	sp.Upgrade()
+	return &sp, nil
 }
 
 type Revision struct {

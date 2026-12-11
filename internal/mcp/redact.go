@@ -154,7 +154,11 @@ func RestoreHidden(next, current map[string]any) error {
 	nb, cb := sub(next, "build"), sub(current, "build")
 	restoreMap("build.secrets", sub(nb, "secrets"), sub(cb, "secrets"))
 	restoreMap("build.args", sub(nb, "args"), sub(cb, "args"))
-	if np := sub(next, "postgres"); np != nil {
+	for _, key := range []string{"database", "postgres"} {
+		np := sub(next, key)
+		if np == nil {
+			continue
+		}
 		if np["password"] == Hidden {
 			// The API keeps the stored password when none is sent.
 			delete(np, "password")

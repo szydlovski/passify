@@ -141,9 +141,9 @@ type Run struct {
 
 // Engine dumps and restores app data (the engine).
 type Engine interface {
-	DumpPostgres(ctx context.Context, serviceID, admin, db string, w io.Writer) error
-	VerifyDump(ctx context.Context, serviceID string, r io.Reader) error
-	RestorePostgres(ctx context.Context, serviceID, admin, db string, create bool, r io.Reader, log io.Writer) error
+	DumpDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, w io.Writer) error
+	VerifyDatabaseDump(ctx context.Context, serviceID string, d *spec.DB, r io.Reader) error
+	RestoreDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, create bool, r io.Reader, log io.Writer) error
 	// ServiceVolumes maps a service's named volumes to Docker volumes.
 	ServiceVolumes(ctx context.Context, s store.Service) (map[string]string, error)
 	DumpVolume(ctx context.Context, vol string, w io.Writer) error
@@ -343,9 +343,9 @@ func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable
 	if s.Spec == nil {
 		return b, nil
 	}
-	if s.Spec.Kind == spec.KindPostgres && s.Spec.Postgres != nil {
-		b.Databases = append(b.Databases, s.Spec.Postgres.Database)
-		for _, d := range s.Spec.Postgres.Databases {
+	if s.Spec.Kind == spec.KindDatabase && s.Spec.Database != nil && s.Spec.Database.SQL() {
+		b.Databases = append(b.Databases, s.Spec.Database.Database)
+		for _, d := range s.Spec.Database.Databases {
 			b.Databases = append(b.Databases, d.Name)
 		}
 	}
@@ -548,14 +548,17 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 			target := s.Project + "." + s.Environment + "." + s.Name
 			for _, db := range p.Databases {
 				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: db, Name: "pg-" + target + "-" + db + ".dump.pfyb"}
-				if s.Desired == "stopped" || s.Spec == nil || s.Spec.Postgres == nil {
+				if s.Spec != nil && s.Spec.Database != nil && s.Spec.Database.Engine != spec.EnginePostgres {
+					it.Kind, it.Name = s.Spec.Database.Engine, "my-"+target+"-"+db+".sql.pfyb"
+				}
+				if s.Desired == "stopped" || s.Spec == nil || s.Spec.Database == nil {
 					it.Error = "service is stopped or not deployed; not backed up"
 					r.Items = append(r.Items, it)
 					continue
 				}
-				admin := s.Spec.Postgres.User
-				up(&it, func(w io.Writer) error { return m.eng.DumpPostgres(ctx, s.ID, admin, db, w) },
-					func(rd io.Reader) error { return m.eng.VerifyDump(ctx, s.ID, rd) })
+				d := s.Spec.Database
+				up(&it, func(w io.Writer) error { return m.eng.DumpDatabase(ctx, s.ID, d, db, w) },
+					func(rd io.Reader) error { return m.eng.VerifyDatabaseDump(ctx, s.ID, d, rd) })
 			}
 			var vols map[string]string
 			if len(p.Volumes) > 0 {

@@ -30,14 +30,46 @@ func TestDuplicateRoute(t *testing.T) {
 
 func TestPostgresDefaults(t *testing.T) {
 	for v, dir := range map[string]string{"16-alpine": "/var/lib/postgresql/data", "17": "/var/lib/postgresql/data", "18": "/var/lib/postgresql/18/docker"} {
-		s := &Service{Kind: KindPostgres, Postgres: &Postgres{Version: v}}
+		// The pre-engine form still loads, as a database with engine postgres.
+		s := &Service{Kind: KindPostgres, Postgres: &DB{Version: v}}
 		s.Normalize("neptune-db")
+		if s.Kind != KindDatabase || s.Postgres != nil || s.Database.Engine != EnginePostgres || s.Database.User != "postgres" {
+			t.Fatalf("%s: not upgraded: %+v", v, s)
+		}
 		if s.Volumes[0].Target != dir {
 			t.Errorf("%s: data dir %s, want %s", v, s.Volumes[0].Target, dir)
 		}
-		if s.Postgres.Database != "neptune_db" || !s.Stateful() {
-			t.Errorf("%s: bad defaults %+v", v, s.Postgres)
+		if s.Database.Database != "neptune_db" || !s.Stateful() {
+			t.Errorf("%s: bad defaults %+v", v, s.Database)
 		}
+	}
+}
+
+func TestDatabaseEngines(t *testing.T) {
+	cases := []struct {
+		engine, version, image, dir, user, url string
+	}{
+		{EngineMySQL, "8.4", "mysql:8.4", "/var/lib/mysql", "root", "mysql://root:pw@shop-db:3306/shop_db"},
+		{EngineMariaDB, "11", "mariadb:11", "/var/lib/mysql", "root", "mysql://root:pw@shop-db:3306/shop_db"},
+		{EngineRedis, "7-alpine", "redis:7-alpine", "/data", "", "redis://default:pw@shop-db:6379"},
+	}
+	for _, c := range cases {
+		s := &Service{Kind: KindDatabase, Database: &DB{Engine: c.engine, Version: c.version, Password: "pw"}}
+		s.Normalize("shop-db")
+		if err := s.Validate(); err != nil {
+			t.Fatalf("%s: %v", c.engine, err)
+		}
+		d := s.Database
+		if d.Image() != c.image || s.Volumes[0].Target != c.dir || d.User != c.user {
+			t.Errorf("%s: image %s dir %s user %q", c.engine, d.Image(), s.Volumes[0].Target, d.User)
+		}
+		if u := d.URL("shop-db", d.Database, d.User, d.Password); u != c.url {
+			t.Errorf("%s: url %s, want %s", c.engine, u, c.url)
+		}
+	}
+	bad := &Service{Kind: KindDatabase, Database: &DB{Engine: "oracle", Version: "23"}}
+	if bad.Validate() == nil {
+		t.Error("accepted an unknown engine")
 	}
 }
 

@@ -13,7 +13,7 @@ import { NeededInputs, ProjectVariables } from "../variables";
 
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
-  if (s.kind === "postgres") return s.spec?.postgres?.version ?? "—";
+  if (s.kind === "database") return s.spec?.database?.version ?? "—";
   const img = s.liveImage || s.spec?.image || "";
   const tag = img.includes(":") ? img.slice(img.lastIndexOf(":") + 1) : img;
   return tag.replace(/^([0-9a-f]{7})[0-9a-f]*-r\d+$/, "$1") || "—";
@@ -21,7 +21,7 @@ export function versionOf(s: Service): string {
 
 export function domainOf(s: Service): { text: string; host?: string; path?: string; https?: boolean } {
   const ds = s.spec?.domains ?? [];
-  if (!ds.length) return { text: s.kind === "postgres" ? "internal" : "—" };
+  if (!ds.length) return { text: s.kind === "database" ? "internal" : "—" };
   const d = ds[0];
   const hosts = new Set(ds.map((x) => x.host));
   const path = d.paths?.length ? d.paths[0] : "";
@@ -129,7 +129,7 @@ export function ProjectPage() {
               title={`No services in ${envName} yet`}
               action={<button type="button" className="btn primary" onClick={() => setCreating(true)}>New service</button>}
             >
-              Deploy an app from GitHub, a Docker image, a Compose stack or a Postgres database.
+              Deploy an app from GitHub, a Docker image, a Compose stack or a database.
             </Empty>
           ) : (
             <div className="card table-wrap">

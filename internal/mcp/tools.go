@@ -17,12 +17,12 @@ import (
 // Version is reported to MCP clients.
 const Version = "0.1.0"
 
-const instructions = `Passify deploys and runs services (apps from Git or an image, Postgres, compose stacks) on Docker.
+const instructions = `Passify deploys and runs services (apps from Git or an image, databases: Postgres, MySQL, MariaDB or Redis, compose stacks) on Docker.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.
-Shared values live in environment variables (env_variables) and are referenced as ${{env.NAME}}; ${{pg.url}}, ${{pg.<database>.url}} and ${{svc.host}} point at other services of the same environment.
+Shared values live in environment variables (env_variables) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
 Never ask a person to paste a secret into the chat: declare it as a required input (PUT /projects/{ref}/inputs/{name} with a description of where it comes from) and reference it as ${{env.NAME}}; the person fills it in on the project's Variables tab, and services that use it can't deploy until then. GET /projects/{ref}/variables shows what is set and what is needed; POST /projects/{ref}/variables/transfer copies, moves, promotes or links values without revealing them.
 Several services can share a host on different paths (SPA on "/", API on "/api"); a host+path two services claim is refused.
 Everything else in the API is reachable with search_api then call_api.`
@@ -157,7 +157,7 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, and any running operation. revisions=true adds the spec history.",
 		Annotations: readOnly}, t.getService)
 	sdk.AddTool(s, &sdk.Tool{Name: "create_service", Title: "Create service",
-		Description: "Create a service in a project from a spec; deploy=true also deploys it (wait=true to follow). Postgres passwords are generated.",
+		Description: "Create a service in a project from a spec; deploy=true also deploys it (wait=true to follow). Database passwords are generated.",
 		Annotations: safeWrite}, t.createService)
 	sdk.AddTool(s, &sdk.Tool{Name: "update_spec", Title: "Plan or apply a spec change",
 		Description: "Change a service's spec. Always shows the plan (diff and effect: none, routes, restart, rebuild…) first; nothing is saved unless apply=true. With apply=true and deploy=true the new revision is rolled out.",
@@ -258,8 +258,8 @@ func summary(v map[string]any) map[string]any {
 			out["source"] = img
 		} else if g, ok := sp["git"].(map[string]any); ok {
 			out["source"] = str(g, "repo") + "@" + str(g, "branch")
-		} else if pg, ok := sp["postgres"].(map[string]any); ok {
-			out["source"] = "postgres " + str(pg, "version")
+		} else if db, ok := sp["database"].(map[string]any); ok {
+			out["source"] = str(db, "engine") + " " + str(db, "version")
 		}
 		var hosts []string
 		if ds, ok := sp["domains"].([]any); ok {

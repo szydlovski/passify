@@ -138,7 +138,7 @@ func fieldsChanged(cs []spec.Change) string {
 	names := map[string]string{
 		"env": "variables", "domains": "domains", "image": "image", "git": "source", "build": "build",
 		"compose": "compose file", "volumes": "volumes", "health": "health check", "command": "command",
-		"postgres": "database", "autoDeploy": "auto-deploy", "stopGrace": "stop grace",
+		"postgres": "database", "database": "database", "autoDeploy": "auto-deploy", "stopGrace": "stop grace",
 	}
 	seen := map[string]bool{}
 	var out []string

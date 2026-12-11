@@ -28,7 +28,8 @@ type fakeEngine struct {
 	fail     string // database whose dump fails
 }
 
-func (f *fakeEngine) DumpPostgres(_ context.Context, _, admin, db string, w io.Writer) error {
+func (f *fakeEngine) DumpDatabase(_ context.Context, _ string, d *spec.DB, db string, w io.Writer) error {
+	admin := d.User
 	if db == f.fail {
 		return errors.New("pg_dump: connection refused")
 	}
@@ -36,7 +37,7 @@ func (f *fakeEngine) DumpPostgres(_ context.Context, _, admin, db string, w io.W
 	return err
 }
 
-func (f *fakeEngine) VerifyDump(_ context.Context, _ string, r io.Reader) error {
+func (f *fakeEngine) VerifyDatabaseDump(_ context.Context, _ string, _ *spec.DB, r io.Reader) error {
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -58,13 +59,13 @@ func (f *fakeEngine) keep(name string, r io.Reader) error {
 	return err
 }
 
-func (f *fakeEngine) RestorePostgres(_ context.Context, _, _, db string, _ bool, r io.Reader, _ io.Writer) error {
+func (f *fakeEngine) RestoreDatabase(_ context.Context, _ string, _ *spec.DB, db string, _ bool, r io.Reader, _ io.Writer) error {
 	return f.keep(db, r)
 }
 
 func (f *fakeEngine) ServiceVolumes(_ context.Context, s store.Service) (map[string]string, error) {
 	out := map[string]string{}
-	if s.Spec == nil || s.Spec.Kind == spec.KindPostgres {
+	if s.Spec == nil || s.Spec.Kind == spec.KindDatabase {
 		return out, nil
 	}
 	for _, v := range s.Spec.Volumes {
@@ -123,7 +124,7 @@ func setup(t *testing.T) env {
 		t.Fatal(err)
 	}
 	envs, _ := st.Environments(ctx, p.ID)
-	sp := &spec.Service{Kind: spec.KindPostgres, Postgres: &spec.Postgres{Version: "17", Password: "pw",
+	sp := &spec.Service{Kind: spec.KindPostgres, Postgres: &spec.DB{Version: "17", Password: "pw",
 		Databases: []spec.Database{{Name: "extra", Password: "x"}}}}
 	sp.Normalize("db")
 	svc, err := st.CreateService(ctx, envs[0].ID, "db", "test", sp)
@@ -305,7 +306,7 @@ func TestAppBackupsAreOptIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		if strings.HasPrefix(n, "pg-") {
-			err = e.eng.RestorePostgres(ctx, "", "postgres", "extra", false, rc, io.Discard)
+			err = e.eng.RestoreDatabase(ctx, "", &spec.DB{User: "postgres"}, "extra", false, rc, io.Discard)
 		} else {
 			err = e.eng.RestoreVolume(ctx, "uploads", rc)
 		}

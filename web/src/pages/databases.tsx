@@ -5,13 +5,13 @@ import { Crumbs, Empty, StatusDot } from "../ui";
 
 export function Databases() {
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
-  const dbs = (services.data ?? []).filter((s) => s.kind === "postgres");
+  const dbs = (services.data ?? []).filter((s) => s.kind === "database");
   return (
     <>
       <div className="topbar"><Crumbs items={[{ label: "Databases" }]} /></div>
       <div className="page-head"><h1>Databases</h1></div>
       {services.data && dbs.length === 0 ? (
-        <Empty title="No databases">Create a Postgres service inside a project. It gets a volume, a generated password and a health check.</Empty>
+        <Empty title="No databases">Create a database inside a project: Postgres, MySQL, MariaDB or Redis. It gets a volume, a generated password and a health check.</Empty>
       ) : (
         <div className="card table-wrap">
           <table className="t">
@@ -20,10 +20,10 @@ export function Databases() {
               {dbs.map((s) => (
                 <tr key={s.id}>
                   <td><Link to={`/p/${s.project}/${s.environment}/${s.name}`} style={{ color: "#fff", fontWeight: 600 }}>{s.name}</Link>
-                    <div className="mono faint" style={{ fontSize: 11 }}>{s.spec?.postgres?.database}</div></td>
+                    <div className="mono faint" style={{ fontSize: 11 }}>{s.spec?.database?.database}</div></td>
                   <td className="muted">{s.project} / {s.environment}</td>
                   <td><StatusDot s={s} /></td>
-                  <td className="mono" style={{ fontSize: 12 }}>postgres:{s.spec?.postgres?.version}</td>
+                  <td className="mono" style={{ fontSize: 12 }}>{s.spec?.database?.engine ?? "postgres"}:{s.spec?.database?.version}</td>
                   <td className="mono muted" style={{ fontSize: 12 }}>{s.spec?.volumes?.[0]?.target}</td>
                 </tr>
               ))}

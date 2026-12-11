@@ -34,7 +34,12 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 		return out, nil
 	}
 	switch s.Spec.Kind {
-	case spec.KindPostgres:
+	case spec.KindDatabase:
+		// SQL databases are dumped instead; Redis keeps its data volume.
+		if s.Spec.Database == nil || s.Spec.Database.SQL() {
+			return out, nil
+		}
+		out["data"] = volumeName(s.ID, "data")
 		return out, nil
 	case spec.KindCompose:
 		res, err := e.docker.VolumeList(ctx, client.VolumeListOptions{

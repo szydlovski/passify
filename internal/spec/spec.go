@@ -5,7 +5,9 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -15,8 +17,22 @@ type Kind string
 const (
 	KindApp      Kind = "app"
 	KindCompose  Kind = "compose"
+	KindDatabase Kind = "database"
+	// KindPostgres is the kind Postgres services had before databases got
+	// engines. Upgrade turns it into KindDatabase with engine postgres.
 	KindPostgres Kind = "postgres"
 )
+
+// Database engines.
+const (
+	EnginePostgres = "postgres"
+	EngineMySQL    = "mysql"
+	EngineMariaDB  = "mariadb"
+	EngineRedis    = "redis"
+)
+
+// Engines lists the supported engines in the order the panel offers them.
+var Engines = []string{EnginePostgres, EngineMySQL, EngineMariaDB, EngineRedis}
 
 // Service is the full desired state of one deployable unit.
 type Service struct {
@@ -30,8 +46,10 @@ type Service struct {
 	// Compose.
 	Compose *Compose `json:"compose,omitempty"`
 
-	// Postgres.
-	Postgres *Postgres `json:"postgres,omitempty"`
+	// Database: a database server run by Passify.
+	Database *DB `json:"database,omitempty"`
+	// Postgres is the pre-engine form of Database; Upgrade moves it there.
+	Postgres *DB `json:"postgres,omitempty"`
 
 	Env     map[string]string `json:"env,omitempty"`
 	Command []string          `json:"command,omitempty"`
@@ -70,15 +88,84 @@ type Compose struct {
 	Inline string `json:"inline,omitempty"`
 }
 
-type Postgres struct {
-	Version  string `json:"version"`            // "16", "17-alpine", "18"
-	Database string `json:"database,omitempty"` // default: service name
-	User     string `json:"user,omitempty"`     // default "postgres"
+// DB is a database server. Every engine has a version and an admin
+// password; SQL engines also have a first database, an admin user and
+// extra databases.
+type DB struct {
+	Engine   string `json:"engine,omitempty"`   // postgres (default), mysql, mariadb, redis
+	Version  string `json:"version"`            // image tag: "17", "8.4", "11", "7-alpine"
+	Database string `json:"database,omitempty"` // default: service name (not for redis)
+	User     string `json:"user,omitempty"`     // default "postgres" / "root"; not for redis
 	Password string `json:"password,omitempty"` // generated on create if empty
 	// Databases are extra databases on the same server, each with its own
 	// owner. Passify creates them (and their users) on every deploy if they
-	// are missing, and keeps the passwords in step.
+	// are missing, and keeps the passwords in step. Not for redis.
 	Databases []Database `json:"databases,omitempty"`
+}
+
+// SQL reports whether the engine has databases and users.
+func (d *DB) SQL() bool { return d.Engine != EngineRedis }
+
+// Upgrade rewrites a pre-engine Postgres spec as a database spec. Stored
+// revisions are upgraded when read, so old and new compare equal.
+func (s *Service) Upgrade() {
+	if s.Kind == KindPostgres || (s.Postgres != nil && s.Database == nil) {
+		if s.Postgres != nil {
+			s.Database = s.Postgres
+		}
+		s.Kind, s.Postgres = KindDatabase, nil
+	}
+	if s.Kind == KindDatabase && s.Database != nil && s.Database.Engine == "" {
+		s.Database.Engine = EnginePostgres
+	}
+}
+
+// Image is the official image for the engine and version.
+func (d *DB) Image() string {
+	switch d.Engine {
+	case EngineMySQL:
+		return "mysql:" + d.Version
+	case EngineMariaDB:
+		return "mariadb:" + d.Version
+	case EngineRedis:
+		return "redis:" + d.Version
+	}
+	return "postgres:" + d.Version
+}
+
+// Port is where the engine listens inside the environment's network.
+func (d *DB) Port() int {
+	switch d.Engine {
+	case EngineMySQL, EngineMariaDB:
+		return 3306
+	case EngineRedis:
+		return 6379
+	}
+	return 5432
+}
+
+// URL is a connection URL to one of the server's databases (db) as user.
+// Redis has no databases or users: its URL carries only the password.
+func (d *DB) URL(host, db, user, password string) string {
+	hostport := fmt.Sprintf("%s:%d", host, d.Port())
+	switch d.Engine {
+	case EngineRedis:
+		return (&url.URL{Scheme: "redis", User: url.UserPassword("default", password), Host: hostport}).String()
+	case EngineMySQL, EngineMariaDB:
+		return (&url.URL{Scheme: "mysql", User: url.UserPassword(user, password), Host: hostport, Path: "/" + db}).String()
+	}
+	return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: hostport, Path: "/" + db}).String()
+}
+
+// DataDir is where the official image keeps its data.
+func (d *DB) DataDir() string {
+	switch d.Engine {
+	case EngineMySQL, EngineMariaDB:
+		return "/var/lib/mysql"
+	case EngineRedis:
+		return "/data"
+	}
+	return PostgresDataDir(d.Version)
 }
 
 type Database struct {
@@ -152,18 +239,27 @@ func (s *Service) Normalize(name string) {
 			s.Build.Context = "."
 		}
 	}
-	if s.Kind == KindPostgres && s.Postgres != nil {
-		if s.Postgres.User == "" {
-			s.Postgres.User = "postgres"
-		}
-		if s.Postgres.Database == "" {
-			s.Postgres.Database = strings.ReplaceAll(name, "-", "_")
+	s.Upgrade()
+	if s.Kind == KindDatabase && s.Database != nil {
+		db := s.Database
+		if db.SQL() {
+			if db.User == "" {
+				db.User = "postgres"
+				if db.Engine != EnginePostgres {
+					db.User = "root"
+				}
+			}
+			if db.Database == "" {
+				db.Database = strings.ReplaceAll(name, "-", "_")
+			}
+		} else {
+			db.User, db.Database, db.Databases = "", "", nil
 		}
 		if len(s.Volumes) == 0 {
-			s.Volumes = []Volume{{Name: "data", Target: PostgresDataDir(s.Postgres.Version)}}
+			s.Volumes = []Volume{{Name: "data", Target: db.DataDir()}}
 		}
-		for i := range s.Postgres.Databases {
-			d := &s.Postgres.Databases[i]
+		for i := range db.Databases {
+			d := &db.Databases[i]
 			d.Name = strings.TrimSpace(d.Name)
 			if d.User == "" {
 				d.User = d.Name
@@ -214,15 +310,20 @@ func (s *Service) Validate() error {
 		if s.Compose != nil && s.Compose.Path != "" && s.Git == nil {
 			add("compose: compose.path needs git")
 		}
-	case KindPostgres:
-		if s.Postgres == nil || s.Postgres.Version == "" {
-			add("postgres: postgres.version is required")
+	case KindDatabase, KindPostgres:
+		switch {
+		case s.Database == nil || s.Database.Version == "":
+			add("database: database.version is required")
+		case !slices.Contains(Engines, s.Database.Engine) && s.Database.Engine != "":
+			add("database: engine must be one of %s", strings.Join(Engines, ", "))
+		case !s.Database.SQL() && len(s.Database.Databases) > 0:
+			add("database: redis has no extra databases")
 		}
 		if len(s.Domains) > 0 {
-			add("postgres: databases cannot have public domains")
+			add("database: databases cannot have public domains")
 		}
 	default:
-		add("kind must be app, compose or postgres")
+		add("kind must be app, compose or database")
 	}
 	if s.Git != nil && s.Git.Repo == "" {
 		add("git.repo is required")
@@ -253,20 +354,20 @@ func (s *Service) Validate() error {
 			seen[k] = true
 		}
 	}
-	if s.Postgres != nil {
-		dbs := map[string]bool{s.Postgres.Database: true}
-		for i, d := range s.Postgres.Databases {
+	if s.Database != nil {
+		dbs := map[string]bool{s.Database.Database: true}
+		for i, d := range s.Database.Databases {
 			if !pgIdent.MatchString(d.Name) {
-				add("postgres.databases[%d]: name %q must be lowercase letters, digits and _", i, d.Name)
+				add("database.databases[%d]: name %q must be lowercase letters, digits and _", i, d.Name)
 			}
 			if !pgIdent.MatchString(d.User) {
-				add("postgres.databases[%d]: user %q must be lowercase letters, digits and _", i, d.User)
+				add("database.databases[%d]: user %q must be lowercase letters, digits and _", i, d.User)
 			}
-			if d.User == s.Postgres.User {
-				add("postgres.databases[%d]: user %q is the server's admin user; give the database its own", i, d.User)
+			if d.User == s.Database.User {
+				add("database.databases[%d]: user %q is the server's admin user; give the database its own", i, d.User)
 			}
 			if dbs[d.Name] {
-				add("postgres.databases[%d]: %s is listed twice", i, d.Name)
+				add("database.databases[%d]: %s is listed twice", i, d.Name)
 			}
 			dbs[d.Name] = true
 		}
@@ -300,9 +401,9 @@ func (s *Service) Validate() error {
 }
 
 // Stateful services cannot run two copies at once (a volume is in use,
-// or Postgres holds a lock), so they are replaced stop-then-start.
+// or a database holds a lock), so they are replaced stop-then-start.
 func (s *Service) Stateful() bool {
-	return s.Kind == KindPostgres || len(s.Volumes) > 0
+	return s.Kind == KindDatabase || len(s.Volumes) > 0
 }
 
 // Grace is the stop timeout in seconds.
@@ -310,7 +411,7 @@ func (s *Service) Grace() int {
 	switch {
 	case s.StopGrace > 0:
 		return s.StopGrace
-	case s.Kind == KindPostgres:
+	case s.Kind == KindDatabase:
 		return 30
 	}
 	return 10

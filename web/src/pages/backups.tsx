@@ -33,7 +33,7 @@ export function Backups() {
 
           <div style={{ height: 8 }} />
           <Section title="Client apps" kind="apps" info={d}
-            about="Nothing of your apps is backed up until you pick it here: which Postgres databases and named volumes, and at what hour. Large file volumes you don't need can stay out." />
+            about="Nothing of your apps is backed up until you pick it here: which databases and named volumes, and at what hour. Large file volumes you don't need can stay out." />
           {d.apps.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
           <Policies info={d} />
           <AppDestination info={d} />
@@ -124,7 +124,7 @@ function Runs({ kind, info }: { kind: BackupKind; info: BackupsInfo }) {
                           <Icon name="download" size={14} />
                         </a>
                       )}
-                      {it.verified && (it.kind === "postgres" || it.kind === "volume") && (
+                      {it.verified && (isDump(it) || it.kind === "volume") && (
                         <button type="button" className="btn sm" onClick={() => setRestore({ run: r, item: it })}>Restore…</button>
                       )}
                     </span>
@@ -140,16 +140,18 @@ function Runs({ kind, info }: { kind: BackupKind; info: BackupsInfo }) {
           ))}
         </tbody>
       </table>
-      {restore && restore.item.kind === "postgres" && <RestoreDatabase run={restore.run} item={restore.item} info={info} onClose={() => setRestore(null)} />}
+      {restore && isDump(restore.item) && <RestoreDatabase run={restore.run} item={restore.item} info={info} onClose={() => setRestore(null)} />}
       {restore && restore.item.kind === "volume" && <RestoreVolume run={restore.run} item={restore.item} onClose={() => setRestore(null)} />}
     </div>
   );
 }
 
+const isDump = (it: BackupItem) => it.kind === "postgres" || it.kind === "mysql" || it.kind === "mariadb";
+
 function ItemLabel({ it }: { it: BackupItem }) {
   switch (it.kind) {
     case "data": return <>Passify data</>;
-    case "postgres": return <><span className="mono">{it.service}</span> · database <span className="mono">{it.database}</span></>;
+    case "postgres": case "mysql": case "mariadb": return <><span className="mono">{it.service}</span> · database <span className="mono">{it.database}</span></>;
     case "volume": return <><span className="mono">{it.service}</span> · volume <span className="mono">{it.volume}</span></>;
     default: return <span className="mono">{it.service || it.serviceId}</span>;
   }
@@ -338,13 +340,13 @@ function Policies({ info }: { info: BackupsInfo }) {
         <div>
           <div className="card-title">What to back up</div>
           <div className="muted" style={{ fontSize: 13 }}>
-            Databases are saved with <span className="mono">pg_dump</span>, so they're consistent while Postgres runs. Volumes are copied file by file;
+            Databases are saved with their own dump tool (<span className="mono">pg_dump</span>, <span className="mono">mysqldump</span>), so they're consistent while the server runs. Redis is saved as its data volume. Volumes are copied file by file;
             an app that writes to one during the copy can leave it half-changed, so pick an hour when it's quiet.
           </div>
         </div>
       </div>
       {svcs.length === 0 ? (
-        <div className="muted" style={{ fontSize: 13 }}>No service has a Postgres database or a named volume yet.</div>
+        <div className="muted" style={{ fontSize: 13 }}>No service has a database or a named volume yet.</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column" }}>
           {svcs.map((s) => <PolicyRow key={s.serviceId + JSON.stringify(s.policy ?? null)} svc={s} />)}

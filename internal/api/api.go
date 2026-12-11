@@ -377,9 +377,9 @@ func (s *Server) view(v store.Service, statuses map[string]engine.Status) Servic
 	}
 	out := ServiceView{Service: v, Status: st, ActiveOpID: s.runner.Busy(v.ID),
 		Pending: v.DeployedRevision != 0 && v.Revision != v.DeployedRevision}
-	if v.Spec != nil && v.Kind == spec.KindPostgres && v.Spec.Postgres != nil {
-		p := v.Spec.Postgres
-		out.Connection = fmt.Sprintf("postgres://%s:%s@%s:5432/%s", p.User, p.Password, v.Name, p.Database)
+	if v.Spec != nil && v.Spec.Kind == spec.KindDatabase && v.Spec.Database != nil {
+		d := v.Spec.Database
+		out.Connection = d.URL(v.Name, d.Database, d.User, d.Password)
 	}
 	return out
 }
@@ -564,25 +564,26 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// keepSecrets lets clients omit Postgres passwords they never saw: an
+// keepSecrets lets clients omit database passwords they never saw: an
 // empty one keeps the saved value, or is generated for something new.
 func keepSecrets(old, new *spec.Service) {
-	if new.Postgres == nil {
+	new.Upgrade()
+	if new.Database == nil {
 		return
 	}
-	var prev *spec.Postgres
+	var prev *spec.DB
 	if old != nil {
-		prev = old.Postgres
+		prev = old.Database
 	}
-	if new.Postgres.Password == "" {
+	if new.Database.Password == "" {
 		if prev != nil && prev.Password != "" {
-			new.Postgres.Password = prev.Password
+			new.Database.Password = prev.Password
 		} else {
-			new.Postgres.Password = secret.Token(24)
+			new.Database.Password = secret.Token(24)
 		}
 	}
-	for i := range new.Postgres.Databases {
-		d := &new.Postgres.Databases[i]
+	for i := range new.Database.Databases {
+		d := &new.Database.Databases[i]
 		if d.Password != "" {
 			continue
 		}
@@ -676,7 +677,8 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	if body.Spec == nil {
 		return errf(400, "bad_request", "", "spec is required")
 	}
-	if body.Spec.Kind != v.Kind {
+	body.Spec.Upgrade()
+	if body.Spec.Kind != v.Spec.Kind {
 		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
 	}
 	keepSecrets(v.Spec, body.Spec)

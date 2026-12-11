@@ -1,7 +1,8 @@
 // Typed client for the passifyd API. The panel has no private endpoints:
 // everything here is what the CLI and agents use too.
 
-export type Kind = "app" | "compose" | "postgres";
+export type Kind = "app" | "compose" | "database";
+export type Engine = "postgres" | "mysql" | "mariadb" | "redis";
 
 export interface Domain {
   host: string;
@@ -24,7 +25,7 @@ export interface Spec {
   git?: { repo: string; branch: string; watchPaths?: string[] };
   build?: { dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string> };
   compose?: { path?: string; inline?: string };
-  postgres?: { version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
+  database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
   files?: SpecFile[];
   env?: Record<string, string>;
   command?: string[];
@@ -170,7 +171,7 @@ export interface PanelSession {
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
 export type BackupKind = "system" | "apps";
 export interface BackupItem {
-  kind: "data" | "postgres" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
+  kind: "data" | "postgres" | "mysql" | "mariadb" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
   size: number; verified: boolean; uploaded: boolean; error?: string;
 }
 export interface BackupRun {
