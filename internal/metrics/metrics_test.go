@@ -17,7 +17,7 @@ type memStore struct {
 	rows map[int]map[int64][]byte
 }
 
-func (m *memStore) SaveMetric(_ context.Context, res int, ts time.Time, data []byte) error {
+func (m *memStore) SaveMetric(_ context.Context, _ string, res int, ts time.Time, data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.rows == nil {
@@ -30,7 +30,7 @@ func (m *memStore) SaveMetric(_ context.Context, res int, ts time.Time, data []b
 	return nil
 }
 
-func (m *memStore) Metrics(_ context.Context, res int, from, to time.Time) ([][]byte, error) {
+func (m *memStore) Metrics(_ context.Context, _ string, res int, from, to time.Time) ([][]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var keys []int64

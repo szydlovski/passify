@@ -102,7 +102,7 @@ export function Shell() {
               <NavLink key={s.id} to={`/servers/${s.id}`} className={({ isActive }) => "server-item" + (isActive ? " active" : "")}>
                 <span style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
-                  <span style={{ color: s.status === "online" ? "var(--ok)" : "var(--bad)", fontSize: 12 }} aria-label={s.status}>●</span>
+                  <span style={{ color: s.status === "online" ? "var(--ok)" : s.status === "waiting" ? "var(--faint)" : "var(--bad)", fontSize: 12 }} aria-label={s.status}>●</span>
                 </span>
                 <span className="meter" title={`${s.containersRunning} of ${s.containers} containers running`}>
                   <span style={{ width: pct + "%" }} />

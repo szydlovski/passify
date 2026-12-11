@@ -80,14 +80,20 @@ type Alert struct {
 
 // Store keeps samples (store.Store).
 type Store interface {
-	SaveMetric(ctx context.Context, res int, ts time.Time, data []byte) error
-	Metrics(ctx context.Context, res int, from, to time.Time) ([][]byte, error)
+	SaveMetric(ctx context.Context, server string, res int, ts time.Time, data []byte) error
+	Metrics(ctx context.Context, server string, res int, from, to time.Time) ([][]byte, error)
 	PruneMetrics(ctx context.Context, res int, before time.Time) error
 }
 
+// Local is the server id of the machine passifyd runs on.
+const Local = "local"
+
 // Collector samples, stores and alerts.
 type Collector struct {
-	Store      Store
+	Store Store
+	// Server is whose samples these are: Local, or a remote server's id
+	// when an agent collects them.
+	Server     string
 	Log        *slog.Logger
 	Containers func(context.Context) (Containers, error)
 	Disks      func(context.Context) []string
@@ -141,7 +147,7 @@ func (c *Collector) Tick(ctx context.Context, now time.Time) {
 		return
 	}
 	b, _ := json.Marshal(s)
-	if err := c.Store.SaveMetric(ctx, resRaw, now, b); err != nil && c.Log != nil {
+	if err := c.Store.SaveMetric(ctx, c.server(), resRaw, now, b); err != nil && c.Log != nil {
 		c.Log.Warn("save metrics", "err", err)
 	}
 	c.mu.Lock()
@@ -159,7 +165,7 @@ func (c *Collector) Tick(ctx context.Context, now time.Time) {
 		avg := average(done)
 		avg.T = closed.Unix()
 		b, _ := json.Marshal(avg)
-		_ = c.Store.SaveMetric(ctx, resAvg, closed, b)
+		_ = c.Store.SaveMetric(ctx, c.server(), resAvg, closed, b)
 		c.checkLevels(ctx, avg)
 	}
 }
@@ -364,6 +370,13 @@ func (c *Collector) checkRestarts(ctx context.Context, restarting []string) {
 	}
 }
 
+func (c *Collector) server() string {
+	if c.Server == "" {
+		return Local
+	}
+	return c.Server
+}
+
 // Latest is the newest sample, if any.
 func (c *Collector) Latest() *Sample {
 	c.mu.Lock()
@@ -377,6 +390,11 @@ var Ranges = map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h
 // History returns at most maxPoints samples covering the range, averaged
 // into equal steps.
 func (c *Collector) History(ctx context.Context, rng string, now time.Time) ([]Sample, time.Duration, error) {
+	return History(ctx, c.Store, c.server(), rng, now)
+}
+
+// History reads a server's samples for a range from st (see Collector.History).
+func History(ctx context.Context, st Store, server, rng string, now time.Time) ([]Sample, time.Duration, error) {
 	d, ok := Ranges[rng]
 	if !ok {
 		return nil, 0, fmt.Errorf("range must be one of 1h, 6h, 24h, 7d, 30d")
@@ -385,7 +403,7 @@ func (c *Collector) History(ctx context.Context, rng string, now time.Time) ([]S
 	if d > 24*time.Hour {
 		res = resAvg
 	}
-	rows, err := c.Store.Metrics(ctx, res, now.Add(-d), now)
+	rows, err := st.Metrics(ctx, server, res, now.Add(-d), now)
 	if err != nil {
 		return nil, 0, err
 	}

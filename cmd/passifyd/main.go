@@ -42,6 +42,13 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		if err := agentCLI(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "passifyd agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "backup" {
 		if err := backupCLI(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "passifyd backup:", err)

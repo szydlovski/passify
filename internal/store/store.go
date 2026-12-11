@@ -70,8 +70,15 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: one writer; keeps ordering simple
-	if _, err := db.Exec(schema + sessionsSchema + oauthSchema + metricsSchema); err != nil {
+	copyMetrics, err := migrateMetrics(db)
+	if err != nil {
+		return nil, fmt.Errorf("migrate metrics: %w", err)
+	}
+	if _, err := db.Exec(schema + sessionsSchema + oauthSchema + metricsSchema + serversSchema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := copyMetrics(); err != nil {
+		return nil, fmt.Errorf("migrate metrics: %w", err)
 	}
 	// Additive migrations: ignore "duplicate column" on databases that have them.
 	for _, m := range []string{

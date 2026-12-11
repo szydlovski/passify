@@ -121,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	open("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
 	open("POST /oauth/register", s.oauthRegister)
 	open("POST /oauth/token", s.oauthToken)
+	open("POST /api/v1/agent/report", s.agentReport)
 	open("POST /oauth/revoke", s.oauthRevoke)
 	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
 		"/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke"} {
@@ -197,6 +198,8 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/certificates", s.certificates)
 	h("GET /api/v1/servers", s.servers)
 	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
+	h("POST /api/v1/servers", s.addServer)
+	h("DELETE /api/v1/servers/{id}", s.removeServer)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
@@ -1052,44 +1055,6 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) error {
 }
 
 func target(v store.Service) string { return v.Project + "." + v.Environment + "." + v.Name }
-
-// servers lists the machines Passify manages. Today that is the local
-// Docker host; remote servers will join this list.
-// serverMetrics: GET /api/v1/servers/{id}/metrics?range=1h|6h|24h|7d|30d
-func (s *Server) serverMetrics(w http.ResponseWriter, r *http.Request) error {
-	if r.PathValue("id") != "local" {
-		return errf(404, "not_found", "the server id is local", "no such server")
-	}
-	if s.metrics == nil {
-		return errf(503, "metrics_unavailable", "", "metrics are not collected on this server")
-	}
-	rng := r.URL.Query().Get("range")
-	if rng == "" {
-		rng = "1h"
-	}
-	pts, step, err := s.metrics.History(r.Context(), rng, time.Now())
-	if err != nil {
-		return errf(400, "bad_range", "", "%s", err)
-	}
-	names := map[string]string{}
-	if svcs, err := s.st.Services(r.Context(), store.ServiceFilter{}); err == nil {
-		for _, v := range svcs {
-			names[v.ID] = target(v)
-		}
-	}
-	writeJSON(w, 200, map[string]any{"range": rng, "step": int(step.Seconds()), "points": pts,
-		"latest": s.metrics.Latest(), "services": names})
-	return nil
-}
-
-func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
-	info, err := s.eng.ServerInfo(r.Context())
-	if err != nil {
-		return err
-	}
-	writeJSON(w, 200, []any{info})
-	return nil
-}
 
 // events is a Server-Sent Events stream of operation updates and log
 // lines: the panel's live view, and an agent's way to wait for a deploy.

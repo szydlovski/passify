@@ -97,6 +97,13 @@ sudo systemctl start passify
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
 
+**More servers** (Server → Other servers → Add server). Groundwork: a
+remote server runs the same binary as an agent,
+`passifyd agent -server https://<this panel> -token pfs_…`, and reports its
+CPU, memory, disks, network and Docker counts every 15 s; the panel charts
+them like the local server's. Its token can only report. Services still run
+on the main server.
+
 **Log history** (Settings → Integrations → Log history). The Logs tab
 streams recent output from Docker (`json-file`, 10 MB × 3 per container).
 For history across restarts and deploys, one click deploys

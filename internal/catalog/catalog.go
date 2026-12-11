@@ -75,8 +75,10 @@ var Routes = []Route{
 
 	{"proxy.routes", "GET", "/api/v1/routes", "Every proxy route Caddy serves.", false},
 	{"proxy.certificates", "GET", "/api/v1/certificates", "TLS certificates Caddy holds.", false},
-	{"servers.list", "GET", "/api/v1/servers", "Machines Passify manages (today: the local Docker host) with resources.", false},
-	{"servers.metrics", "GET", "/api/v1/servers/{id}/metrics", "A server's history (id local): CPU %, load, memory, disks, disk and network throughput, and CPU and memory per service. Query: range=1h|6h|24h|7d|30d; up to 360 averaged points, plus the latest sample.", false},
+	{"servers.list", "GET", "/api/v1/servers", "Machines Passify knows: the local server (id local), where services run, then remote servers that report as agents (remote, status online|offline|waiting, lastSeen).", false},
+	{"servers.add", "POST", "/api/v1/servers", `Add a remote server. Body {"name"}. Returns a one-time agent token and the command to run there (passifyd agent -server … -token …); the agent then reports its metrics every 15 s. Services still run on the local server only.`, false},
+	{"servers.remove", "DELETE", "/api/v1/servers/{id}", "Remove a remote server and its metrics; its agent token stops working.", true},
+	{"servers.metrics", "GET", "/api/v1/servers/{id}/metrics", "A server's history (local or a remote server id): CPU %, load, memory, disks, disk and network throughput, and CPU and memory per service. Query: range=1h|6h|24h|7d|30d; up to 360 averaged points, plus the latest sample.", false},
 	{"system.get", "GET", "/api/v1/system", "Passify itself: version, platform, whether it can update itself, the last update.", false},
 	{"alerts.get", "GET", "/api/v1/system/alerts", "Where notifications go (devices subscribed in the panel with Web Push, email via SMTP or Resend, a webhook; secrets never shown), what raises one (failed operations, low disk), and the latest sent with per-destination results.", false},
 	{"alerts.set", "PUT", "/api/v1/system/alerts", `Set notification settings. Body {"email":{"provider":"smtp"|"resend","from","to":[...],"smtp":{host,port,username,password,security:"starttls"|"tls"|"none"},"resendApiKey"}|null,"webhookUrl","failedOperations","diskFreePercent","cpuPercent","memoryPercent","restarts"}; blank secrets keep the saved ones; rules left out keep their values.`, false},

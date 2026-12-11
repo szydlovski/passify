@@ -96,6 +96,7 @@ export interface ServerInfo {
   id: string; name: string; os: string; docker: string; cpus: number; memoryBytes: number;
   containers: number; containersRunning: number; images: number; status: string;
   httpPort: number; httpsPort: number; github: boolean;
+  remote?: boolean; lastSeen?: string; hostname?: string; version?: string;
 }
 
 export interface ReleaseInfo {
@@ -385,6 +386,8 @@ export const api = {
 
   routes: () => call<Route[]>("GET", "/routes"),
   servers: () => call<ServerInfo[]>("GET", "/servers"),
+  addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string }>("POST", "/servers", { name }),
+  removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),
 };
 
