@@ -43,6 +43,7 @@ jobs:
       - name: Build binaries
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           mkdir -p dist
           for ARCH in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -tags embedpanel \
@@ -60,7 +61,11 @@ jobs:
           for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
           ./dist/passifyd-linux-amd64 --version
 
+      # The self-hosted runner has no gh CLI, so publish through the action.
       - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Passify ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Passify ${{ env.VERSION }}
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
