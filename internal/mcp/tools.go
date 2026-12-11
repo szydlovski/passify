@@ -15,17 +15,17 @@ import (
 )
 
 // Version is reported to MCP clients.
-const Version = "0.1.0"
+const Version = "0.3.0"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, databases: Postgres, MySQL, MariaDB or Redis, compose stacks) on Docker.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.
-Shared values live in environment variables (env_variables) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
-Never ask a person to paste a secret into the chat: declare it as a required input (PUT /projects/{ref}/inputs/{name} with a description of where it comes from) and reference it as ${{env.NAME}}; the person fills it in on the project's Variables tab, and services that use it can't deploy until then. GET /projects/{ref}/variables shows what is set and what is needed; POST /projects/{ref}/variables/transfer copies, moves, promotes or links values without revealing them.
+Shared values live in project variables per environment (the variables tool) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
+Never ask a person to paste a secret into the chat: declare it as a required input (variables with require: {NAME: "where it comes from"}) and reference it as ${{env.NAME}}; the person fills it in on the project's Variables tab, and services that use it can't deploy until then. variables also copies, moves, promotes or links values without revealing them.
 Several services can share a host on different paths (SPA on "/", API on "/api"); a host+path two services claim is refused.
-Everything else in the API is reachable with search_api then call_api.`
+Everything else (environments, DNS providers, the tunnel, alerts, GitHub, updates, restores…) is reachable with find_operations then call_operation. For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.`
 
 // NewServer builds the MCP server around an API client.
 func NewServer(c *Client) *sdk.Server {
@@ -61,11 +61,6 @@ type waitOpts struct {
 	TimeoutSeconds int  `json:"timeoutSeconds,omitempty" jsonschema:"how long to wait, default 600, max 1800"`
 }
 
-type listServicesIn struct {
-	Project     string `json:"project,omitempty" jsonschema:"only services in this project (name or id)"`
-	Environment string `json:"environment,omitempty" jsonschema:"only this environment of the project, e.g. production"`
-}
-
 type getServiceIn struct {
 	serviceRef
 	Revisions bool `json:"revisions,omitempty" jsonschema:"also list the spec revision history"`
@@ -95,18 +90,6 @@ type deployIn struct {
 	waitOpts
 }
 
-type lifecycleIn struct {
-	serviceRef
-	Action string `json:"action" jsonschema:"restart, stop or start"`
-	waitOpts
-}
-
-type rollbackIn struct {
-	serviceRef
-	Revision int `json:"revision,omitempty" jsonschema:"revision to go back to; default the one before the deployed one (see get_service revisions=true)"`
-	waitOpts
-}
-
 type operationIn struct {
 	Operation string `json:"operation,omitempty" jsonschema:"operation id (op_…); omit to list recent operations"`
 	Service   string `json:"service,omitempty" jsonschema:"when listing: only this service's operations"`
@@ -116,7 +99,8 @@ type operationIn struct {
 
 type logsIn struct {
 	serviceRef
-	Tail int `json:"tail,omitempty" jsonschema:"number of lines, default 200, max 5000"`
+	Tail  int  `json:"tail,omitempty" jsonschema:"number of lines, default 200, max 5000"`
+	Stats bool `json:"stats,omitempty" jsonschema:"also show current CPU and memory per container"`
 }
 
 type domainsIn struct {
@@ -130,70 +114,54 @@ type deleteIn struct {
 	waitOpts
 }
 
-type takeoverIn struct {
-	Host string `json:"host" jsonschema:"the hostname whose existing DNS record Passify should overwrite"`
-}
-
-type searchIn struct {
-	Query string `json:"query,omitempty" jsonschema:"words to look for in method, path and description, e.g. 'volumes' or 'dns address'; empty lists every route"`
-}
-
-type callIn struct {
-	Method string            `json:"method" jsonschema:"GET, POST, PUT or DELETE"`
-	Path   string            `json:"path" jsonschema:"API path such as /api/v1/services/acme.production.api/volumes (the /api/v1 prefix is optional)"`
-	Query  map[string]string `json:"query,omitempty" jsonschema:"query parameters, e.g. {tail: '50'}"`
-	Body   any               `json:"body,omitempty" jsonschema:"JSON request body"`
-}
-
 // ---- registration ----
 
 func (t *tools) register(s *sdk.Server) {
-	sdk.AddTool(s, &sdk.Tool{Name: "list_projects", Title: "List projects",
-		Description: "List Passify projects and their environments.", Annotations: readOnly}, t.listProjects)
-	sdk.AddTool(s, &sdk.Tool{Name: "list_services", Title: "List services",
-		Description: "List services with live state, revision, pending changes, source and domains. Filter by project and environment.",
-		Annotations: readOnly}, t.listServices)
+	sdk.AddTool(s, &sdk.Tool{Name: "overview", Title: "Overview",
+		Description: "Projects with their environments, services with live state, source and domains, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, operations that failed in the last day. Filter by project and environment.",
+		Annotations: readOnly}, t.overview)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_service", Title: "Get service",
-		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, and any running operation. revisions=true adds the spec history.",
+		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, references and any running operation. revisions=true adds the spec history.",
 		Annotations: readOnly}, t.getService)
 	sdk.AddTool(s, &sdk.Tool{Name: "create_service", Title: "Create service",
-		Description: "Create a service in a project from a spec; deploy=true also deploys it (wait=true to follow). Database passwords are generated.",
+		Description: "Create a service from a spec, creating its project and environment if they don't exist; deploy=true also deploys it (wait=true to follow). Database passwords are generated.",
 		Annotations: safeWrite}, t.createService)
 	sdk.AddTool(s, &sdk.Tool{Name: "update_spec", Title: "Plan or apply a spec change",
 		Description: "Change a service's spec. Always shows the plan (diff and effect: none, routes, restart, rebuild…) first; nothing is saved unless apply=true. With apply=true and deploy=true the new revision is rolled out.",
 		Annotations: safeWrite}, t.updateSpec)
 	sdk.AddTool(s, &sdk.Tool{Name: "deploy", Title: "Deploy service",
-		Description: "Deploy a service's current spec revision (pull or build, then replace containers). rebuild=true builds without cache. Returns the operation; wait=true follows it to the end.",
+		Description: "Deploy a service's current spec revision (pull or build, then replace containers). rebuild=true builds without cache. Refused while an input it references has no value. Returns the operation; wait=true follows it to the end.",
 		Annotations: safeWrite}, t.deploy)
-	sdk.AddTool(s, &sdk.Tool{Name: "service_lifecycle", Title: "Restart, stop or start",
-		Description: "Restart, stop or start a deployed service's containers. stop takes the service offline until started again (no data is lost).",
-		Annotations: disruptive}, t.lifecycle)
-	sdk.AddTool(s, &sdk.Tool{Name: "rollback", Title: "Roll back",
-		Description: "Re-apply an earlier spec revision as a new revision and deploy it. History only moves forward, so a rollback can itself be rolled back.",
-		Annotations: disruptive}, t.rollback)
+	sdk.AddTool(s, &sdk.Tool{Name: "service_action", Title: "Restart, stop, start or roll back",
+		Description: "restart, stop or start a deployed service's containers (stop takes it offline until started; no data is lost), or rollback: re-apply an earlier revision as a new one and deploy it.",
+		Annotations: disruptive}, t.serviceAction)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_operation", Title: "Operation status",
 		Description: "State, steps, error and actor of an operation (deploy, restart, …), optionally with its log tail; wait=true blocks until it finishes. Without an operation id, lists recent operations.",
 		Annotations: readOnly}, t.getOperation)
 	sdk.AddTool(s, &sdk.Tool{Name: "service_logs", Title: "Service logs",
-		Description: "The last lines of a service's container logs.", Annotations: readOnly}, t.logs)
-	sdk.AddTool(s, &sdk.Tool{Name: "service_stats", Title: "Service stats",
-		Description: "Current resource usage (CPU, memory, network, …) of a service's containers.", Annotations: readOnly}, t.stats)
+		Description: "The last lines of a service's container logs; stats=true adds current CPU and memory per container.",
+		Annotations: readOnly}, t.logs)
+	sdk.AddTool(s, &sdk.Tool{Name: "variables", Title: "Project variables",
+		Description: "A project's shared variables across environments: set or missing, a fingerprint (equal values match; values are never shown), which services use each, and inputs still needed. Also sets or unsets values, declares required inputs for a person to fill in, and copies, moves, promotes or links values without revealing them. Returns which services to redeploy.",
+		Annotations: safeWrite}, t.variables)
 	sdk.AddTool(s, &sdk.Tool{Name: "domains", Title: "Domains and DNS",
 		Description: "A service's domains with DNS record state (ok, created, conflict, no_zone, …) and routes; without a service, the whole DNS overview.",
 		Annotations: readOnly}, t.domains)
+	sdk.AddTool(s, &sdk.Tool{Name: "backups", Title: "Backups",
+		Description: "Backup jobs per service (databases dumped, volumes archived, daily hour) with recent runs; for one service or project, or all. With service and enabled/hour/databases/volumes it changes that job; runNow starts a backup.",
+		Annotations: safeWrite}, t.backups)
 	sdk.AddTool(s, &sdk.Tool{Name: "delete_service", Title: "Delete service",
 		Description: "DESTRUCTIVE: removes a service, its containers and routes. purgeVolumes=true also deletes its volumes, which loses its data for good. Requires confirm to repeat project.environment.name. Ask the user first.",
 		Annotations: destructive}, t.deleteService)
-	sdk.AddTool(s, &sdk.Tool{Name: "dns_takeover", Title: "Take over DNS record",
-		Description: "DESTRUCTIVE: overwrites an existing DNS record that Passify did not create (state conflict) so the host points at this server. Whatever it pointed at before stops receiving traffic. Ask the user first.",
-		Annotations: destructive}, t.takeover)
-	t.registerInfra(s)
-	sdk.AddTool(s, &sdk.Tool{Name: "search_api", Title: "Search the API",
-		Description: "Search every Passify API route (method, path, description) for things the other tools don't cover. Then use call_api.",
-		Annotations: readOnly}, t.search)
-	sdk.AddTool(s, &sdk.Tool{Name: "call_api", Title: "Call the API",
-		Description: "Make any authenticated Passify API request (find routes with search_api). Can do anything the panel can, including DESTRUCTIVE requests (DELETE, ?purge=1, dns takeover): ask the user before those. Secret values in answers are hidden; <hidden> in a spec body keeps the stored value.",
-		Annotations: destructive}, t.call)
+	sdk.AddTool(s, &sdk.Tool{Name: "find_operations", Title: "Find operations",
+		Description: "Search everything Passify can do (every API operation: name, parameters, description) for what the other tools don't cover: environments, DNS providers, the tunnel, alerts, GitHub, updates, volumes, restores… Then call_operation.",
+		Annotations: readOnly}, t.findOperations)
+	sdk.AddTool(s, &sdk.Tool{Name: "call_operation", Title: "Call an operation",
+		Description: "Run one operation by name (find it with find_operations) with args (path and query parameters) and a JSON body. Destructive operations need confirm=true, after asking the user. Secret values in answers are hidden; <hidden> in a spec body keeps the stored value.",
+		Annotations: destructive}, t.callOperation)
+	sdk.AddTool(s, &sdk.Tool{Name: "run_script", Title: "Run a script",
+		Description: "Run a short JavaScript program that calls operations itself, instead of many tool calls: api.call(name, args, body) returns the answer (throws on errors), api.find(query) lists operations, api.wait(operation) follows one to the end, console.log() adds to the log; return a value to get it back. Synchronous, no network or files, 60 s by default. Destructive operations need allowDestructive=true, after asking the user.",
+		Annotations: destructive}, t.runScript)
 }
 
 // ---- helpers ----
@@ -350,36 +318,6 @@ func (t *tools) addLogs(ctx context.Context, op map[string]any, n int) error {
 
 // ---- handlers ----
 
-func (t *tools) listProjects(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
-	v, err := t.get(ctx, "GET", "/projects", nil, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return jsonResult(Redact(v))
-}
-
-func (t *tools) listServices(ctx context.Context, _ *sdk.CallToolRequest, in listServicesIn) (*sdk.CallToolResult, any, error) {
-	q := url.Values{}
-	if in.Project != "" {
-		q.Set("project", in.Project)
-	}
-	if in.Environment != "" {
-		if in.Project == "" {
-			return nil, nil, fmt.Errorf("environment needs project")
-		}
-		q.Set("environment", in.Environment)
-	}
-	var svcs []map[string]any
-	if err := t.c.JSON(ctx, "GET", "/services", q, nil, &svcs); err != nil {
-		return nil, nil, err
-	}
-	out := make([]map[string]any, 0, len(svcs))
-	for _, v := range svcs {
-		out = append(out, summary(v))
-	}
-	return jsonResult(out)
-}
-
 func (t *tools) getService(ctx context.Context, _ *sdk.CallToolRequest, in getServiceIn) (*sdk.CallToolResult, any, error) {
 	if err := need("service", in.Service); err != nil {
 		return nil, nil, err
@@ -416,6 +354,9 @@ func (t *tools) createService(ctx context.Context, _ *sdk.CallToolRequest, in cr
 		return nil, nil, fmt.Errorf("spec is required")
 	}
 	if err := RestoreHidden(in.Spec, nil); err != nil {
+		return nil, nil, err
+	}
+	if err := t.ensureProject(ctx, in.Project, in.Environment); err != nil {
 		return nil, nil, err
 	}
 	body := map[string]any{"project": in.Project, "name": in.Name, "spec": in.Spec, "deploy": in.Deploy}
@@ -510,25 +451,6 @@ func (t *tools) deploy(ctx context.Context, _ *sdk.CallToolRequest, in deployIn)
 	return t.startOp(ctx, "/services/"+esc(in.Service)+"/deploy", q, nil, in.waitOpts)
 }
 
-func (t *tools) lifecycle(ctx context.Context, _ *sdk.CallToolRequest, in lifecycleIn) (*sdk.CallToolResult, any, error) {
-	if err := need("service", in.Service); err != nil {
-		return nil, nil, err
-	}
-	switch in.Action {
-	case "restart", "stop", "start":
-	default:
-		return nil, nil, fmt.Errorf("action must be restart, stop or start, not %q", in.Action)
-	}
-	return t.startOp(ctx, "/services/"+esc(in.Service)+"/"+in.Action, nil, nil, in.waitOpts)
-}
-
-func (t *tools) rollback(ctx context.Context, _ *sdk.CallToolRequest, in rollbackIn) (*sdk.CallToolResult, any, error) {
-	if err := need("service", in.Service); err != nil {
-		return nil, nil, err
-	}
-	return t.startOp(ctx, "/services/"+esc(in.Service)+"/rollback", nil, map[string]any{"revision": in.Revision}, in.waitOpts)
-}
-
 func (t *tools) getOperation(ctx context.Context, _ *sdk.CallToolRequest, in operationIn) (*sdk.CallToolResult, any, error) {
 	if in.Operation == "" {
 		q := url.Values{"limit": {"20"}}
@@ -578,21 +500,19 @@ func (t *tools) logs(ctx context.Context, _ *sdk.CallToolRequest, in logsIn) (*s
 	if err := r.Err(); err != nil {
 		return nil, nil, err
 	}
-	if len(r.Body) == 0 {
-		return text("(no log lines)"), nil, nil
+	out := string(r.Body)
+	if out == "" {
+		out = "(no log lines)"
 	}
-	return text(string(r.Body)), nil, nil
-}
-
-func (t *tools) stats(ctx context.Context, _ *sdk.CallToolRequest, in serviceRef) (*sdk.CallToolResult, any, error) {
-	if err := need("service", in.Service); err != nil {
-		return nil, nil, err
+	if in.Stats {
+		st, err := t.get(ctx, "GET", "/services/"+esc(in.Service)+"/stats", nil, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		b, _ := marshal(st)
+		out = "Stats:\n" + string(b) + "\n\nLogs:\n" + out
 	}
-	v, err := t.get(ctx, "GET", "/services/"+esc(in.Service)+"/stats", nil, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return jsonResult(v)
+	return text(out), nil, nil
 }
 
 func (t *tools) domains(ctx context.Context, _ *sdk.CallToolRequest, in domainsIn) (*sdk.CallToolResult, any, error) {
@@ -661,83 +581,4 @@ func (t *tools) deleteService(ctx context.Context, _ *sdk.CallToolRequest, in de
 		return nil, nil, err
 	}
 	return jsonResult(Redact(op))
-}
-
-func (t *tools) takeover(ctx context.Context, _ *sdk.CallToolRequest, in takeoverIn) (*sdk.CallToolResult, any, error) {
-	if err := need("host", in.Host); err != nil {
-		return nil, nil, err
-	}
-	v, err := t.get(ctx, "POST", "/dns/takeover", nil, map[string]any{"host": in.Host})
-	if err != nil {
-		return nil, nil, err
-	}
-	return jsonResult(Redact(v))
-}
-
-func (t *tools) search(_ context.Context, _ *sdk.CallToolRequest, in searchIn) (*sdk.CallToolResult, any, error) {
-	rs := SearchRoutes(in.Query)
-	if len(rs) == 0 {
-		return text("no route matches; search with fewer words, or an empty query to list all"), nil, nil
-	}
-	return jsonResult(map[string]any{
-		"routes": rs,
-		"notes": "{id} is a service id or project.environment.name; {ref} a project name or id. " +
-			"Errors look like {error:{code,message,hint,operationId}}. Mutations return an operation; follow it with get_operation.",
-	})
-}
-
-var specPath = regexp.MustCompile(`^(?:/api/v1)?/services/([^/]+)/(spec|plan)$`)
-
-func (t *tools) call(ctx context.Context, _ *sdk.CallToolRequest, in callIn) (*sdk.CallToolResult, any, error) {
-	method := strings.ToUpper(strings.TrimSpace(in.Method))
-	switch method {
-	case "GET", "POST", "PUT", "PATCH", "DELETE":
-	default:
-		return nil, nil, fmt.Errorf("method must be GET, POST, PUT, PATCH or DELETE")
-	}
-	if err := need("path", in.Path); err != nil {
-		return nil, nil, err
-	}
-	path := "/" + strings.TrimLeft(strings.TrimSpace(in.Path), "/")
-	if strings.HasSuffix(path, "/terminal") || strings.HasSuffix(path, "/events") {
-		return nil, nil, fmt.Errorf("%s is a stream; use service_logs or get_operation instead", path)
-	}
-	q := url.Values{}
-	for k, v := range in.Query {
-		q.Set(k, v)
-	}
-	if q.Get("follow") == "1" {
-		q.Del("follow") // a followed log never ends
-	}
-	// Keep <hidden> secrets when a spec read through this server is sent back.
-	if m := specPath.FindStringSubmatch(path); m != nil {
-		if body, ok := in.Body.(map[string]any); ok {
-			if sp, ok := body["spec"].(map[string]any); ok {
-				var cur struct {
-					Spec map[string]any `json:"spec"`
-				}
-				if err := t.c.JSON(ctx, "GET", "/services/"+m[1], nil, nil, &cur); err != nil {
-					return nil, nil, err
-				}
-				if err := RestoreHidden(sp, cur.Spec); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-	}
-	r, err := t.c.Do(ctx, method, path, q, in.Body)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := r.Err(); err != nil {
-		return nil, nil, err
-	}
-	body := r.Body
-	if strings.Contains(r.ContentType, "json") {
-		body = RedactJSON(body)
-	}
-	if len(body) == 0 {
-		return text(fmt.Sprintf("%d %s", r.Status, http.StatusText(r.Status))), nil, nil
-	}
-	return text(string(body)), nil, nil
 }

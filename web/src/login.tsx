@@ -76,7 +76,7 @@ function Login({ session }: { session: Session }) {
         <Brand />
         {provider && (
           <>
-            <a className={"btn primary" + (redirecting ? " busy" : "")} href="/api/v1/auth/oidc/start"
+            <a className={"btn primary" + (redirecting ? " busy" : "")} href={"/api/v1/auth/oidc/start" + (location.pathname === "/" ? "" : "?next=" + encodeURIComponent(location.pathname + location.search))}
               onClick={() => setRedirecting(true)} style={{ justifyContent: "center", textDecoration: "none" }}>
               {redirecting ? <><span className="spinner" /> Opening {provider.name}…</> : <>Sign in with {provider.name}</>}
             </a>

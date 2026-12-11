@@ -164,6 +164,16 @@ export interface OIDCInfo {
   configured: boolean; name?: string; issuer?: string; clientId?: string; hasSecret: boolean; groups: string[];
   allowAnyone: boolean; redirectUri: string; signedInAs?: string; warning?: string;
 }
+export interface ConnectedApp {
+  id: string; name: string; who: string; createdAt: string; lastUsed: string; expiresAt: string; current: boolean;
+}
+
+export interface AuthorizeInfo { name: string; redirectHost: string; redirectScheme: string; who: string }
+
+export interface AuthorizeRequest {
+  clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; approve: boolean;
+}
+
 export interface PanelSession {
   id: string; who: string; method: "token" | "oidc"; ip: string; userAgent: string;
   createdAt: string; lastSeen: string; expiresAt: string; current: boolean;
@@ -238,6 +248,10 @@ export const api = {
   sessions: () => call<PanelSession[]>("GET", "/auth/sessions"),
   revokeSession: (id: string) => call<void>("DELETE", `/auth/sessions/${id}`),
   revokeSessions: (keepCurrent: boolean) => call<{ revoked: number }>("POST", "/auth/sessions/revoke", { keepCurrent }),
+  apps: () => call<{ apps: ConnectedApp[]; mcpUrl: string }>("GET", "/auth/apps"),
+  disconnectApp: (id: string) => call<void>("DELETE", `/auth/apps/${id}`),
+  authorizeInfo: (q: URLSearchParams) => call<AuthorizeInfo>("GET", "/oauth/authorize?" + q.toString()),
+  authorize: (body: AuthorizeRequest) => call<{ redirect: string }>("POST", "/oauth/authorize", body),
   backups: () => call<Backups>("GET", "/backups"),
   setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/system", body),
   setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/apps", body),

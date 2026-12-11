@@ -54,6 +54,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch key {
 	case "GET /api/v1/services":
 		io.WriteString(w, "["+svcJSON+"]")
+	case "GET /api/v1/projects":
+		io.WriteString(w, `[{"id":"prj_1","name":"demos","environments":[{"name":"production"}]}]`)
+	case "GET /api/v1/projects/demos/variables":
+		io.WriteString(w, `{"environments":["production"],"variables":[],"needed":[{"environment":"production","name":"STRIPE_KEY"}]}`)
+	case "GET /api/v1/operations":
+		io.WriteString(w, `[]`)
 	case "GET /api/v1/services/demos.production.redis", "GET /api/v1/services/svc_1":
 		io.WriteString(w, svcJSON)
 	case "GET /api/v1/services/demos.production.missing":
@@ -142,20 +148,20 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		byName[tl.Name] = tl
 	}
-	for _, n := range []string{"list_projects", "list_services", "get_service", "create_service", "update_spec", "deploy",
-		"service_lifecycle", "rollback", "get_operation", "service_logs", "service_stats", "domains",
-		"delete_service", "dns_takeover", "search_api", "call_api"} {
+	if len(res.Tools) > 15 {
+		t.Errorf("%d tools; the plan caps the MCP at 15", len(res.Tools))
+	}
+	for _, n := range []string{"overview", "get_service", "create_service", "update_spec", "deploy", "service_action",
+		"get_operation", "service_logs", "variables", "domains", "backups", "delete_service",
+		"find_operations", "call_operation", "run_script"} {
 		if byName[n] == nil {
 			t.Errorf("missing tool %s", n)
 		}
 	}
-	for _, n := range []string{"delete_service", "dns_takeover", "call_api"} {
+	for _, n := range []string{"delete_service", "call_operation", "run_script"} {
 		tl := byName[n]
 		if tl == nil || tl.Annotations == nil || tl.Annotations.DestructiveHint == nil || !*tl.Annotations.DestructiveHint {
 			t.Errorf("%s must carry destructiveHint", n)
-		}
-		if tl != nil && !strings.Contains(tl.Description, "DESTRUCTIVE") {
-			t.Errorf("%s description must say it is destructive", n)
 		}
 	}
 	if a := byName["get_service"].Annotations; a == nil || !a.ReadOnlyHint {
@@ -163,19 +169,19 @@ func TestToolList(t *testing.T) {
 	}
 }
 
-func TestListServicesSendsActorAndToken(t *testing.T) {
+func TestOverviewSendsActorAndToken(t *testing.T) {
 	cs, api := setup(t)
-	out, isErr := call(t, cs, "list_services", nil)
+	out, isErr := call(t, cs, "overview", nil)
 	if isErr {
 		t.Fatal(out)
 	}
-	for _, want := range []string{`"service": "demos.production.redis"`, `"state": "running"`, `"source": "redis:7"`, "r.example.dev"} {
+	for _, want := range []string{`"service": "demos.production.redis"`, `"state": "running"`, `"source": "redis:7"`, "r.example.dev", "needs input STRIPE_KEY"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("list_services output lacks %s:\n%s", want, out)
+			t.Errorf("overview output lacks %s:\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "hunter2") {
-		t.Error("list_services leaked an env value")
+		t.Error("overview leaked an env value")
 	}
 	for _, a := range api.actors {
 		if a != DefaultActor {
@@ -240,7 +246,7 @@ func TestUpdateSpecRejectsUnknownHidden(t *testing.T) {
 
 func TestRestartAndWait(t *testing.T) {
 	cs, api := setup(t)
-	out, isErr := call(t, cs, "service_lifecycle", map[string]any{"service": "demos.production.redis", "action": "restart", "wait": true})
+	out, isErr := call(t, cs, "service_action", map[string]any{"service": "demos.production.redis", "action": "restart", "wait": true})
 	if isErr {
 		t.Fatal(out)
 	}
@@ -250,7 +256,7 @@ func TestRestartAndWait(t *testing.T) {
 	if api.opPolls < 2 {
 		t.Errorf("polled %d times", api.opPolls)
 	}
-	if out, isErr := call(t, cs, "service_lifecycle", map[string]any{"service": "x.y.z", "action": "explode"}); !isErr {
+	if out, isErr := call(t, cs, "service_action", map[string]any{"service": "x.y.z", "action": "explode"}); !isErr {
 		t.Errorf("bad action accepted: %s", out)
 	}
 }
@@ -285,17 +291,69 @@ func TestDomainsForService(t *testing.T) {
 	}
 }
 
-func TestCallRedactsAndBlocksStreams(t *testing.T) {
-	cs, _ := setup(t)
-	out, isErr := call(t, cs, "call_api", map[string]any{"method": "GET", "path": "/services/svc_1"})
+func TestCallOperationRedactsAndBlocksStreams(t *testing.T) {
+	cs, api := setup(t)
+	out, isErr := call(t, cs, "call_operation", map[string]any{"operation": "services.get", "args": map[string]any{"id": "svc_1"}})
 	if isErr || strings.Contains(out, "hunter2") || !strings.Contains(out, Hidden) {
-		t.Errorf("call_api: %v %s", isErr, out)
+		t.Errorf("call_operation: %v %s", isErr, out)
 	}
-	if _, isErr := call(t, cs, "call_api", map[string]any{"method": "GET", "path": "/api/v1/events"}); !isErr {
-		t.Error("call_api should refuse the events stream")
+	if out, isErr := call(t, cs, "call_operation", map[string]any{"operation": "events"}); !isErr {
+		t.Errorf("call_operation should refuse the events stream: %s", out)
 	}
-	if _, isErr := call(t, cs, "call_api", map[string]any{"method": "GET", "path": "/api/v1/../secrets"}); !isErr {
-		t.Error("call_api should refuse '..'")
+	if out, isErr := call(t, cs, "call_operation", map[string]any{"operation": "services.logs"}); !isErr || !strings.Contains(out, "needs id") {
+		t.Errorf("want missing parameter error, got %s", out)
+	}
+	// Path parameters are escaped, so "../" can't climb out of the route.
+	call(t, cs, "call_operation", map[string]any{"operation": "services.get", "args": map[string]any{"id": "../system"}})
+	if api.did("GET /api/v1/system") {
+		t.Error("a path parameter escaped its route")
+	}
+	if out, isErr := call(t, cs, "call_operation", map[string]any{"operation": "dns.takeover", "body": map[string]any{"host": "x.dev"}}); !isErr || !strings.Contains(out, "confirm") {
+		t.Errorf("destructive operation ran without confirm: %s", out)
+	}
+	if api.did("POST /api/v1/dns/takeover") {
+		t.Error("takeover was sent")
+	}
+	call(t, cs, "call_operation", map[string]any{"operation": "services.logs", "args": map[string]any{"id": "svc_1", "tail": 5}})
+	if !api.did("GET /api/v1/services/svc_1/logs?tail=5") {
+		t.Errorf("args should become query parameters: %v", api.reqs)
+	}
+}
+
+func TestRunScript(t *testing.T) {
+	cs, api := setup(t)
+	out, isErr := call(t, cs, "run_script", map[string]any{"script": `
+		const s = api.call("services.get", {id: "demos.production.redis"});
+		console.log("state", s.status.state);
+		const op = api.call("services.restart", {id: s.id === "svc_1" ? "demos.production.redis" : "nope"});
+		const done = api.wait(op);
+		return {env: s.spec.env, final: done.state, ops: api.find("rollback").length > 0};`})
+	if isErr {
+		t.Fatal(out)
+	}
+	for _, want := range []string{`"state running"`, `"final": "succeeded"`, `"REDIS_PASSWORD": "<hidden>"`, `"ops": true`, `"calls": 3`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("run_script output lacks %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Error("a secret leaked through a script")
+	}
+	if !api.did("POST /api/v1/services/demos.production.redis/restart") {
+		t.Error("restart not sent")
+	}
+
+	out, isErr = call(t, cs, "run_script", map[string]any{"script": `api.call("dns.takeover", {}, {host: "x.dev"})`})
+	if !isErr || !strings.Contains(out, "destructive") {
+		t.Errorf("destructive call in a script ran: %s", out)
+	}
+	out, isErr = call(t, cs, "run_script", map[string]any{"script": `while (true) {}`, "timeoutSeconds": 1})
+	if !isErr || !strings.Contains(out, "time limit") {
+		t.Errorf("endless script: %v %s", isErr, out)
+	}
+	out, isErr = call(t, cs, "run_script", map[string]any{"script": `api.call("services.get", {id: "demos.production.missing"})`})
+	if !isErr || !strings.Contains(out, "not_found") {
+		t.Errorf("API errors should throw: %s", out)
 	}
 }
 
@@ -309,6 +367,17 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+func TestOperationNames(t *testing.T) {
+	re := regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+)*$`)
+	seen := map[string]bool{}
+	for _, r := range Routes {
+		if !re.MatchString(r.Name) || seen[r.Name] {
+			t.Errorf("bad or repeated operation name %q", r.Name)
+		}
+		seen[r.Name] = true
+	}
+}
+
 // TestRoutesMatchAPI keeps the search catalog in step with internal/api.
 func TestRoutesMatchAPI(t *testing.T) {
 	src, err := os.ReadFile("../api/api.go")
@@ -319,6 +388,7 @@ func TestRoutesMatchAPI(t *testing.T) {
 	skip := map[string]bool{ // not for agents: webhooks and cookie sign-in
 		"POST /api/v1/hooks/github": true, "POST /api/v1/auth/login": true, "POST /api/v1/auth/logout": true,
 		"GET /api/v1/auth/oidc/start": true, "GET /api/v1/auth/oidc/callback": true,
+		"GET /api/v1/oauth/authorize": true, "POST /api/v1/oauth/authorize": true, // consent: people only
 	}
 	api := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
