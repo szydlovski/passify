@@ -10,6 +10,7 @@ export function Agents() {
   const toast = useToast();
   const ask = useConfirm();
   const url = q.data?.mcpUrl ?? location.origin + "/mcp";
+  const origin = url.replace(/\/mcp$/, "");
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }));
 
   const disconnect = (a: ConnectedApp) => ask({
@@ -32,7 +33,7 @@ export function Agents() {
           <div className="card-head">
             <div>
               <div className="card-title">Connect an assistant</div>
-              <div className="muted" style={{ fontSize: 13 }}>Any MCP client with OAuth. You approve it here once.</div>
+              <div className="muted" style={{ fontSize: 13 }}>Any MCP client with OAuth, or the Passify CLI. You approve each one here.</div>
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -51,6 +52,13 @@ export function Agents() {
                   <td>
                     <span className="mono" style={{ fontSize: 12 }}>claude mcp add --transport http passify {url}</span>{" "}
                     <button type="button" className="btn sm" onClick={() => copy(`claude mcp add --transport http passify ${url}`)}>Copy</button>
+                  </td>
+                </tr>
+                <tr>
+                  <td>Passify CLI</td>
+                  <td>
+                    <span className="mono" style={{ fontSize: 12 }}>passify login {origin}</span>{" "}
+                    <button type="button" className="btn sm" onClick={() => copy(`passify login ${origin}`)}>Copy</button>
                   </td>
                 </tr>
               </tbody>
@@ -74,7 +82,7 @@ export function Agents() {
                 <tbody>
                   {q.data.apps.map((a) => (
                     <tr key={a.id}>
-                      <td>{a.name}</td>
+                      <td>{a.name}{a.audience === "api" && <span className="pill warn" style={{ marginLeft: 8 }}>Full API</span>}</td>
                       <td className="muted">{a.who === "token" ? "API token" : a.who}</td>
                       <td className="muted" title={a.createdAt}>{ago(a.createdAt)}</td>
                       <td className="muted" title={a.lastUsed}>{ago(a.lastUsed)}</td>

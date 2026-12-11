@@ -19,7 +19,7 @@ export function Consent() {
     try {
       const r = await api.authorize({
         clientId: params.get("client_id") ?? "", redirectUri: params.get("redirect_uri") ?? "", state: params.get("state") ?? "",
-        codeChallenge: params.get("code_challenge") ?? "", codeChallengeMethod: params.get("code_challenge_method") ?? "", approve,
+        codeChallenge: params.get("code_challenge") ?? "", codeChallengeMethod: params.get("code_challenge_method") ?? "", resource: params.get("resource") ?? "", approve,
       });
       setDone(approve);
       location.assign(r.redirect);
@@ -50,8 +50,13 @@ export function Consent() {
             <div>
               <div style={{ fontSize: 17, fontWeight: 600, color: "#fff", marginBottom: 6 }}>Connect {q.data.name}?</div>
               <div className="muted" style={{ fontSize: 13, lineHeight: 1.5 }}>
-                It will be able to do what you can in this panel: create, deploy, change and delete services, and read their logs.
-                Secret values stay hidden from it. Disconnect it any time under Agents.
+                {q.data.audience === "api" ? (
+                  <>It gets the full API, like this panel: it can create, deploy, change and delete services, and read secret values.
+                    Allow only a tool you started yourself, such as the Passify CLI. Disconnect it any time under Agents.</>
+                ) : (
+                  <>It will be able to do what you can in this panel: create, deploy, change and delete services, and read their logs.
+                    Secret values stay hidden from it. Disconnect it any time under Agents.</>
+                )}
               </div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 14px", fontSize: 13 }}>

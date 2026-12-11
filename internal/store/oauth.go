@@ -43,6 +43,9 @@ type OAuthGrant struct {
 	LastUsed   time.Time `json:"lastUsed"`
 	ExpiresAt  time.Time `json:"expiresAt"` // when the refresh token runs out
 	TokenFP    string    `json:"-"`
+	// Audience is what the tokens open: "mcp" (only /mcp, secrets hidden) or
+	// "api" (the whole API, like the panel: the CLI).
+	Audience string `json:"audience"`
 	// AccessExpires is when the current access token stops working.
 	AccessExpires time.Time `json:"-"`
 }
@@ -92,18 +95,21 @@ func (s *Store) CreateOAuthGrant(ctx context.Context, g OAuthGrant, accessHash, 
 	if g.ID == "" {
 		g.ID = NewID("grt")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,who,token_fp,access_hash,access_expires,refresh_hash,expires_at,created_at,last_used)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, g.ID, g.ClientID, g.Who, g.TokenFP, accessHash, ts(g.AccessExpires), refreshHash,
-		ts(g.ExpiresAt), ts(g.CreatedAt), ts(g.LastUsed))
+	if g.Audience == "" {
+		g.Audience = "mcp"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,who,token_fp,access_hash,access_expires,refresh_hash,expires_at,created_at,last_used,audience)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, g.ID, g.ClientID, g.Who, g.TokenFP, accessHash, ts(g.AccessExpires), refreshHash,
+		ts(g.ExpiresAt), ts(g.CreatedAt), ts(g.LastUsed), g.Audience)
 	return g, err
 }
 
-const grantCols = `g.id,g.client_id,c.name,g.who,g.token_fp,g.created_at,g.last_used,g.expires_at,g.access_expires`
+const grantCols = `g.id,g.client_id,c.name,g.who,g.token_fp,g.created_at,g.last_used,g.expires_at,g.access_expires,g.audience`
 
 func scanGrant(r interface{ Scan(...any) error }) (OAuthGrant, error) {
 	var g OAuthGrant
 	var c, l, e, a string
-	err := r.Scan(&g.ID, &g.ClientID, &g.ClientName, &g.Who, &g.TokenFP, &c, &l, &e, &a)
+	err := r.Scan(&g.ID, &g.ClientID, &g.ClientName, &g.Who, &g.TokenFP, &c, &l, &e, &a, &g.Audience)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrNotFound
 	}
