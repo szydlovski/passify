@@ -579,3 +579,15 @@ a.chip:hover { color: #fff; }
 .dom-route > :first-child { overflow-wrap: anywhere; }
 .dom-route > :last-child { grid-column: 2; }
 @media (max-width: 640px) { .dom-route { grid-template-columns: 1fr; } .dom-route > :last-child { grid-column: 1; } }
+
+/* Stack file (passify.json) */
+.stack-bar { display: flex; align-items: center; gap: 14px; padding: 14px 18px; flex-wrap: wrap; }
+.stack-bar .actions { display: flex; gap: 8px; }
+.stack-error { color: var(--bad); font-size: 13px; margin-top: 4px; white-space: pre-wrap; }
+.stack-hint { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.stack-from { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 16px; }
+.code-block { margin: 0; padding: 14px 16px; background: var(--surface-2, #111); border: 1px solid var(--line); border-radius: var(--radius); font-family: "JetBrains Mono", monospace; font-size: 12px; line-height: 1.5; overflow: auto; max-height: 55vh; color: #d6d8dc; white-space: pre; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.tpl-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; background: var(--surface-2, transparent); }
+.tpl-card:hover, .tpl-card:focus-visible { border-color: var(--accent); outline: none; }
+.tpl-chip { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: #a3a7af; }

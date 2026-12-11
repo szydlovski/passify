@@ -206,8 +206,9 @@ export function sourceLine(s: Service): string {
   if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
   const how = sp.build?.builder === "railpack" ? "Railpack" : sp.build?.builder === "dockerfile" ? "Dockerfile" : "Git";
-  if (sp.kind === "static") return `Static site · ${repoName(sp.git?.repo)}@${sp.git?.branch}`;
-  if (sp.git) return `${how} · ${repoName(sp.git.repo)}@${sp.git.branch}`;
+  const from = (g: { repo: string; branch: string }) => g.repo.startsWith("upload:") ? `uploaded folder ${g.repo.slice(7, 14)}` : `${repoName(g.repo)}@${g.branch}`;
+  if (sp.kind === "static") return `Static site · ${sp.git ? from(sp.git) : ""}`;
+  if (sp.git) return `${how === "Git" && sp.git.repo.startsWith("upload:") ? "Folder" : how} · ${from(sp.git)}`;
   return `Image · ${sp.image}`;
 }
 export function repoName(r?: string) {

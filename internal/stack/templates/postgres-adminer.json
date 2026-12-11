@@ -8,6 +8,7 @@
     },
     "adminer": {
       "image": "adminer:5",
+      "command": ["php", "-S", "0.0.0.0:8080", "-t", "/var/www/html"],
       "env": { "ADMINER_DEFAULT_SERVER": "${{db.host}}" },
       "domains": [{ "host": "", "port": 8080 }]
     }

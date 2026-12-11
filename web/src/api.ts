@@ -44,7 +44,23 @@ export interface Spec {
 export interface PgDatabase { name: string; user?: string; password?: string }
 export interface SpecFile { target: string; content: string; secret?: boolean; service?: string; mode?: string }
 
-export interface Environment { id: string; projectId: string; name: string; createdAt: string; baseEnvironmentId?: string; preview?: Preview }
+export interface Environment { id: string; projectId: string; name: string; createdAt: string; baseEnvironmentId?: string; preview?: Preview; stack?: Stack }
+export interface Stack {
+  repo: string; branch?: string; path?: string; auto: boolean;
+  syncedAt?: string; sha?: string; error?: string; managed?: Record<string, string[]>;
+}
+export interface StackChange { service: string; action: "create" | "update" | "unchanged" | "error"; fields?: string[]; plan?: Plan; error?: string }
+export interface StackInput { name: string; description?: string; generate?: boolean; set: boolean }
+export interface StackPlan {
+  source: { repo?: string; branch?: string; path: string; sha?: string };
+  changes: StackChange[]; inputs: StackInput[]; unmanaged: string[]; problems?: string[];
+}
+export interface StackApply { plan: StackPlan; deploying: string[]; waiting?: Record<string, string[]> }
+export interface TemplateInput { description?: string; generate?: boolean }
+export interface Template {
+  id: string; name: string; description: string; builtIn: boolean;
+  inputs: Record<string, TemplateInput | string>; services: { name: string; kind: string; source: string }[]; file: unknown;
+}
 
 // A pull request preview: an environment cloned from the project's base
 // environment, named pr-<number>.
@@ -165,7 +181,7 @@ export interface Detection {
   repo: string; branch: string; defaultBranch?: string; private: boolean; dockerfiles: string[]; composeFiles: string[];
   framework?: string; port?: number; stages?: string[]; standalone?: boolean;
   builder: "dockerfile" | "railpack"; static?: boolean;
-  envFile?: string; env?: EnvHint[];
+  envFile?: string; env?: EnvHint[]; stack?: boolean;
 }
 export interface ContainerStats {
   name: string; service?: string; running: boolean; cpu: number; cpus: number; memory: number; memLimit: number;
@@ -336,6 +352,19 @@ export const api = {
   projects: () => call<Project[]>("GET", "/projects"),
   project: (name: string) => call<{ project: Project; services: Service[] }>("GET", `/projects/${name}`),
   createProject: (name: string) => call<Project>("POST", "/projects", { name }),
+  stack: (project: string, env: string) => call<{ environment: string; stack: Stack | null }>("GET", `/projects/${project}/environments/${env}/stack`),
+  linkStack: (project: string, env: string, body: { repo: string; branch?: string; path?: string; auto?: boolean }) =>
+    call<{ environment: string; stack: Stack | null }>("PUT", `/projects/${project}/environments/${env}/stack`, body),
+  planStack: (project: string, env: string, body: { file?: string } = {}) => call<StackPlan>("POST", `/projects/${project}/environments/${env}/stack/plan`, body),
+  applyStack: (project: string, env: string, body: { file?: string; values?: Record<string, string>; deploy?: boolean } = {}) =>
+    call<StackApply>("POST", `/projects/${project}/environments/${env}/stack/apply`, body, true),
+  exportStack: (project: string, env: string) => call<{ text: string; notes: string[] }>("GET", `/projects/${project}/environments/${env}/stack/export`),
+  templates: () => call<Template[]>("GET", "/templates"),
+  saveTemplate: (file: string, id?: string) => call<Template>("POST", "/templates", { file, id }),
+  deleteTemplate: (id: string) => call<void>("DELETE", `/templates/${encodeURIComponent(id)}`),
+  useTemplate: (id: string, body: { project: string; environment?: string; values?: Record<string, string>; repo?: string; branch?: string }) =>
+    call<{ project: string; environment: string; created: boolean; services: string[]; deploying: string[]; waiting?: Record<string, string[]> }>(
+      "POST", `/templates/${encodeURIComponent(id)}/use`, body, true),
   activity: (project: string) => call<ActivityItem[]>("GET", `/projects/${project}/activity`),
   envVars: (project: string, env: string) => call<EnvVars>("GET", `/projects/${project}/environments/${env}/variables`),
   putEnvVars: (project: string, env: string, vars: Record<string, string>, revision: number) =>

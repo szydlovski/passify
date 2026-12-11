@@ -354,6 +354,8 @@ func (s serviceView) source() string {
 	switch {
 	case s.Spec.Image != "":
 		return s.Spec.Image
+	case s.Spec.Git != nil && strings.HasPrefix(s.Spec.Git.Repo, "upload:"):
+		return "folder " + strings.TrimPrefix(s.Spec.Git.Repo, "upload:")[:min(7, len(s.Spec.Git.Repo)-7)]
 	case s.Spec.Git != nil:
 		return s.Spec.Git.Repo + "@" + s.Spec.Git.Branch
 	case s.Spec.Database != nil:

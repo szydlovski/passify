@@ -12,6 +12,7 @@ import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
 import { NeededInputs, ProjectVariables } from "../variables";
 import { ProjectBackups } from "../serviceBackups";
+import { StackBar, TemplateDialog } from "../stack";
 
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
@@ -49,6 +50,7 @@ export function ProjectPage() {
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(false);
   const [addingEnv, setAddingEnv] = useState(false);
+  const [fromTemplate, setFromTemplate] = useState(false);
   const data = useQuery({ queryKey: ["project", project], queryFn: () => api.project(project) });
   const ops = useQuery({ queryKey: ["ops", "project", project], queryFn: () => api.operations({ project, limit: 100 }), enabled: tab === "deployments" });
   const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" });
@@ -106,6 +108,7 @@ export function ProjectPage() {
         </div>
         <div className="actions">
           {current && p.environments.length > 1 && <DeleteEnvironment project={p.name} env={current} all={p.environments} />}
+          <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From template</button>
           <button type="button" className="btn primary" onClick={() => setCreating(true)}>
             New service
           </button>
@@ -136,6 +139,7 @@ export function ProjectPage() {
 
       {tab === "services" && (
         <section aria-label="Services" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {current && <StackBar project={p.name} env={current} />}
           <NeededInputs project={p.name} onFill={() => setParams({ tab: "variables", fill: "1" })} />
           {pending.length > 0 && (
             <div className="notice">
@@ -238,6 +242,7 @@ export function ProjectPage() {
           onCreated={(s) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments`)}
         />
       )}
+      {fromTemplate && <TemplateDialog project={p.name} env={envName} onClose={() => setFromTemplate(false)} />}
       {addingEnv && <NewEnvironmentDialog project={p.name} envs={p.environments.filter((e) => !e.preview)} current={envName} onClose={() => setAddingEnv(false)} />}
     </>
   );

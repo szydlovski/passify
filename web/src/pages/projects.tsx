@@ -3,18 +3,23 @@ import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { Crumbs, describeError, Dialog, Empty, useToast } from "../ui";
+import { TemplateDialog } from "../stack";
 
 export function Projects() {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const [creating, setCreating] = useState(false);
+  const [fromTemplate, setFromTemplate] = useState(false);
 
   return (
     <>
       <div className="topbar"><Crumbs items={[{ label: "Projects" }]} /></div>
       <div className="page-head">
         <h1>Projects</h1>
-        <div className="actions"><button type="button" className="btn primary" onClick={() => setCreating(true)}>New project</button></div>
+        <div className="actions">
+          <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From template</button>
+          <button type="button" className="btn primary" onClick={() => setCreating(true)}>New project</button>
+        </div>
       </div>
       {projects.data?.length === 0 && (
         <Empty title="No projects yet" action={<button type="button" className="btn primary" onClick={() => setCreating(true)}>New project</button>}>
@@ -47,6 +52,7 @@ export function Projects() {
         })}
       </div>
       {creating && <NewProjectDialog onClose={() => setCreating(false)} />}
+      {fromTemplate && <TemplateDialog onClose={() => setFromTemplate(false)} />}
     </>
   );
 }

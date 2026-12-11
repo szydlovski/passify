@@ -1,3 +1,4 @@
+import { FromRepoNotice } from "../stack";
 import { ServiceBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
@@ -221,6 +222,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       </nav>
 
       <div className="tab-body">
+        {["domains", "variables", "volumes", "databases", "compose", "settings"].includes(tab) && <FromRepoNotice s={s} />}
         {tab === "overview" && <Overview s={s} />}
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}

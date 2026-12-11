@@ -307,6 +307,52 @@ Claude Desktop (`claude_desktop_config.json`):
 
 Everything it starts shows up in Deployments with actor "Claude via MCP".
 
+## Stack file (passify.json)
+
+A repository can describe its services in `passify.json` at its root. Each
+service is a spec in the API's shape; the file sets only the fields it names,
+so what you add in the panel (a custom domain, a variable holding a secret)
+stays. Variables merge by name. Secrets never go in the file: name them as
+`inputs` and reference them as `${{env.NAME}}`.
+
+```json
+{
+  "name": "acme",
+  "inputs": {
+    "STRIPE_KEY": "Stripe dashboard → Developers → API keys",
+    "SESSION_KEY": { "description": "cookie signing key", "generate": true }
+  },
+  "services": {
+    "db":  { "database": { "engine": "postgres", "version": "17" } },
+    "api": { "build": { "builder": "railpack", "context": "api" },
+             "git": { "watchPaths": ["api/**"] },
+             "env": { "DATABASE_URL": "${{db.url}}", "STRIPE_KEY": "${{env.STRIPE_KEY}}",
+                      "PUBLIC_URL": "${{web.url}}" },
+             "domains": [{ "host": "acme.example.com", "paths": ["/api"], "port": 8080 }] },
+    "web": { "kind": "static", "domains": [{ "host": "acme.example.com" }] }
+  }
+}
+```
+
+Services that build from source build from the repository the file is in
+(or the folder `passify up` sent). `${{web.url}}` is a web service's public
+address, so services can point at each other in every environment and preview.
+
+- **Follow it.** On an environment's Services tab: follow a repository's
+  passify.json, review the plan (create, update with the diff, inputs still
+  missing) and apply it. With auto on, a push that changes the file applies
+  it and deploys what changed. A pull request that edits the file gets a
+  preview with the edit: services whose part changed build from the pull
+  request, new ones are created, custom hosts become generated ones.
+- **Export.** Writes passify.json from what an environment runs, with
+  references and input names only; it lists what stays in Passify
+  (passwords, build secrets, variables holding values).
+- **From repo.** A service's settings say which fields come from the file:
+  editing those in the panel lasts until the next apply.
+- **Templates.** A stack file with inputs. Projects → From template has
+  Postgres + Adminer, Umami, Uptime Kuma, n8n and Ghost; save your own from
+  Export. Inputs marked `generate` get a random value when left empty.
+
 ## CLI
 
 `passify` signs in to a server once through the browser (the same OAuth flow,
@@ -325,7 +371,26 @@ passify op --list volumes           # any operation in the API catalog…
 passify op services.volumes id=acme.production.api
 passify run copy-vars.js            # a script: api.call(name, args, body)
 passify api GET /api/v1/system      # a raw request
+
+# the local loop, from a project folder
+passify link acme --create          # this folder is acme.production (.passify/link.json)
+passify up                          # upload the folder, apply its passify.json, follow the deploys
+passify up --plan                   # what it would change
+passify run -- npm run dev          # a local command with the service's variables
+passify env pull                    # the same variables into .env
+passify stack export -o passify.json
+passify stack link acme/app --branch main
+passify templates                   # then: passify new umami stats
 ```
+
+`passify up` needs no Git: it packs the folder (leaving out `.git`,
+`node_modules`, `.env` files and whatever `.gitignore`, `.dockerignore` or
+`.passifyignore` name), uploads it, and builds on the server exactly as from
+a clone. A folder without passify.json deploys as one service: its Dockerfile
+(port from `EXPOSE`), a static site if it is only files, else Railpack.
+`passify run` and `env pull` get values with references resolved; a database
+host is its name on the server's private network, so open a tunnel to reach it
+from your machine. Agents through MCP see those values hidden.
 
 The CLI's token opens the whole API, like the panel, so the consent page
 says so. In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token)
@@ -338,6 +403,7 @@ cmd/passifyd        daemon entry point
 cmd/passify         the CLI
 cmd/passify-mcp     MCP server for agents over stdio (passifyd serves /mcp)
 internal/spec       service spec, validation, plan diff
+internal/stack      passify.json: parse, overlay on specs, export, templates
 internal/store      SQLite state, revisions, operations
 internal/ops        operation runner and event hub
 internal/engine     Docker: build, deploy, health, compose, routes

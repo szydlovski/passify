@@ -279,6 +279,24 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
               </span>
             </label>
           ) : null}
+          {det?.stack && src === "github" && (
+            <div className="notice">
+              <div className="notice-title">This repository describes its services in passify.json</div>
+              <span className="muted" style={{ fontSize: 13 }}>
+                Follow the file instead and {environment} gets every service it names, kept in step on each push.{" "}
+                <button type="button" className="link-btn" onClick={async () => {
+                  try {
+                    await api.linkStack(project, environment, { repo: det.repo, branch: det.branch });
+                    await qc.invalidateQueries({ queryKey: ["project", project] });
+                    toast({ title: "Following passify.json", body: "Review and apply it above the services." });
+                    onClose();
+                  } catch (e) {
+                    toast({ ...describeError(e), bad: true });
+                  }
+                }}>Follow passify.json</button>
+              </span>
+            </div>
+          )}
           {det?.static && src === "github" && (
             <div className="muted" style={{ fontSize: 12 }}>
               This looks like a static site.{" "}
