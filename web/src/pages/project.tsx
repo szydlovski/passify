@@ -10,6 +10,7 @@ import {
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
 import { NeededInputs, ProjectVariables } from "../variables";
+import { ProjectBackups } from "../serviceBackups";
 
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
@@ -99,7 +100,7 @@ export function ProjectPage() {
       </div>
 
       <nav className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
-        {[["services", "Services"], ["variables", "Variables"], ["deployments", "Deployments"], ["activity", "Activity"]].map(([t, label]) => (
+        {[["services", "Services"], ["variables", "Variables"], ["backups", "Backups"], ["deployments", "Deployments"], ["activity", "Activity"]].map(([t, label]) => (
           <a key={t} href={`/p/${p.name}/${envName}${tabTo(t)}`} className={tab === t ? "active" : ""}
             onClick={(e) => { e.preventDefault(); setParams(t === "services" ? {} : { tab: t }); }}>{label}</a>
         ))}
@@ -167,6 +168,7 @@ export function ProjectPage() {
         </section>
       )}
 
+      {tab === "backups" && <ProjectBackups project={p.name} services={data.data.services} />}
       {tab === "variables" && <ProjectVariables project={p.name} env={envName} services={data.data.services} startFill={params.get("fill") === "1"} />}
 
       {tab === "deployments" && (

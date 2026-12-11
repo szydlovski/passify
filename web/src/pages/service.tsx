@@ -1,3 +1,4 @@
+import { ServiceBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -79,7 +80,7 @@ function stable(v: unknown): string {
 type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean };
 
 // ---------- page ----------
-const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["metrics", "Metrics"], ["terminal", "Terminal"]] as const;
+const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["metrics", "Metrics"], ["terminal", "Terminal"], ["backups", "Backups"]] as const;
 
 export function ServicePage() {
   useTick();
@@ -224,6 +225,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "variables" && <VariablesTab s={s} e={edit} />}
         {tab === "volumes" && <VolumesTab s={s} e={edit} />}
         {tab === "databases" && <DatabasesTab s={s} e={edit} />}
+        {tab === "backups" && <ServiceBackups s={s} />}
         {tab === "compose" && <ComposeTab s={s} e={edit} />}
         {tab === "settings" && <SettingsTab s={s} e={edit} />}
       </div>
