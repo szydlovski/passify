@@ -155,19 +155,24 @@ export interface PanelSession {
   createdAt: string; lastSeen: string; expiresAt: string; current: boolean;
 }
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
+export type BackupKind = "system" | "apps";
 export interface BackupItem {
-  kind: "data" | "postgres"; name: string; serviceId?: string; service?: string; database?: string;
+  kind: "data" | "postgres" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
   size: number; verified: boolean; uploaded: boolean; error?: string;
 }
 export interface BackupRun {
-  id: string; trigger: string; state: "running" | "succeeded" | "failed"; startedAt: string; finishedAt?: string;
+  id: string; kind: BackupKind; trigger: string; state: "running" | "succeeded" | "failed"; startedAt: string; finishedAt?: string;
   items: BackupItem[]; error?: string; offsite: boolean; local: boolean;
 }
+export type S3View = Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
+export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; s3?: S3View }
+export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[] }
 export interface Backups {
-  enabled: boolean; hour: number; keepLocal: number; keepDays: number;
-  s3?: Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
-  running?: string; runs: BackupRun[]; warning?: string;
-  postgres: { serviceId: string; service: string; databases: string[] }[];
+  system: BackupDestination & { enabled: boolean; hour: number; running?: string; runs: BackupRun[]; warning?: string };
+  apps: BackupDestination & {
+    services: { serviceId: string; service: string; kind: string; databases: string[]; volumes: string[]; policy?: BackupPolicy }[];
+    running?: string; runs: BackupRun[]; warning?: string;
+  };
 }
 export interface AlertSent { kind: string; severity: string; title: string; message: string; link?: string; at: string; error?: string }
 export interface Alerts {
@@ -214,11 +219,14 @@ export const api = {
   revokeSession: (id: string) => call<void>("DELETE", `/auth/sessions/${id}`),
   revokeSessions: (keepCurrent: boolean) => call<{ revoked: number }>("POST", "/auth/sessions/revoke", { keepCurrent }),
   backups: () => call<Backups>("GET", "/backups"),
-  setBackupConfig: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/config", body),
-  testBackupS3: (s3: S3Config) => call<{ ok: boolean }>("POST", "/backups/test-s3", s3),
-  runBackup: () => call<BackupRun>("POST", "/backups/run"),
+  setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/system", body),
+  setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/apps", body),
+  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[] }) =>
+    call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
+  testBackupS3: (kind: BackupKind, s3: S3Config) => call<{ ok: boolean }>("POST", "/backups/test-s3", { kind, ...s3 }),
+  runBackup: (kind: BackupKind, services?: string[]) => call<BackupRun>("POST", "/backups/run", { kind, services }),
   backupKey: () => call<{ backupKey: string }>("GET", "/backups/key"),
-  restoreBackup: (body: { run: string; file: string; service: string; database: string; newDatabase: boolean }) =>
+  restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>
     call<Operation>("POST", "/backups/restore", body, true),
   alerts: () => call<Alerts>("GET", "/system/alerts"),
   setAlerts: (body: { ntfyUrl: string; ntfyToken: string; webhookUrl: string; failedOperations: boolean; diskFreePercent: number }) => call<Alerts>("PUT", "/system/alerts", body),
