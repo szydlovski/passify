@@ -139,3 +139,28 @@ func WithNoCache(ctx context.Context) context.Context {
 
 // NoCache reports whether ctx belongs to a rebuild.
 func NoCache(ctx context.Context) bool { v, _ := ctx.Value(noCacheKey{}).(bool); return v }
+
+type reuseKey struct{}
+
+// WithReuse makes a deploy run image (or serve a static site's earlier
+// build) instead of fetching and building: an instant rollback.
+func WithReuse(ctx context.Context, image string) context.Context {
+	return context.WithValue(ctx, reuseKey{}, image)
+}
+
+// Reuse is the image WithReuse set, or "".
+func Reuse(ctx context.Context) string { v, _ := ctx.Value(reuseKey{}).(string); return v }
+
+// ReuseSteps are the steps of a deploy that reuses an earlier build.
+func ReuseSteps(sp *spec.Service) []string {
+	steps := DeploySteps(sp)
+	out := []string{}
+	for _, s := range steps {
+		switch s {
+		case "Fetch source", "Build image", "Build site", "Publish files", "Pull image":
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}

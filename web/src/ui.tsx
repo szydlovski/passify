@@ -198,14 +198,16 @@ const ENGINE_BADGE: Record<string, string> = { postgres: "PG", mysql: "MY", mari
 
 export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] }) {
   if (s.kind === "database") return ENGINE_BADGE[s.spec?.database?.engine ?? "postgres"] ?? "DB";
-  return s.kind === "compose" ? "YML" : "APP";
+  return s.kind === "compose" ? "YML" : s.kind === "static" ? "WEB" : "APP";
 }
 export function sourceLine(s: Service): string {
   const sp = s.spec;
-  if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : "App";
+  if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : s.kind === "static" ? "Static site" : "App";
   if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
-  if (sp.git) return `Dockerfile · ${repoName(sp.git.repo)}@${sp.git.branch}`;
+  const how = sp.build?.builder === "railpack" ? "Railpack" : sp.build?.builder === "dockerfile" ? "Dockerfile" : "Git";
+  if (sp.kind === "static") return `Static site · ${repoName(sp.git?.repo)}@${sp.git?.branch}`;
+  if (sp.git) return `${how} · ${repoName(sp.git.repo)}@${sp.git.branch}`;
   return `Image · ${sp.image}`;
 }
 export function repoName(r?: string) {

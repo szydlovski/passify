@@ -139,10 +139,16 @@ func (e *Engine) ensureNetwork(ctx context.Context, name string) error {
 func envNetwork(envID string) string { return "pfy-" + envID }
 
 func (e *Engine) ensureCaddy(ctx context.Context) error {
-	if c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{}); err == nil && !hasHostGateway(c.Container.HostConfig) {
-		// Made by an older Passify: recreate it so it can reach the panel.
-		// Its data and config volumes stay, so certificates are kept.
-		e.log.Info("recreating the proxy so it can reach passifyd")
+	sites := e.sitesDir()
+	if err := os.MkdirAll(sites, 0o755); err != nil {
+		return err
+	}
+	if c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{}); err == nil &&
+		(!hasHostGateway(c.Container.HostConfig) || !hasMount(c.Container.HostConfig, SitesMount)) {
+		// Made by an older Passify: recreate it so it can reach the panel
+		// and serve static sites. Its data and config volumes stay, so
+		// certificates are kept.
+		e.log.Info("recreating the proxy so it can reach passifyd and serve static sites")
 		if _, err := e.docker.ContainerRemove(ctx, CaddyName, client.ContainerRemoveOptions{Force: true}); err != nil {
 			return fmt.Errorf("recreate caddy: %w", err)
 		}
@@ -187,6 +193,7 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 			Mounts: []mountT{
 				namedVolume("passify_caddy_data", "/data"),
 				namedVolume("passify_caddy_config", "/config"),
+				bindMount(sites, SitesMount, true),
 			},
 			LogConfig: logConfig(),
 		},
@@ -383,8 +390,14 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 				continue
 			}
 			var up string
+			var site *proxy.StaticSite
 			if stopped {
 				up = "stopped"
+			} else if s.Kind == spec.KindStatic {
+				if site = e.staticRoute(s); site == nil {
+					continue
+				}
+				up = "static"
 			} else if s.Kind == spec.KindCompose {
 				up = composeAlias(s.ID, d.Target)
 			} else if live := e.Live(s.ID); live != "" {
@@ -399,7 +412,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			tls := (d.TLS() || generated) && !edge
 			routes = append(routes, proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
-				Upstream: fmt.Sprintf("%s:%d", up, d.Port),
+				Upstream: fmt.Sprintf("%s:%d", up, d.Port), Static: site,
 			})
 		}
 	}
@@ -534,6 +547,18 @@ func (e *Engine) ServerInfo(ctx context.Context) (ServerInfo, error) {
 	return ServerInfo{ID: "local", Name: i.Name, OS: i.OperatingSystem, Docker: i.ServerVersion, CPUs: i.NCPU,
 		MemoryBytes: i.MemTotal, Containers: i.Containers, ContainersRunning: i.ContainersRunning, Images: i.Images, Status: "online",
 		HTTPPort: e.cfg.HTTPPort, HTTPSPort: e.cfg.HTTPSPort, GitHub: e.cfg.GitHubToken != "" || e.githubToken(ctx, "") != ""}, nil
+}
+
+func hasMount(hc *container.HostConfig, target string) bool {
+	if hc == nil {
+		return false
+	}
+	for _, m := range hc.Mounts {
+		if m.Target == target {
+			return true
+		}
+	}
+	return false
 }
 
 func hasHostGateway(hc *container.HostConfig) bool {

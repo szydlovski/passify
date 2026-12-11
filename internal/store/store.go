@@ -87,6 +87,8 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		`ALTER TABLE oauth_grants ADD COLUMN audience TEXT NOT NULL DEFAULT 'mcp'`,
 		`ALTER TABLE environments ADD COLUMN base_env_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE environments ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE service_specs ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE operations ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -491,10 +493,23 @@ type Revision struct {
 	Revision  int    `json:"revision"`
 	Actor     string `json:"actor"`
 	CreatedAt string `json:"createdAt"`
+	// Image is what the revision ran when it was deployed: a built image,
+	// or site:<build> for a static site. Empty if never deployed.
+	Image string `json:"image,omitempty"`
+	// Instant: the build is still on the server, so rolling back to this
+	// revision skips fetching and building. Filled in by the API.
+	Instant bool `json:"instant,omitempty"`
+}
+
+// RevisionImage is what revision rev ran when deployed, or "".
+func (s *Store) RevisionImage(ctx context.Context, id string, rev int) string {
+	var img string
+	_ = s.db.QueryRowContext(ctx, `SELECT image FROM service_specs WHERE service_id=? AND revision=?`, id, rev).Scan(&img)
+	return img
 }
 
 func (s *Store) Revisions(ctx context.Context, id string) ([]Revision, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT revision,actor,created_at FROM service_specs WHERE service_id=? ORDER BY revision DESC`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT revision,actor,created_at,image FROM service_specs WHERE service_id=? ORDER BY revision DESC`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +517,7 @@ func (s *Store) Revisions(ctx context.Context, id string) ([]Revision, error) {
 	var out []Revision
 	for rows.Next() {
 		var r Revision
-		if err := rows.Scan(&r.Revision, &r.Actor, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.Revision, &r.Actor, &r.CreatedAt, &r.Image); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -555,6 +570,10 @@ func (s *Store) AllDeployed(ctx context.Context) ([]Service, error) {
 func (s *Store) MarkDeployed(ctx context.Context, id string, rev int, image string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE services SET deployed_revision=?, live_image=?, desired='running', updated_at=? WHERE id=?`,
 		rev, image, now(), id)
+	if err == nil && image != "" {
+		// Remember what each revision ran, for instant rollbacks.
+		_, err = s.db.ExecContext(ctx, `UPDATE service_specs SET image=? WHERE service_id=? AND revision=?`, image, id, rev)
+	}
 	return err
 }
 
@@ -578,27 +597,30 @@ type Step struct {
 }
 
 type Operation struct {
-	ID         string `json:"id"`
-	ServiceID  string `json:"serviceId"`
-	ProjectID  string `json:"projectId"`
-	Target     string `json:"target"` // "project.environment.service", kept after deletes
-	Kind       string `json:"kind"`
-	State      string `json:"state"` // queued, running, succeeded, failed
-	Steps      []Step `json:"steps"`
-	Error      string `json:"error,omitempty"`
-	Actor      string `json:"actor"`
-	Revision   int    `json:"revision,omitempty"`
+	ID        string `json:"id"`
+	ServiceID string `json:"serviceId"`
+	ProjectID string `json:"projectId"`
+	Target    string `json:"target"` // "project.environment.service", kept after deletes
+	Kind      string `json:"kind"`
+	State     string `json:"state"` // queued, running, succeeded, failed
+	Steps     []Step `json:"steps"`
+	Error     string `json:"error,omitempty"`
+	Actor     string `json:"actor"`
+	Revision  int    `json:"revision,omitempty"`
+	// Image is what a successful deploy put live: a built image, a pulled
+	// one, or site:<build> for a static site.
+	Image      string `json:"image,omitempty"`
 	CreatedAt  string `json:"createdAt"`
 	StartedAt  string `json:"startedAt,omitempty"`
 	FinishedAt string `json:"finishedAt,omitempty"`
 }
 
-const opCols = `id,service_id,project_id,target,kind,state,steps,error,actor,revision,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')`
+const opCols = `id,service_id,project_id,target,kind,state,steps,error,actor,revision,image,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')`
 
 func scanOp(r interface{ Scan(...any) error }) (Operation, error) {
 	var o Operation
 	var steps string
-	err := r.Scan(&o.ID, &o.ServiceID, &o.ProjectID, &o.Target, &o.Kind, &o.State, &steps, &o.Error, &o.Actor, &o.Revision, &o.CreatedAt, &o.StartedAt, &o.FinishedAt)
+	err := r.Scan(&o.ID, &o.ServiceID, &o.ProjectID, &o.Target, &o.Kind, &o.State, &steps, &o.Error, &o.Actor, &o.Revision, &o.Image, &o.CreatedAt, &o.StartedAt, &o.FinishedAt)
 	if err == nil {
 		err = json.Unmarshal([]byte(steps), &o.Steps)
 	}
@@ -632,6 +654,32 @@ func (s *Store) SaveOp(ctx context.Context, o Operation) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE operations SET state=?, steps=?, error=?, started_at=NULLIF(?,''), finished_at=NULLIF(?,'') WHERE id=?`,
 		o.State, string(steps), o.Error, o.StartedAt, o.FinishedAt, o.ID)
 	return err
+}
+
+// SetOpImage records what a deploy put live.
+func (s *Store) SetOpImage(ctx context.Context, id, image string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE operations SET image=? WHERE id=?`, image, id)
+	return err
+}
+
+// Deployments are a service's successful deploys, newest first, with
+// what each put live: the history a rollback picks from.
+func (s *Store) Deployments(ctx context.Context, serviceID string, limit int) ([]Operation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
+		WHERE service_id=? AND state='succeeded' AND image<>'' ORDER BY created_at DESC LIMIT ?`, serviceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Operation{}
+	for rows.Next() {
+		o, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) OpByIdemKey(ctx context.Context, key string) (Operation, error) {

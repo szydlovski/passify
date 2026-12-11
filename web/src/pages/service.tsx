@@ -2,7 +2,7 @@ import { ServiceBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ApiError, streamLogs, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
+import { api, ApiError, streamLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
   repoName, sourceLine, StatusPill, Steps, useConfirm, useDomainHref, useOperation, useTick, useToast,
@@ -131,7 +131,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
     ["domains", "Domains", s.kind !== "database"],
     ["variables", "Variables", true],
     ["databases", "Databases", s.kind === "database"],
-    ["volumes", "Volumes & files", true],
+    ["volumes", "Volumes & files", s.kind !== "static"],
     ["compose", "Compose file", s.kind === "compose"],
     ["settings", "Settings", true],
   ];
@@ -177,17 +177,19 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         <div className="actions">
           {s.deployedRevision > 0 && (
             <>
-              {!stopped && (
+              {!stopped && s.kind !== "static" && (
                 <Link to={`${base}/terminal`} className="btn icon-only" title="Open a terminal in the container" aria-label="Terminal">
                   <Icon name="terminal" size={15} />
                 </Link>
               )}
-              <ActionButton label="Restart" busyLabel="Restarting" kind="restart" service={s} run={() => api.action(s.id, "restart")} />
+              {s.kind !== "static" && <ActionButton label="Restart" busyLabel="Restarting" kind="restart" service={s} run={() => api.action(s.id, "restart")} />}
               {stopped ? (
                 <ActionButton label="Start" busyLabel="Starting" kind="start" service={s} run={() => api.action(s.id, "start")} />
               ) : (
                 <ActionButton label="Stop" busyLabel="Stopping" kind="stop" service={s} run={() => api.action(s.id, "stop")}
-                  confirm={{ title: `Stop ${s.name}?`, body: <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> }} />
+                  confirm={{ title: `Stop ${s.name}?`, body: s.kind === "static"
+                    ? <>Its domains answer “This service is stopped” until you start it again. Its builds are kept.</>
+                    : <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> }} />
               )}
               {s.kind !== "database" && <RebuildButton s={s} />}
             </>
@@ -207,7 +209,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       )}
 
       <nav className="tabs" aria-label="Service sections">
-        {RUNTIME_TABS.map(([k, label]) => (
+        {RUNTIME_TABS.filter(([k]) => s.kind !== "static" || k === "overview" || k === "deployments").map(([k, label]) => (
           <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (tab === k ? "active" : "")}>{label}</NavLink>
         ))}
         <span className="tabs-sep" aria-hidden="true" />
@@ -268,7 +270,7 @@ function RebuildButton({ s }: { s: Service }) {
     : "Pull the image again and replace the container.";
   return (
     <ActionButton label="Rebuild" busyLabel="Rebuilding" kind="rebuild" service={s}
-      confirm={{ title: `Rebuild ${s.name}?`, body: <>{what} It takes longer than a deploy; the running version keeps serving until the new one is healthy.</> }}
+      confirm={{ title: `Rebuild ${s.name}?`, body: <>{what} It takes longer than a deploy; the running version keeps serving until the new one is {s.kind === "static" ? "published" : "healthy"}.</> }}
       run={() => api.rebuild(s.id)}
       onStarted={(op) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${op.id}`)} />
   );
@@ -328,8 +330,8 @@ function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
           <div style={{ fontSize: 14 }}>{plan.summary}</div>
           {plan.changes.length > 0 && <ChangeList changes={plan.changes} />}
           <div className="muted" style={{ fontSize: 12 }}>
-            {effect === "routes" ? "Only routing changes: containers keep running." :
-              effect === "rebuild" ? "Deploying builds a new image, then swaps containers with no downtime." :
+            {effect === "routes" ? (s.kind === "static" ? "Only routing changes: the same build keeps serving." : "Only routing changes: containers keep running.") :
+              effect === "rebuild" ? (s.kind === "static" ? "Deploying builds the site again, then switches to it at once." : "Deploying builds a new image, then swaps containers with no downtime.") :
                 effect === "redeploy" ? "Deploying starts new containers with these settings, then retires the old ones." :
                   "Nothing to deploy."}
             {s.activeOperationId && effect !== "none" && " Another operation is running: you can save now and deploy when it finishes."}
@@ -398,13 +400,20 @@ function Overview({ s }: { s: Service }) {
           <div className="card-title">Details</div>
           <dl className="kv">
             <div><dt>Source</dt><dd className="mono" style={{ fontSize: 12 }}>{sourceLine(s)}</dd></div>
+            {sp.git && (s.kind === "app" || s.kind === "static") && <div><dt>Builder</dt><dd>{BUILDER_LABEL[sp.build?.builder ?? ""]}</dd></div>}
             {sp.build?.target && <div><dt>Build stage</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.build.target}</dd></div>}
-            <div><dt>Running image</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage || (s.kind === "compose" ? "per compose service" : "—")}</dd></div>
-            <div><dt>Container</dt><dd className="mono" style={{ fontSize: 12 }}>{s.status.container || (s.kind === "compose" ? `${s.status.running}/${s.status.total} running` : "—")}</dd></div>
-            <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
+            {s.kind === "static" ? (
+              <div><dt>Serving build</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage?.replace(/^site:/, "") || "—"}</dd></div>
+            ) : (
+              <>
+                <div><dt>Running image</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage || (s.kind === "compose" ? "per compose service" : "—")}</dd></div>
+                <div><dt>Container</dt><dd className="mono" style={{ fontSize: 12 }}>{s.status.container || (s.kind === "compose" ? `${s.status.running}/${s.status.total} running` : "—")}</dd></div>
+                <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
+              </>
+            )}
             <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
             <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
-            <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "database" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>
+            {s.kind !== "static" && <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "database" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>}
           </dl>
         </div>
       </div>
@@ -422,6 +431,7 @@ function DeploymentsTab({ s }: { s: Service }) {
   const [params, setParams] = useSearchParams();
   const ops = useQuery({ queryKey: ["ops", "service", s.id, "all"], queryFn: () => api.operations({ service: s.id, limit: 50 }) });
   const revs = useQuery({ queryKey: ["service", s.id, "revisions"], queryFn: () => api.revisions(s.id) });
+  const deps = useQuery({ queryKey: ["service", s.id, "deployments", s.deployedRevision, s.liveImage], queryFn: () => api.deployments(s.id) });
   const selected = params.get("op") ?? s.activeOperationId ?? ops.data?.[0]?.id;
   const op = useOperation(selected).data;
   const toast = useToast();
@@ -464,7 +474,33 @@ function DeploymentsTab({ s }: { s: Service }) {
             </button>
           ))}
         </div>
-        {revs.data && revs.data.revisions.length > 1 && (
+        {deps.data && deps.data.deployments.length > 1 ? (
+          <>
+            <div className="section-label" style={{ marginTop: 8 }}>Deployments</div>
+            {deps.data.deployments.map((d) => (
+              <div key={d.id} className="op-row" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 500, fontSize: 13 }}>
+                    r{d.revision}{d.commit && <span className="mono muted"> · {d.commit}</span>}{" "}
+                    {d.live && <span className="pill ok" style={{ height: 20 }}>live</span>}
+                  </div>
+                  <div className="meta">{d.actor} · {ago(d.createdAt)}</div>
+                </div>
+                {!d.live && (
+                  <ActionButton label="Roll back" busyLabel="Rolling back" kind="rollback" variant="sm" service={s}
+                    confirm={{
+                      title: `Roll back to r${d.revision}${d.commit ? ` (${d.commit})` : ""}?`,
+                      body: d.instant
+                        ? <>Its build is still on the server, so nothing is fetched or built: {s.kind === "static" ? "the site switches at once" : "it starts in seconds"}. The settings from r{d.revision} come back as a new revision, so this can be undone.</>
+                        : <>Its build is gone, so it is built again{s.spec?.git ? ` from the current ${s.spec.git.branch}` : ""}. The settings from r{d.revision} come back as a new revision, so this can be undone.</>,
+                    }}
+                    run={() => api.rollback(s.id, { deployment: d.id })}
+                    onStarted={(o) => nav(`?op=${o.id}`)} />
+                )}
+              </div>
+            ))}
+          </>
+        ) : revs.data && revs.data.revisions.length > 1 && (
           <>
             <div className="section-label" style={{ marginTop: 8 }}>Revisions</div>
             {revs.data.revisions.map((r) => (
@@ -478,8 +514,8 @@ function DeploymentsTab({ s }: { s: Service }) {
                 </div>
                 {r.revision !== revs.data!.deployed && (
                   <ActionButton label="Roll back" busyLabel="Rolling back" kind="rollback" variant="sm" service={s}
-                    confirm={{ title: `Roll back to r${r.revision}?`, body: <>Deploys the settings from r{r.revision} again as a new revision, so this rollback can itself be undone.</> }}
-                    run={() => api.rollback(s.id, r.revision)}
+                    confirm={{ title: `Roll back to r${r.revision}?`, body: <>Deploys the settings from r{r.revision} again as a new revision, so this rollback can itself be undone.{r.instant ? " Its build is still on the server, so nothing is rebuilt." : ""}</> }}
+                    run={() => api.rollback(s.id, { revision: r.revision })}
                     onStarted={(o) => nav(`?op=${o.id}`)} />
                 )}
               </div>
@@ -645,7 +681,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   const deployed = s.deployedRevision > 0;
   const rows = e.draft.domains;
   const set = (i: number, patch: Partial<DomainRow>) => e.set((d) => ({ ...d, domains: d.domains.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
-  const add = (platform = false) => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target, ...(platform ? { platform: true } : {}) }] }));
+  const add = (platform = false) => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" || s.kind === "static" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target, ...(platform ? { platform: true } : {}) }] }));
   const platform = useQuery({ queryKey: ["platform"], queryFn: api.platform, staleTime: 60_000 }).data?.domain ?? "";
   const generated = platform ? `${s.name}-${s.environment}-${s.project}.${platform}` : "";
   const hasPlatform = rows.some((d) => d.platform);
@@ -655,7 +691,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="muted" style={{ fontSize: 13, maxWidth: 760, lineHeight: 1.55 }}>
-        Each domain sends its traffic to a port of this service. Passify's proxy gets an HTTPS certificate from Let's Encrypt and renews it.
+        {s.kind === "static" ? "Each domain serves the site's files." : "Each domain sends its traffic to a port of this service."} Passify's proxy gets an HTTPS certificate from Let's Encrypt and renews it.
         {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings/integrations">Settings</Link> and Passify also creates the DNS records.</>}
       </div>
       {rows.length === 0 && (
@@ -679,8 +715,8 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                   <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
                     <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
                 )}
-                <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
-                  <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>
+                {s.kind !== "static" && <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
+                  <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>}
                 <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove platform address" title="Remove"
                   onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
               </div>
@@ -707,8 +743,8 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                 <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
                   <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
               )}
-              <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
-                <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>
+              {s.kind !== "static" && <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
+                <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>}
               <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label={`Remove ${d.host || "domain"}`} title="Remove"
                 onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
             </div>
@@ -1112,17 +1148,45 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
         {s.kind === "compose" && !d.git && <div className="muted" style={{ fontSize: 13 }}>Entered in Passify. Edit it under <Link to="../compose" relative="path">Compose file</Link>.</div>}
       </div>
 
-      {d.git && s.kind === "app" && (
+      {d.git && (s.kind === "app" || s.kind === "static") && (
         <div className="card card-pad">
           <div className="card-title">Build</div>
           <div className="row" style={{ flexWrap: "wrap" }}>
-            <label className="field" style={{ flex: "2 1 200px" }}><span>Dockerfile</span>
-              <input className="input mono" value={d.build?.dockerfile ?? ""} placeholder="Dockerfile" onChange={(ev) => setBuild({ dockerfile: ev.target.value || undefined })} /></label>
-            <label className="field" style={{ flex: "2 1 160px" }}><span>Context</span>
-              <input className="input mono" value={d.build?.context ?? ""} placeholder="." onChange={(ev) => setBuild({ context: ev.target.value || undefined })} /></label>
-            <label className="field" style={{ flex: "1 1 140px" }}><span>Stage (optional)</span>
-              <input className="input mono" value={d.build?.target ?? ""} placeholder="—" onChange={(ev) => setBuild({ target: ev.target.value || undefined })} /></label>
+            <label className="field" style={{ flex: "1 1 200px" }}><span>Builder</span>
+              <select className="select" value={d.build?.builder ?? ""} onChange={(ev) => setBuild({ builder: (ev.target.value || undefined) as Builder | undefined })}>
+                <option value="">Auto: Dockerfile if there is one, else Railpack</option>
+                <option value="dockerfile">Dockerfile</option>
+                <option value="railpack">Railpack (no Dockerfile needed)</option>
+              </select></label>
+            <label className="field" style={{ flex: "1 1 160px" }}><span>Root directory</span>
+              <input className="input mono" value={d.build?.context ?? ""} placeholder="." onChange={(ev) => setBuild({ context: ev.target.value || undefined })} />
+              <small>{d.build?.builder === "dockerfile" ? "The build context." : "Where the app lives, for monorepos."}</small></label>
           </div>
+          {d.build?.builder !== "railpack" && (
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: "2 1 200px" }}><span>Dockerfile</span>
+                <input className="input mono" value={d.build?.dockerfile ?? ""} placeholder="Dockerfile" onChange={(ev) => setBuild({ dockerfile: ev.target.value || undefined })} /></label>
+              <label className="field" style={{ flex: "1 1 140px" }}><span>Stage (optional)</span>
+                <input className="input mono" value={d.build?.target ?? ""} placeholder="—" onChange={(ev) => setBuild({ target: ev.target.value || undefined })} /></label>
+            </div>
+          )}
+          {d.build?.builder !== "dockerfile" && (
+            <div className="row" style={{ flexWrap: "wrap" }}>
+              <label className="field" style={{ flex: "1 1 200px" }}><span>Build command (optional)</span>
+                <input className="input mono" value={d.build?.command ?? ""} placeholder="detected, e.g. npm run build" onChange={(ev) => setBuild({ command: ev.target.value || undefined })} /></label>
+              {s.kind === "app" && (
+                <label className="field" style={{ flex: "1 1 200px" }}><span>Start command (optional)</span>
+                  <input className="input mono" value={d.build?.start ?? ""} placeholder="detected, e.g. npm start" onChange={(ev) => setBuild({ start: ev.target.value || undefined })} /></label>
+              )}
+            </div>
+          )}
+          {d.build?.builder !== "dockerfile" && (
+            <small className="muted" style={{ fontSize: 12 }}>
+              Railpack detects the language and versions; set <span className="mono">RAILPACK_*</span> variables or add a <span className="mono">railpack.json</span> to change them.
+              {s.kind === "app" && <> The app gets <span className="mono">PORT</span> set to its domain's port.</>}
+              {" "}Variables are available while building, as secrets.
+            </small>
+          )}
           <div className="sub-title">Build arguments</div>
           <EnvEditor value={d.build?.args ?? {}} onChange={(args) => setBuild({ args })} note="Passed as --build-arg. They can end up in image layers: use build secrets for tokens." />
           <div className="sub-title">Build secrets</div>
@@ -1130,6 +1194,8 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
             note="Mounted only while building (RUN --mount=type=secret,id=NAME) and never stored in the image." />
         </div>
       )}
+
+      {s.kind === "static" && <StaticCard e={e} />}
 
       {s.kind === "app" && (
         <div className="card card-pad">
@@ -1150,6 +1216,40 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
       <JsonCard e={e} />
       <RenameCard s={s} />
       <DangerZone s={s} />
+    </div>
+  );
+}
+
+const BUILDER_LABEL: Record<string, string> = { "": "Auto", dockerfile: "Dockerfile", railpack: "Railpack" };
+
+// StaticCard: where the built site is, and how the proxy serves it.
+// Serving settings apply without a rebuild.
+function StaticCard({ e }: { e: Edit }) {
+  const st = e.draft.static ?? {};
+  const set = (patch: Partial<NonNullable<Spec["static"]>>) => e.set((x) => {
+    const n = { ...x.static, ...patch };
+    for (const k of Object.keys(n) as (keyof typeof n)[]) if (n[k] === undefined) delete n[k];
+    return { ...x, static: Object.keys(n).length ? n : undefined };
+  });
+  const dockerfile = e.draft.build?.builder === "dockerfile";
+  return (
+    <div className="card card-pad">
+      <div className="card-title">Serving</div>
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <label className="field" style={{ flex: "1 1 200px" }}><span>Output directory{dockerfile ? "" : " (optional)"}</span>
+          <input className="input mono" value={st.output ?? ""} placeholder={dockerfile ? "/app/dist" : "detected, e.g. dist"} onChange={(ev) => set({ output: ev.target.value || undefined })} />
+          <small>{dockerfile ? "Where the built files are inside the image." : "Relative to the root directory. Railpack finds it for Vite, Astro, CRA, Angular and plain sites."}</small></label>
+        <label className="field" style={{ flex: "1 1 200px" }}><span>Unknown paths</span>
+          <select className="select" value={st.spa === undefined ? "" : st.spa ? "spa" : "404"} onChange={(ev) => set({ spa: ev.target.value === "" ? undefined : ev.target.value === "spa" })}>
+            <option value="">Detected</option>
+            <option value="spa">Serve index.html (single-page app)</option>
+            <option value="404">404, with 404.html if there is one</option>
+          </select>
+          <small>Applies without a rebuild.</small></label>
+      </div>
+      <div className="sub-title">Response headers</div>
+      <EnvEditor value={st.headers ?? {}} onChange={(headers) => set({ headers: Object.keys(headers).length ? headers : undefined })}
+        note="Added to every response, e.g. Content-Security-Policy. Applies without a rebuild." />
     </div>
   );
 }

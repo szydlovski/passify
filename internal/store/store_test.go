@@ -119,6 +119,12 @@ func TestServiceRevisionsAndSealedSpecs(t *testing.T) {
 	if err := st.MarkDeployed(ctx, s.ID, 1, "nginx"); err != nil {
 		t.Fatal(err)
 	}
+	if img := st.RevisionImage(ctx, s.ID, 1); img != "nginx" {
+		t.Fatalf("revision 1 ran %q", img)
+	}
+	if revs, _ := st.Revisions(ctx, s.ID); revs[1].Image != "nginx" || revs[0].Image != "" {
+		t.Fatalf("revision images %+v", revs)
+	}
 	all, _ := st.AllDeployed(ctx)
 	// Routes follow the deployed revision, not the unapplied edit.
 	if len(all) != 1 || all[0].Spec.Image != "nginx" || all[0].LiveImage != "nginx" {

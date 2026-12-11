@@ -16,6 +16,8 @@ import { ProjectBackups } from "../serviceBackups";
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
   if (s.kind === "database") return s.spec?.database?.version ?? "—";
+  const site = s.liveImage?.match(/^site:r\d+-([0-9a-f]{7})/);
+  if (site) return site[1];
   const img = s.liveImage || s.spec?.image || "";
   const tag = img.includes(":") ? img.slice(img.lastIndexOf(":") + 1) : img;
   return tag.replace(/^([0-9a-f]{7})[0-9a-f]*-r\d+$/, "$1") || "—";

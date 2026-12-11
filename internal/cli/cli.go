@@ -49,7 +49,8 @@ Everyday:
   status [project]           services, their state, and what needs attention
   deploy <service>           deploy and follow it (--rebuild, --no-wait)
   restart|stop|start <service>
-  rollback <service>         redeploy the revision before (--to N)
+  rollback <service>         redeploy the revision before (--to N); no rebuild
+                             while its build is still on the server
   logs <service>             recent logs (-n 200, -f to follow)
   ops [service]              recent operations
   vars <project>             variables per environment (values never shown)

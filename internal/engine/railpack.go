@@ -1,0 +1,225 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"passify/internal/ops"
+	"passify/internal/spec"
+)
+
+// Railpack (github.com/railwayapp/railpack) turns a repository without a
+// Dockerfile into an image: `railpack prepare` detects the language and
+// writes a build plan, and Railpack's BuildKit frontend builds that plan
+// with the docker build Passify already uses. Both come from one pinned
+// image, so the server needs nothing installed and plan and frontend
+// always match.
+const (
+	RailpackVersion = "v0.46.1"
+	RailpackImage   = "ghcr.io/railwayapp/railpack-frontend:" + RailpackVersion
+
+	// LabelBuilder marks images Railpack built: they listen on $PORT.
+	LabelBuilder = "dev.passify.builder"
+)
+
+// railpackInfo is the part of `railpack prepare --info-out` Passify reads.
+type railpackInfo struct {
+	Success           bool              `json:"success"`
+	DetectedProviders []string          `json:"detectedProviders"`
+	Metadata          map[string]string `json:"metadata"`
+}
+
+// StaticDir is where the final image serves a static site from, when
+// Railpack recognised one (a plain site or a Vite/Astro/CRA/... build).
+func (i railpackInfo) StaticDir() string { return i.Metadata["staticOutputDir"] }
+
+// OnlyFiles reports a site that needs no build at all: Railpack's
+// staticfile provider only installs a web server, which Passify has.
+func (i railpackInfo) OnlyFiles() bool {
+	return len(i.DetectedProviders) == 1 && i.DetectedProviders[0] == "staticfile"
+}
+
+// resolveBuilder picks the builder for a checkout: the spec's choice, else
+// the Dockerfile when there is one, else Railpack.
+func resolveBuilder(dir string, b *spec.Build) string {
+	if b == nil {
+		b = &spec.Build{Dockerfile: "Dockerfile", Context: "."}
+	}
+	if b.Builder != spec.BuilderAuto {
+		return b.Builder
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(b.Dockerfile))); err == nil {
+		return spec.BuilderDockerfile
+	}
+	return spec.BuilderRailpack
+}
+
+// buildEnv is what a Railpack build sees: the service's variables (as on
+// Railway, so frameworks can inline public ones), build arguments and
+// build secrets. Values reach commands as BuildKit secrets, never layers.
+func buildEnv(sp *spec.Service, extra map[string]string) map[string]string {
+	env := map[string]string{}
+	for k, v := range sp.Env {
+		env[k] = v
+	}
+	if sp.Build != nil {
+		for k, v := range sp.Build.Args {
+			env[k] = v
+		}
+		for k, v := range sp.Build.Secrets {
+			env[k] = v
+		}
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	for _, k := range []string{"PATH", "HOME", "HOSTNAME", "PWD", "SHELL", "USER"} {
+		delete(env, k) // would break the build's own tools
+	}
+	return env
+}
+
+// envFile renders variables for docker run --env-file. That format has
+// no multi-line values; those only need their names at plan time.
+func envFile(env map[string]string) []byte {
+	var b strings.Builder
+	for _, k := range sortedKeys(env) {
+		v := env[k]
+		if strings.ContainsAny(v, "\r\n") {
+			v = "1"
+		}
+		b.WriteString(k + "=" + v + "\n")
+	}
+	return []byte(b.String())
+}
+
+// ensureRailpack pulls the Railpack image once.
+func (e *Engine) ensureRailpack(ctx context.Context, rep *ops.Reporter) error {
+	if e.imageExists(ctx, RailpackImage) {
+		return nil
+	}
+	rep.Logf("pulling Railpack %s", RailpackVersion)
+	if err := e.pull(ctx, RailpackImage, io.Discard); err != nil {
+		return fmt.Errorf("pull Railpack: %w", err)
+	}
+	return nil
+}
+
+// railpackPrepare plans the build of appDir into work/plan.json.
+func (e *Engine) railpackPrepare(ctx context.Context, rep *ops.Reporter, appDir, work string, sp *spec.Service, env map[string]string) (railpackInfo, error) {
+	var info railpackInfo
+	if err := e.ensureRailpack(ctx, rep); err != nil {
+		return info, err
+	}
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		return info, err
+	}
+	ef := filepath.Join(work, "build.env")
+	if err := os.WriteFile(ef, envFile(env), 0o600); err != nil {
+		return info, err
+	}
+	defer os.Remove(ef)
+	args := []string{"run", "--rm", "--entrypoint", "/railpack", "--env-file", ef,
+		"-v", appDir + ":/app:ro", "-v", work + ":/out",
+		RailpackImage, "prepare", "/app", "--plan-out", "/out/plan.json", "--info-out", "/out/info.json"}
+	for _, k := range sortedKeys(env) {
+		args = append(args, "--env", k) // a bare name takes the value from the container's env
+	}
+	if b := sp.Build; b != nil {
+		if b.Command != "" {
+			args = append(args, "--build-cmd", b.Command)
+		}
+		if b.Start != "" {
+			args = append(args, "--start-cmd", b.Start)
+		}
+	}
+	rep.Logf("railpack prepare (%s)", RailpackVersion)
+	for attempt := 0; ; attempt++ {
+		w := rep.Writer()
+		err := run(ctx, w, "", nil, "docker", args...)
+		w.Flush()
+		var ee *exec.ExitError
+		if err != nil && errors.As(err, &ee) && ee.ExitCode() == 75 && attempt < 2 {
+			rep.Logf("temporary failure, retrying")
+			continue
+		}
+		raw, rerr := os.ReadFile(filepath.Join(work, "info.json"))
+		if rerr == nil {
+			_ = json.Unmarshal(raw, &info)
+		}
+		if err != nil || !info.Success {
+			return info, errors.New("Railpack could not plan a build for this app (see above); add a Dockerfile or set build and start commands")
+		}
+		return info, nil
+	}
+}
+
+// railpackBuild builds the plan with Railpack's BuildKit frontend.
+func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, work, tag, cacheKey string, env, lbls map[string]string) error {
+	args := []string{"build", "--progress", "plain",
+		"--build-arg", "BUILDKIT_SYNTAX=" + RailpackImage,
+		"--build-arg", "cache-key=" + cacheKey,
+		"--build-arg", "secrets-hash=" + secretsHash(env),
+		"-f", filepath.Join(work, "plan.json"), "-t", tag}
+	if NoCache(ctx) {
+		args = append(args, "--no-cache")
+	}
+	penv := []string{"DOCKER_BUILDKIT=1"}
+	for i, k := range sortedKeys(env) {
+		v := fmt.Sprintf("PASSIFY_BUILD_SECRET_%d", i)
+		args = append(args, "--secret", "id="+k+",env="+v)
+		penv = append(penv, v+"="+env[k])
+	}
+	for _, k := range sortedKeys(lbls) {
+		args = append(args, "--label", k+"="+lbls[k])
+	}
+	args = append(args, appDir)
+	w := rep.Writer()
+	defer w.Flush()
+	return run(ctx, w, appDir, penv, "docker", args...)
+}
+
+// secretsHash changes when any build variable does, so layers that read
+// them are rebuilt; the values themselves never leave the build.
+func secretsHash(env map[string]string) string {
+	h := sha256.New()
+	for _, k := range sortedKeys(env) {
+		fmt.Fprintf(h, "%s=%s\x00", k, env[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// buildApp builds an app's image from a checkout with the right builder.
+func (e *Engine) buildApp(ctx context.Context, rep *ops.Reporter, dir, tag string, sp *spec.Service, lbls map[string]string, cacheKey string) error {
+	b := sp.Build
+	if resolveBuilder(dir, b) == spec.BuilderDockerfile {
+		if b.Builder == spec.BuilderAuto {
+			rep.Logf("building with %s", b.Dockerfile)
+		}
+		return e.buildImage(ctx, rep, dir, tag, b, lbls)
+	}
+	if b.Builder == spec.BuilderAuto {
+		rep.Logf("no %s: building with Railpack", b.Dockerfile)
+	}
+	appDir := filepath.Join(dir, filepath.FromSlash(b.Context))
+	work := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+".railpack")
+	defer os.RemoveAll(work)
+	env := buildEnv(sp, nil)
+	if _, err := e.railpackPrepare(ctx, rep, appDir, work, sp, env); err != nil {
+		return err
+	}
+	l := map[string]string{LabelBuilder: spec.BuilderRailpack}
+	for k, v := range lbls {
+		l[k] = v
+	}
+	return e.railpackBuild(ctx, rep, appDir, work, tag, cacheKey, env, l)
+}

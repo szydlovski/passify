@@ -144,3 +144,52 @@ func TestPlatformDomain(t *testing.T) {
 		t.Fatal("platform flag")
 	}
 }
+
+func TestStaticSites(t *testing.T) {
+	s := &Service{Kind: KindStatic, Git: &Git{Repo: "o/site"}, Static: &Static{Output: "./dist/"}, Domains: []Domain{{Host: "Site.dev"}}}
+	s.Normalize("site")
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Static.Output != "dist" || s.Domains[0].Port != 80 || s.Build.Dockerfile != "Dockerfile" || s.Stateful() {
+		t.Fatalf("normalized %+v %+v", s.Static, s.Domains)
+	}
+	bad := &Service{Kind: KindStatic, Image: "nginx", Volumes: []Volume{{Name: "x", Target: "/x"}},
+		Build: &Build{Builder: BuilderDockerfile}, Static: &Static{Headers: map[string]string{"Bad Header": "x"}}}
+	err := bad.Validate()
+	for _, want := range []string{"git is required", "image, compose", "volumes, files", "static.output is required", "not a header name"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q in %v", want, err)
+		}
+	}
+	if err := (&Service{Kind: KindApp, Image: "x", Build: &Build{Builder: "nixpacks"}}).Validate(); err == nil || !strings.Contains(err.Error(), "build.builder") {
+		t.Errorf("unknown builder: %v", err)
+	}
+}
+
+func TestDiffStaticEffects(t *testing.T) {
+	base := func() *Service {
+		return &Service{Kind: KindStatic, Git: &Git{Repo: "o/r", Branch: "main"}, Env: map[string]string{"A": "1"},
+			Static: &Static{}, Domains: []Domain{{Host: "x.dev", Port: 80}}}
+	}
+	yes := true
+	cases := []struct {
+		name   string
+		edit   func(*Service)
+		effect string
+	}{
+		{"spa", func(s *Service) { s.Static.SPA = &yes }, "routes"},
+		{"headers", func(s *Service) { s.Static.Headers = map[string]string{"X-A": "1"} }, "routes"},
+		{"domain", func(s *Service) { s.Domains[0].Host = "y.dev" }, "routes"},
+		{"env is baked in", func(s *Service) { s.Env["A"] = "2" }, "rebuild"},
+		{"output", func(s *Service) { s.Static.Output = "build" }, "rebuild"},
+		{"watch", func(s *Service) { s.Git.WatchPaths = []string{"web/**"} }, "routes"},
+	}
+	for _, c := range cases {
+		n := base()
+		c.edit(n)
+		if p := Diff(base(), n); p.Effect != c.effect {
+			t.Errorf("%s: effect %s, want %s (%+v)", c.name, p.Effect, c.effect, p.Changes)
+		}
+	}
+}

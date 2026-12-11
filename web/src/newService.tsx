@@ -9,7 +9,7 @@ import { EnvEditor } from "./envEditor";
 export { parseEnv } from "./envEditor";
 
 // ---------- what can be made ----------
-type Source = "github" | "image" | "compose" | "database" | `preset:${string}`;
+type Source = "github" | "static" | "image" | "compose" | "database" | `preset:${string}`;
 
 type Preset = {
   id: string; title: string; sub: string; name: string; image: string;
@@ -24,7 +24,8 @@ const PRESETS: Preset[] = [
 ];
 
 const SOURCES: { id: Source; title: string; sub: string }[] = [
-  { id: "github", title: "GitHub repository", sub: "Built from its Dockerfile, redeployed on push" },
+  { id: "github", title: "GitHub repository", sub: "Built from its Dockerfile, or by Railpack without one. Redeployed on push" },
+  { id: "static", title: "Static site", sub: "Built from GitHub, files served by the proxy. Instant rollbacks" },
   { id: "image", title: "Docker image", sub: "Run a published image as it is" },
   { id: "compose", title: "Compose stack", sub: "Several containers from one compose file" },
   { id: "database", title: "Database", sub: "Postgres, MySQL, MariaDB, MongoDB or Redis, with a volume and a generated password" },
@@ -48,76 +49,7 @@ const ENGINE_SUB: Record<Engine, string> = {
 
 const FRAMEWORK: Record<string, string> = {
   nextjs: "Next.js", nuxt: "Nuxt", sveltekit: "SvelteKit", astro: "Astro", remix: "React Router", vite: "Vite",
-  node: "Node.js", go: "Go", python: "Python", static: "Static site",
-};
-
-// Starting points for repositories without a Dockerfile. Passify builds
-// Dockerfiles; these are offered to copy into the repository.
-const DOCKERFILES: Record<string, string> = {
-  nextjs: `FROM node:22-alpine AS deps
-WORKDIR /app
-COPY package.json package-lock.json* pnpm-lock.yaml* ./
-RUN corepack enable && (pnpm i --frozen-lockfile || npm ci)
-
-FROM node:22-alpine AS build
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY . .
-RUN npm run build
-
-# Needs output: "standalone" in next.config
-FROM node:22-alpine
-WORKDIR /app
-ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
-COPY --from=build /app/.next/standalone ./
-COPY --from=build /app/.next/static ./.next/static
-COPY --from=build /app/public ./public
-EXPOSE 3000
-CMD ["node", "server.js"]
-`,
-  node: `FROM node:22-alpine
-WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev
-COPY . .
-EXPOSE 3000
-CMD ["npm", "start"]
-`,
-  vite: `FROM node:22-alpine AS build
-WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci
-COPY . .
-RUN npm run build
-
-FROM caddy:2-alpine
-COPY --from=build /app/dist /srv
-EXPOSE 80
-CMD ["caddy", "file-server", "--root", "/srv", "--listen", ":80"]
-`,
-  static: `FROM caddy:2-alpine
-COPY . /srv
-EXPOSE 80
-CMD ["caddy", "file-server", "--root", "/srv", "--listen", ":80"]
-`,
-  go: `FROM golang:1.25-alpine AS build
-WORKDIR /src
-COPY . .
-RUN CGO_ENABLED=0 go build -o /app .
-
-FROM alpine:3
-COPY --from=build /app /app
-EXPOSE 8080
-CMD ["/app"]
-`,
-  python: `FROM python:3.13-slim
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
-EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
-`,
+  node: "Node.js", go: "Go", python: "Python", static: "Static site", cra: "Create React App", angular: "Angular",
 };
 
 const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -140,6 +72,9 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [detecting, setDetecting] = useState(false);
   const [useExample, setUseExample] = useState(true);
   const [dockerfile, setDockerfile] = useState("Dockerfile");
+  const [builder, setBuilder] = useState<"" | "dockerfile" | "railpack">("");
+  const [buildCmd, setBuildCmd] = useState("");
+  const [output, setOutput] = useState("");
   const [target, setTarget] = useState("");
   const [image, setImage] = useState("");
   const [engine, setEngine] = useState<Engine>("postgres");
@@ -158,10 +93,9 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [autoDeploy, setAutoDeploy] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ title: string; body?: string } | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const preset = src?.startsWith("preset:") ? PRESETS.find((p) => `preset:${p.id}` === src) : undefined;
-  const fromRepo = src === "github" || (src === "compose" && composeMode === "repo");
+  const fromRepo = src === "github" || src === "static" || (src === "compose" && composeMode === "repo");
   const steps = ["Source", ...(src === "database" || preset ? [] : ["Details"]), "Settings"];
   const last = steps.length - 1;
   const at = steps[step];
@@ -208,17 +142,25 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       if (host.trim() && preset.port) sp.domains = [{ host: host.trim().toLowerCase(), port: Number(port) || preset.port, ...(isLocal(host) ? { https: false } : {}) }];
       return sp;
     }
-    const kind = src === "database" ? "database" : src === "compose" ? "compose" : "app";
+    const kind = src === "database" ? "database" : src === "compose" ? "compose" : src === "static" ? "static" : "app";
     const sp: Spec = { kind };
     if (Object.keys(env).length) sp.env = env;
     if (fromRepo) { sp.git = { repo: repo.trim(), branch: branch.trim() || "main" }; sp.autoDeploy = autoDeploy; }
-    if (src === "github") sp.build = { dockerfile: dockerfile.trim() || "Dockerfile", ...(target.trim() ? { target: target.trim() } : {}) };
+    if (src === "github" || src === "static") {
+      sp.build = {
+        ...(builder ? { builder } : {}),
+        ...(builder !== "railpack" ? { dockerfile: dockerfile.trim() || "Dockerfile" } : {}),
+        ...(target.trim() && builder !== "railpack" ? { target: target.trim() } : {}),
+        ...(buildCmd.trim() && builder !== "dockerfile" ? { command: buildCmd.trim() } : {}),
+      };
+    }
+    if (src === "static" && output.trim()) sp.static = { output: output.trim() };
     if (src === "image") sp.image = image.trim();
     if (src === "database") sp.database = { engine, version: dbVersion };
     if (src === "compose") sp.compose = composeMode === "repo" ? { path: composePath.trim() } : { inline: composeInline };
     if (host.trim() && src !== "database") {
       sp.domains = [{
-        host: host.trim().toLowerCase(), port: Number(port) || 80,
+        host: host.trim().toLowerCase(), port: src === "static" ? 80 : Number(port) || 80,
         ...(src === "compose" && composeTarget.trim() ? { target: composeTarget.trim() } : {}),
         ...(isLocal(host) ? { https: false } : {}),
       }];
@@ -231,13 +173,13 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     if (at === "Source") return src ? "" : "Pick what to deploy";
     if (at === "Details") {
       if (fromRepo && !/^[\w.-]+\/[\w.-]+$/.test(repo.trim())) return "Pick a repository";
-      if (src === "github" && det && det.dockerfiles.length === 0 && dockerfile === "Dockerfile") return "This repository has no Dockerfile yet";
+      if (src === "static" && builder === "dockerfile" && !output.trim()) return "Where are the built files in the image?";
       if (src === "image" && !image.trim()) return "Enter an image";
       if (src === "compose" && composeMode === "inline" && !composeInline.trim()) return "Paste a compose file";
       return "";
     }
     if (!name) return "Name the service";
-    if (host.trim() && !port && src !== "compose") return "Which port does it listen on?";
+    if (host.trim() && !port && src !== "compose" && src !== "static") return "Which port does it listen on?";
     return "";
   };
   const block = blocker();
@@ -251,7 +193,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;
-      if (src === "github" && useExample && det?.env?.length) {
+      if ((src === "github" || src === "static") && useExample && det?.env?.length) {
         inputs = {};
         sp.env = { ...(sp.env ?? {}) };
         for (const h of det.env) {
@@ -275,8 +217,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   };
 
   const next = () => { if (block) return; if (step < last) setStep(step + 1); else submit(); };
-  const noDockerfile = src === "github" && det && det.dockerfiles.length === 0;
-  const starter = det?.framework ? DOCKERFILES[det.framework] ?? (det.framework.match(/nuxt|sveltekit|astro|remix/) ? DOCKERFILES.node : undefined) : undefined;
+  const noDockerfile = !!det && det.dockerfiles.length === 0;
 
   return (
     <Dialog title={`New service in ${project} / ${environment}`} onClose={onClose} footer={
@@ -338,47 +279,47 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
               </span>
             </label>
           ) : null}
-          {noDockerfile && (
-            <div className="notice">
-              <div className="notice-title">No Dockerfile in {det.repo}</div>
-              <div style={{ fontSize: 13 }}>
-                Passify builds apps from a Dockerfile. {starter ? <>Add this one{det.framework === "nextjs" && !det.standalone ? <>, and set <span className="mono">output: "standalone"</span> in next.config</> : ""}, push, and come back:</> : "Add one to the repository and push, or enter its path if it lives in a folder:"}
-              </div>
-              {starter && (
-                <div style={{ position: "relative" }}>
-                  <pre className="diff code" style={{ maxHeight: 220, overflow: "auto", margin: 0, whiteSpace: "pre" }}>{starter}</pre>
-                  <button type="button" className="btn sm" style={{ position: "absolute", top: 8, right: 8 }}
-                    onClick={() => navigator.clipboard.writeText(starter).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>
-                    {copied ? "Copied" : "Copy"}
-                  </button>
-                </div>
-              )}
+          {det?.static && src === "github" && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              This looks like a static site.{" "}
+              <button type="button" className="link-btn" onClick={() => setSrc("static")}>Deploy it as a static site instead</button>: no container, instant rollbacks.
             </div>
           )}
-          {(det || detErr) && (
-            <div className="row">
-              <label className="field" style={{ flex: 2 }}><span>Dockerfile</span>
-                {det && det.dockerfiles.length > 1 ? (
-                  <select className="select" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)}>
-                    {det.dockerfiles.map((f) => <option key={f}>{f}</option>)}
-                  </select>
-                ) : <input className="input mono" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />}
-              </label>
-              <label className="field"><span>Build stage <span className="faint">(optional)</span></span>
-                {det?.stages?.length ? (
-                  <select className="select" value={target} onChange={(e) => setTarget(e.target.value)}>
-                    <option value="">Last stage</option>
-                    {det.stages.map((st) => <option key={st}>{st}</option>)}
-                  </select>
-                ) : <input className="input mono" value={target} placeholder="—" onChange={(e) => setTarget(e.target.value)} />}
-              </label>
-            </div>
-          )}
+          {(det || detErr) && <BuildFields det={det} builder={builder} setBuilder={setBuilder} dockerfile={dockerfile} setDockerfile={setDockerfile}
+            target={target} setTarget={setTarget} buildCmd={buildCmd} setBuildCmd={setBuildCmd} noDockerfile={noDockerfile} />}
           {det && det.composeFiles.length > 0 && (
             <div className="muted" style={{ fontSize: 12 }}>
               This repository also has <span className="mono">{det.composeFiles[0]}</span>.{" "}
               <button type="button" className="link-btn" onClick={() => { setSrc("compose"); setComposeMode("repo"); }}>Deploy it as a compose stack instead</button>
             </div>
+          )}
+        </>
+      )}
+
+      {at === "Details" && src === "static" && (
+        <>
+          <div className="row">
+            <label className="field" style={{ flex: 3 }}><span>Repository</span>
+              <RepoPicker value={repo} onChange={setRepo} onPick={(r) => { setRepo(r.fullName); setBranch(r.defaultBranch); }} /></label>
+            <label className="field" style={{ flex: 1 }}><span>Branch</span>
+              <input className="input" value={branch} placeholder="main" onChange={(e) => setBranch(e.target.value)} /></label>
+          </div>
+          <Detected det={det} err={detErr} busy={detecting} />
+          {det && !det.static && (
+            <div className="muted" style={{ fontSize: 12, color: "var(--warn)" }}>
+              This doesn't look like a static site{det.framework ? ` (${FRAMEWORK[det.framework] ?? det.framework})` : ""}. If it needs a server,{" "}
+              <button type="button" className="link-btn" onClick={() => setSrc("github")}>deploy it as an app</button>.
+            </div>
+          )}
+          {(det || detErr) && (
+            <>
+              <BuildFields det={det} builder={builder} setBuilder={setBuilder} dockerfile={dockerfile} setDockerfile={setDockerfile}
+                target={target} setTarget={setTarget} buildCmd={buildCmd} setBuildCmd={setBuildCmd} noDockerfile={noDockerfile} site />
+              <label className="field"><span>Output directory{builder === "dockerfile" ? "" : <span className="faint"> (optional)</span>}</span>
+                <input className="input mono" value={output} placeholder={builder === "dockerfile" ? "/app/dist" : "detected, e.g. dist"} onChange={(e) => setOutput(e.target.value)} />
+                <small>{builder === "dockerfile" ? "Where the built files are inside the image." : "Railpack finds it for Vite, Astro, CRA, Angular and plain HTML."}</small>
+              </label>
+            </>
           )}
         </>
       )}
@@ -455,17 +396,18 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
           {src !== "database" && (!preset || preset.port) && (
             <div className="row">
               <label className="field" style={{ flex: 3 }}><span>Domain <span className="faint">(optional)</span></span>
-                <input className="input" value={host} placeholder={`${name || "app"}.example.com`} onChange={(e) => setHost(e.target.value)} />
+                <input className="input" value={host} placeholder={`${name || (src === "static" ? "site" : "app")}.example.com`} onChange={(e) => setHost(e.target.value)} />
                 <DNSHint host={host} />
               </label>
               {src === "compose" && (
                 <label className="field" style={{ flex: 1 }}><span>Service</span>
                   <input className="input mono" value={composeTarget} placeholder="web" onChange={(e) => setComposeTarget(e.target.value)} /></label>
               )}
-              <label className="field" style={{ flex: 1 }}><span>Port</span>
+              {src !== "static" && <label className="field" style={{ flex: 1 }}><span>Port</span>
                 <input className="input mono" value={port} inputMode="numeric" placeholder="3000" onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
                 {det?.port && src === "github" && String(det.port) === port && <small>From the {det.dockerfiles.length ? "Dockerfile" : FRAMEWORK[det.framework ?? ""] ?? "project"}</small>}
-              </label>
+                {src === "github" && builder !== "dockerfile" && noDockerfile && <small>Railpack apps get it as <span className="mono">PORT</span>.</small>}
+              </label>}
             </div>
           )}
 
@@ -494,6 +436,51 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   );
 }
 
+// BuildFields: how a repository is built. Without a Dockerfile, Railpack.
+function BuildFields({ det, builder, setBuilder, dockerfile, setDockerfile, target, setTarget, buildCmd, setBuildCmd, noDockerfile, site }: {
+  det: Detection | null; builder: "" | "dockerfile" | "railpack"; setBuilder: (b: "" | "dockerfile" | "railpack") => void;
+  dockerfile: string; setDockerfile: (v: string) => void; target: string; setTarget: (v: string) => void;
+  buildCmd: string; setBuildCmd: (v: string) => void; noDockerfile: boolean; site?: boolean;
+}) {
+  const railpack = builder === "railpack" || (builder === "" && (noDockerfile || !det));
+  return (
+    <>
+      <div className="row">
+        <label className="field" style={{ flex: 2 }}><span>Build with</span>
+          <select className="select" value={builder} onChange={(e) => setBuilder(e.target.value as "" | "dockerfile" | "railpack")}>
+            <option value="">{!det ? "Auto: Dockerfile if there is one, else Railpack" : noDockerfile ? "Railpack (no Dockerfile here)" : `Dockerfile (${det.dockerfiles[0]})`}</option>
+            {(!det || !noDockerfile) && <option value="railpack">{det ? "Railpack, ignoring the Dockerfile" : "Railpack"}</option>}
+            <option value="dockerfile">{det && noDockerfile ? "A Dockerfile in a folder" : "Dockerfile"}</option>
+          </select>
+          {railpack && <small>Railpack detects the language{det?.framework ? ` (${FRAMEWORK[det.framework] ?? det.framework})` : ""}, installs it and builds{site ? " the site" : ""}. No Dockerfile needed.</small>}
+        </label>
+        {railpack ? (
+          <label className="field" style={{ flex: 2 }}><span>Build command <span className="faint">(optional)</span></span>
+            <input className="input mono" value={buildCmd} placeholder="detected, e.g. npm run build" onChange={(e) => setBuildCmd(e.target.value)} /></label>
+        ) : (
+          <label className="field" style={{ flex: 2 }}><span>Dockerfile</span>
+            {det && det.dockerfiles.length > 1 ? (
+              <select className="select" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)}>
+                {det.dockerfiles.map((f) => <option key={f}>{f}</option>)}
+              </select>
+            ) : <input className="input mono" value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />}
+          </label>
+        )}
+        {!railpack && !site && (
+          <label className="field"><span>Build stage <span className="faint">(optional)</span></span>
+            {det?.stages?.length ? (
+              <select className="select" value={target} onChange={(e) => setTarget(e.target.value)}>
+                <option value="">Last stage</option>
+                {det.stages.map((st) => <option key={st}>{st}</option>)}
+              </select>
+            ) : <input className="input mono" value={target} placeholder="—" onChange={(e) => setTarget(e.target.value)} />}
+          </label>
+        )}
+      </div>
+    </>
+  );
+}
+
 function Detected({ det, err, busy }: { det: Detection | null; err: string | null; busy: boolean }) {
   if (busy) return <div className="detect muted"><span className="spinner" /> Looking at the repository…</div>;
   if (err) return <div className="detect" style={{ color: "var(--warn)" }}>Couldn't read the repository: {err}. You can still fill in the details.</div>;
@@ -501,7 +488,7 @@ function Detected({ det, err, busy }: { det: Detection | null; err: string | nul
   const bits = [
     det.private ? "private" : "public",
     det.framework && (FRAMEWORK[det.framework] + (det.framework === "nextjs" && det.standalone ? " (standalone)" : "")),
-    det.dockerfiles.length ? `${det.dockerfiles.length === 1 ? det.dockerfiles[0] : `${det.dockerfiles.length} Dockerfiles`}` : "no Dockerfile",
+    det.dockerfiles.length ? `${det.dockerfiles.length === 1 ? det.dockerfiles[0] : `${det.dockerfiles.length} Dockerfiles`}` : "no Dockerfile: Railpack",
     det.composeFiles.length ? det.composeFiles.join(", ") : "",
     det.port ? `port ${det.port}` : "",
   ].filter(Boolean);

@@ -195,6 +195,7 @@ func (s *Server) Handler() http.Handler {
 	h("DELETE /api/v1/dns/zones/{zone}/records/{id}", s.deleteZoneRecord)
 	h("POST /api/v1/services/{id}/deploy", s.deploy)
 	h("POST /api/v1/services/{id}/rollback", s.rollback)
+	h("GET /api/v1/services/{id}/deployments", s.deployments)
 	h("POST /api/v1/services/{id}/rename", s.renameService)
 	h("POST /api/v1/services/{id}/stop", s.lifecycle("stop"))
 	h("POST /api/v1/services/{id}/start", s.lifecycle("start"))
@@ -821,6 +822,9 @@ func (s *Server) revisions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	for i := range revs {
+		revs[i].Instant = s.reusable(r.Context(), v, revs[i].Image)
+	}
 	writeJSON(w, 200, map[string]any{"current": v.Revision, "deployed": v.DeployedRevision, "revisions": revs})
 	return nil
 }
@@ -840,7 +844,28 @@ func (s *Server) composeFile(w http.ResponseWriter, r *http.Request) error {
 
 // ---- operations that change services ----
 
+// reusable reports whether a revision's build is still on the server, so
+// a rollback to it can skip fetching and building. Only builds Passify
+// made count: a pulled tag may have moved since.
+func (s *Server) reusable(ctx context.Context, v store.Service, image string) bool {
+	switch {
+	case image == "":
+		return false
+	case strings.HasPrefix(image, engine.SitePrefix):
+		return s.eng.SiteExists(v.ID, image)
+	case strings.HasPrefix(image, "passify/"):
+		return s.eng.ImageExists(ctx, image)
+	}
+	return false
+}
+
 func (s *Server) startDeploy(r *http.Request, v store.Service, rev int, kind string) (store.Operation, error) {
+	return s.startDeployReuse(r, v, rev, kind, "")
+}
+
+// startDeployReuse deploys rev; with image set it runs that earlier build
+// instead of fetching and building (an instant rollback).
+func (s *Server) startDeployReuse(r *http.Request, v store.Service, rev int, kind, image string) (store.Operation, error) {
 	sp, err := s.st.Spec(r.Context(), v.ID, rev)
 	if err != nil {
 		return store.Operation{}, err
@@ -852,12 +877,19 @@ func (s *Server) startDeploy(r *http.Request, v store.Service, rev int, kind str
 	if len(missing) > 0 {
 		return store.Operation{}, missingInputsError(v, missing)
 	}
+	steps := engine.DeploySteps(sp)
+	if image != "" {
+		steps = engine.ReuseSteps(sp)
+	}
 	return s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: actor(r), Revision: rev,
-		Steps: engine.DeploySteps(sp), IdemKey: r.Header.Get("Idempotency-Key"),
+		Steps: steps, IdemKey: r.Header.Get("Idempotency-Key"),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
 		if kind == "rebuild" {
 			ctx = engine.WithNoCache(ctx)
+		}
+		if image != "" {
+			ctx = engine.WithReuse(ctx, image)
 		}
 		return s.eng.Deploy(ctx, rep, v, sp, rev)
 	})
@@ -873,6 +905,7 @@ func (s *Server) startRoutesOnly(r *http.Request, v store.Service) (store.Operat
 		if err := s.st.MarkDeployed(ctx, v.ID, v.Revision, v.LiveImage); err != nil {
 			return err
 		}
+		_ = s.st.SetOpImage(ctx, rep.OpID(), v.LiveImage)
 		return s.eng.SyncRoutes(ctx)
 	})
 }
@@ -895,20 +928,47 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) error {
 }
 
 // rollback re-applies an earlier revision as a new one, so history only
-// ever moves forward and the rollback itself can be rolled back.
+// ever moves forward and the rollback itself can be rolled back. Going back
+// to a deployment whose build is still on the server skips fetching and
+// building: the earlier image (or site build) goes live again.
 func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 	v, err := s.loadService(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return err
 	}
 	var body struct {
-		Revision int `json:"revision"`
+		Revision   int    `json:"revision"`
+		Deployment string `json:"deployment"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
-	if body.Revision == 0 {
-		body.Revision = v.DeployedRevision - 1
+	var image, label string
+	switch {
+	case body.Deployment != "":
+		op, err := s.st.Op(r.Context(), body.Deployment)
+		if err != nil || op.ServiceID != v.ID || op.State != "succeeded" || op.Image == "" {
+			return errf(404, "not_found", "list deployments with GET /services/{id}/deployments", "deployment %s not found", body.Deployment)
+		}
+		body.Revision, image = op.Revision, op.Image
+	case body.Revision == 0:
+		// The last deployment that put something else live.
+		deps, err := s.st.Deployments(r.Context(), v.ID, 50)
+		if err != nil {
+			return err
+		}
+		for _, d := range deps {
+			if d.Image != v.LiveImage && d.Revision > 0 {
+				body.Revision, image = d.Revision, d.Image
+				break
+			}
+		}
+		if body.Revision == 0 {
+			body.Revision = v.DeployedRevision - 1
+			image = s.st.RevisionImage(r.Context(), v.ID, body.Revision)
+		}
+	default:
+		image = s.st.RevisionImage(r.Context(), v.ID, body.Revision)
 	}
 	old, err := s.st.Spec(r.Context(), v.ID, body.Revision)
 	if err != nil {
@@ -918,15 +978,71 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		op, _ := s.st.Op(r.Context(), busy)
 		return &ops.BusyError{Op: op}
 	}
-	v, err = s.st.UpdateSpec(r.Context(), v.ID, 0, actor(r)+fmt.Sprintf(" (rollback to r%d)", body.Revision), old)
+	if !s.reusable(r.Context(), v, image) {
+		image = ""
+	}
+	label = fmt.Sprintf("r%d", body.Revision)
+	if c := buildCommit(image); c != "" {
+		label += " @ " + c
+	}
+	v, err = s.st.UpdateSpec(r.Context(), v.ID, 0, actor(r)+" (rollback to "+label+")", old)
 	if err != nil {
 		return err
 	}
-	op, err := s.startDeploy(r, v, v.Revision, fmt.Sprintf("rollback to r%d", body.Revision))
+	op, err := s.startDeployReuse(r, v, v.Revision, "rollback to "+label, image)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 202, op)
+	return nil
+}
+
+// buildCommit is the short commit a built image or site build came from.
+func buildCommit(image string) string {
+	tag := image
+	if b, ok := strings.CutPrefix(image, engine.SitePrefix); ok {
+		tag = b // r12-<sha12>
+	} else if i := strings.LastIndex(image, ":"); i >= 0 && strings.HasPrefix(image, "passify/") {
+		tag = image[i+1:] // <sha12>-r12
+	} else {
+		return ""
+	}
+	for _, part := range strings.Split(tag, "-") {
+		if len(part) == 12 && strings.Trim(part, "0123456789abcdef") == "" {
+			return part[:7]
+		}
+	}
+	return ""
+}
+
+// deploymentView is one successful deploy and whether going back to it
+// skips the build.
+type deploymentView struct {
+	store.Operation
+	Commit  string `json:"commit,omitempty"`
+	Live    bool   `json:"live"`
+	Instant bool   `json:"instant"`
+}
+
+func (s *Server) deployments(w http.ResponseWriter, r *http.Request) error {
+	v, err := s.loadService(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	deps, err := s.st.Deployments(r.Context(), v.ID, 30)
+	if err != nil {
+		return err
+	}
+	out := make([]deploymentView, 0, len(deps))
+	live := false
+	for _, d := range deps {
+		dv := deploymentView{Operation: d, Commit: buildCommit(d.Image), Instant: s.reusable(r.Context(), v, d.Image)}
+		if !live && d.Image == v.LiveImage && d.Revision == v.DeployedRevision {
+			dv.Live, live = true, true
+		}
+		out = append(out, dv)
+	}
+	writeJSON(w, 200, map[string]any{"deployments": out})
 	return nil
 }
 

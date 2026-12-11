@@ -53,12 +53,14 @@ func Diff(old, new *Service) Plan {
 	// Sort by field; line changes of one file keep their diff order.
 	field := func(p string) string { f, _, _ := strings.Cut(p, ":"); return f }
 	sort.SliceStable(changes, func(i, j int) bool { return field(changes[i].Path) < field(changes[j].Path) })
-	p := Plan{Changes: changes, Effect: effect(changes)}
+	p := Plan{Changes: changes, Effect: effect(changes, new != nil && new.Kind == KindStatic)}
 	p.Summary = summary(p)
 	return p
 }
 
-func effect(cs []Change) string {
+// effect: for a static site, the proxy serves the files, so serving
+// settings only touch routes and everything else means a new build.
+func effect(cs []Change, static bool) string {
 	if len(cs) == 0 {
 		return "none"
 	}
@@ -66,6 +68,9 @@ func effect(cs []Change) string {
 	for _, c := range cs {
 		switch {
 		case strings.HasPrefix(c.Path, "domains"):
+		case static && (strings.HasPrefix(c.Path, "static.spa") || strings.HasPrefix(c.Path, "static.headers")):
+		case static && !strings.HasPrefix(c.Path, "autoDeploy") && !strings.HasPrefix(c.Path, "git.watchPaths"):
+			return "rebuild"
 		case strings.HasPrefix(c.Path, "autoDeploy"), strings.HasPrefix(c.Path, "git.watchPaths"):
 			// trigger settings only
 		case strings.HasPrefix(c.Path, "git"), strings.HasPrefix(c.Path, "build"):
@@ -82,7 +87,7 @@ func summary(p Plan) string {
 	case "none":
 		return "No changes."
 	case "routes":
-		return fmt.Sprintf("%d change(s). Only proxy routes change; containers keep running.", len(p.Changes))
+		return fmt.Sprintf("%d change(s). Only proxy routes change; nothing restarts.", len(p.Changes))
 	case "redeploy":
 		return fmt.Sprintf("%d change(s). The service will be redeployed.", len(p.Changes))
 	default:

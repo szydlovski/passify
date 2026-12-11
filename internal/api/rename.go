@@ -69,10 +69,18 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		rev := v.DeployedRevision
+		// The build doesn't depend on the name: run the same one.
+		reuse, steps := "", engine.DeploySteps(sp)
+		if s.reusable(ctx, v, v.LiveImage) {
+			reuse, steps = v.LiveImage, engine.ReuseSteps(sp)
+		}
 		op, err := s.runner.Start(ctx, ops.Request{
 			ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: renameOpPrefix + old, Actor: actor(r), Revision: rev,
-			Steps: engine.DeploySteps(sp), IdemKey: r.Header.Get("Idempotency-Key"),
+			Steps: steps, IdemKey: r.Header.Get("Idempotency-Key"),
 		}, func(ctx context.Context, rep *ops.Reporter) error {
+			if reuse != "" {
+				ctx = engine.WithReuse(ctx, reuse)
+			}
 			rep.Logf("renamed %s → %s; redeploying r%d under the new name", old, v.Name, rev)
 			return s.eng.Deploy(ctx, rep, v, sp, rev)
 		})

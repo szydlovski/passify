@@ -73,3 +73,24 @@ func (e *Engine) imageExists(ctx context.Context, ref string) bool {
 	_, err := e.docker.ImageInspect(ctx, ref)
 	return err == nil
 }
+
+// ImageExists reports whether the server still has an image.
+func (e *Engine) ImageExists(ctx context.Context, ref string) bool { return e.imageExists(ctx, ref) }
+
+// builtBy is the builder label of an image Passify built, or "".
+func (e *Engine) builtBy(ctx context.Context, ref string) string {
+	res, err := e.docker.ImageInspect(ctx, ref)
+	if err != nil || res.Config == nil {
+		return ""
+	}
+	return res.Config.Labels[LabelBuilder]
+}
+
+// imageWorkDir is an image's working directory ("/" when unset).
+func (e *Engine) imageWorkDir(ctx context.Context, ref string) string {
+	res, err := e.docker.ImageInspect(ctx, ref)
+	if err != nil || res.Config == nil || res.Config.WorkingDir == "" {
+		return "/"
+	}
+	return res.Config.WorkingDir
+}

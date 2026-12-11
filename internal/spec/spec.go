@@ -18,6 +18,9 @@ const (
 	KindApp      Kind = "app"
 	KindCompose  Kind = "compose"
 	KindDatabase Kind = "database"
+	// KindStatic is a site built from Git and served as files by the proxy:
+	// no container runs, and a rollback only switches which build is served.
+	KindStatic Kind = "static"
 	// KindPostgres is the kind Postgres services had before databases got
 	// engines. Upgrade turns it into KindDatabase with engine postgres.
 	KindPostgres Kind = "postgres"
@@ -47,6 +50,9 @@ type Service struct {
 	// Compose.
 	Compose *Compose `json:"compose,omitempty"`
 
+	// Static: how a static site is served (KindStatic).
+	Static *Static `json:"static,omitempty"`
+
 	// Database: a database server run by Passify.
 	Database *DB `json:"database,omitempty"`
 	// Postgres is the pre-engine form of Database; Upgrade moves it there.
@@ -75,12 +81,38 @@ type Git struct {
 	WatchPaths []string `json:"watchPaths,omitempty"`
 }
 
+// Builders.
+const (
+	BuilderAuto       = ""           // Dockerfile when the repository has one, else Railpack
+	BuilderDockerfile = "dockerfile" // docker build with the Dockerfile
+	BuilderRailpack   = "railpack"   // Railpack detects the language and builds without a Dockerfile
+)
+
 type Build struct {
+	// Builder: "" (auto), "dockerfile" or "railpack".
+	Builder string `json:"builder,omitempty"`
+	// Command overrides the build command Railpack detects (e.g. "npm run build").
+	Command string `json:"command,omitempty"`
+	// Start overrides the start command Railpack detects.
+	Start      string            `json:"start,omitempty"`
 	Dockerfile string            `json:"dockerfile,omitempty"` // relative to repo root, default "Dockerfile"
 	Context    string            `json:"context,omitempty"`    // default "."
 	Target     string            `json:"target,omitempty"`     // multi-stage target
 	Args       map[string]string `json:"args,omitempty"`
 	Secrets    map[string]string `json:"secrets,omitempty"` // passed as BuildKit secrets, never baked in
+}
+
+// Static says how a static site is served. Railpack detects most of it.
+type Static struct {
+	// Output is the directory holding the built site, relative to the
+	// app's directory (e.g. "dist"), or an absolute path inside the built
+	// image. Empty: Railpack's detected output directory.
+	Output string `json:"output,omitempty"`
+	// SPA serves index.html for paths with no file, for client-side
+	// routers. Unset: what Railpack detected (off for plain sites).
+	SPA *bool `json:"spa,omitempty"`
+	// Headers are extra response headers, e.g. Content-Security-Policy.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 type Compose struct {
@@ -241,6 +273,7 @@ var (
 	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	pgIdent  = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
+	headerRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	hostRe   = regexp.MustCompile(`^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$`)
 )
 
@@ -252,7 +285,7 @@ func (s *Service) Normalize(name string) {
 	if s.Git != nil && s.Git.Branch == "" {
 		s.Git.Branch = "main"
 	}
-	if s.Kind == KindApp && s.Git != nil {
+	if (s.Kind == KindApp || s.Kind == KindStatic) && s.Git != nil {
 		if s.Build == nil {
 			s.Build = &Build{}
 		}
@@ -290,7 +323,18 @@ func (s *Service) Normalize(name string) {
 			}
 		}
 	}
+	if s.Kind == KindStatic {
+		if s.Static == nil {
+			s.Static = &Static{}
+		}
+		if o := strings.TrimSpace(s.Static.Output); o != "/" {
+			s.Static.Output = strings.TrimSuffix(strings.TrimPrefix(o, "./"), "/")
+		}
+	}
 	for i := range s.Domains {
+		if s.Kind == KindStatic && s.Domains[i].Port == 0 {
+			s.Domains[i].Port = 80 // nothing listens: the proxy serves the files
+		}
 		s.Domains[i].Host = strings.ToLower(strings.TrimSpace(s.Domains[i].Host))
 		sort.Strings(s.Domains[i].Paths)
 	}
@@ -385,8 +429,34 @@ func (s *Service) Validate() error {
 		if len(s.Domains) > 0 {
 			add("database: databases cannot have public domains")
 		}
+	case KindStatic:
+		if s.Git == nil {
+			add("static: git is required")
+		}
+		if s.Image != "" || s.Compose != nil || s.Database != nil {
+			add("static: image, compose and database are not used by static sites")
+		}
+		if len(s.Volumes) > 0 || len(s.Files) > 0 || len(s.Command) > 0 {
+			add("static: volumes, files and command are not used by static sites")
+		}
+		if s.Build != nil && s.Build.Builder == BuilderDockerfile && (s.Static == nil || s.Static.Output == "") {
+			add("static: static.output is required with the dockerfile builder")
+		}
+		if s.Static != nil {
+			for k := range s.Static.Headers {
+				if !headerRe.MatchString(k) {
+					add("static.headers: %q is not a header name", k)
+				}
+			}
+			if strings.Contains(s.Static.Output, "..") {
+				add("static.output: must not contain ..")
+			}
+		}
 	default:
-		add("kind must be app, compose or database")
+		add("kind must be app, static, compose or database")
+	}
+	if s.Build != nil && !slices.Contains([]string{BuilderAuto, BuilderDockerfile, BuilderRailpack}, s.Build.Builder) {
+		add("build.builder must be dockerfile or railpack (or empty for auto)")
 	}
 	if s.Git != nil && s.Git.Repo == "" {
 		add("git.repo is required")

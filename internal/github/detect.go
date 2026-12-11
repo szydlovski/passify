@@ -22,7 +22,13 @@ type Detection struct {
 	Port          int      `json:"port,omitempty"`
 	Stages        []string `json:"stages,omitempty"`
 	Standalone    bool     `json:"standalone,omitempty"` // Next.js output: "standalone"
-	Notes         []string `json:"notes,omitempty"`
+	// Builder is how Passify would build it: "dockerfile" when the
+	// repository has one, else "railpack" (no Dockerfile needed).
+	Builder string `json:"builder"`
+	// Static: the repository looks like a static site (plain HTML, or a
+	// Vite/Astro/CRA/Angular build without a server), best deployed as one.
+	Static bool     `json:"static,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 	// EnvFile and Env come from .env.example (or a similar file): the
 	// variables the app expects, proposed as inputs.
 	EnvFile string    `json:"envFile,omitempty"`
@@ -166,10 +172,15 @@ func (c *Client) Detect(ctx context.Context, repo, branch string) (Detection, er
 			d.Framework, d.Port = "sveltekit", 3000
 		case dep("astro"):
 			d.Framework, d.Port = "astro", 4321
+			d.Static = !dep("@astrojs/node")
 		case dep("@remix-run/node") || dep("react-router") && dep("@react-router/node"):
 			d.Framework, d.Port = "remix", 3000
 		case dep("vite"):
-			d.Framework, d.Port = "vite", 80
+			d.Framework, d.Port, d.Static = "vite", 80, true
+		case dep("react-scripts"):
+			d.Framework, d.Port, d.Static = "cra", 80, true
+		case dep("@angular/core") && !dep("@angular/ssr"):
+			d.Framework, d.Port, d.Static = "angular", 80, true
 		default:
 			d.Framework, d.Port = "node", 3000
 		}
@@ -177,8 +188,12 @@ func (c *Client) Detect(ctx context.Context, repo, branch string) (Detection, er
 		d.Framework, d.Port = "go", 8080
 	} else if has["requirements.txt"] || has["pyproject.toml"] {
 		d.Framework, d.Port = "python", 8000
-	} else if has["index.html"] {
-		d.Framework, d.Port = "static", 80
+	} else if has["index.html"] || has["Staticfile"] || has["public"] {
+		d.Framework, d.Port, d.Static = "static", 80, true
+	}
+	d.Builder = "railpack"
+	if len(d.Dockerfiles) > 0 {
+		d.Builder = "dockerfile"
 	}
 
 	for _, f := range envExampleFiles {

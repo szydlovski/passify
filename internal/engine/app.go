@@ -25,6 +25,8 @@ import (
 // show the whole plan before the first one starts.
 func DeploySteps(sp *spec.Service) []string {
 	switch {
+	case sp.Kind == spec.KindStatic:
+		return []string{"Fetch source", "Build site", "Publish files", "Switch traffic"}
 	case sp.Kind == spec.KindCompose:
 		s := []string{"Compose up", "Switch traffic"}
 		if sp.Git != nil {
@@ -51,6 +53,9 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if sp.Kind == spec.KindCompose {
 		return e.deployCompose(ctx, rep, s, sp, rev)
 	}
+	if sp.Kind == spec.KindStatic {
+		return e.deployStatic(ctx, rep, s, sp, rev)
+	}
 	if err := e.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
 		return err
 	}
@@ -58,6 +63,9 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	// 1. Image.
 	var image string
 	switch {
+	case Reuse(ctx) != "":
+		image = Reuse(ctx)
+		rep.Logf("using %s, built for an earlier revision", image)
 	case sp.Git != nil:
 		rep.Step("Fetch source")
 		dir, sha, err := e.fetchSource(ctx, rep, s, sp.Git)
@@ -66,7 +74,7 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		rep.Step("Build image")
 		image = fmt.Sprintf("%s:%s-r%d", imageRepo(s), sha[:12], rev)
-		if err := e.buildImage(ctx, rep, dir, image, sp.Build, labels(s, rev)); err != nil {
+		if err := e.buildApp(ctx, rep, dir, image, sp, labels(s, rev), s.ID); err != nil {
 			return err
 		}
 		e.cleanSource(s, rep.OpID())
@@ -85,6 +93,15 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			}
 			rep.Logf("pull failed, using the local copy: %v", err)
 		}
+	}
+
+	// Railpack images listen on $PORT, like on Railway.
+	if _, ok := sp.Env["PORT"]; !ok && len(sp.Domains) > 0 && e.builtBy(ctx, image) == spec.BuilderRailpack {
+		if sp.Env == nil {
+			sp.Env = map[string]string{}
+		}
+		sp.Env["PORT"] = strconv.Itoa(sp.Domains[0].Port)
+		rep.Logf("PORT=%d (the domain's port)", sp.Domains[0].Port)
 	}
 
 	old := e.Live(s.ID)
@@ -134,6 +151,7 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		e.setLive(s.ID, old)
 		return e.recover(ctx, rep, sp, old, name, err)
 	}
+	_ = e.st.SetOpImage(ctx, rep.OpID(), image)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		// Containers are fine; routes will be retried by the next sync.
 		rep.Logf("warning: proxy update failed: %v", err)
@@ -418,6 +436,10 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 	if err := e.SyncRoutes(ctx); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
 	}
+	if sp.Kind == spec.KindStatic {
+		rep.Logf("the site answers 503 until it is started")
+		return nil
+	}
 	rep.Step("Stop container")
 	live := e.Live(s.ID)
 	if live == "" {
@@ -429,6 +451,13 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "start")
+	}
+	if sp.Kind == spec.KindStatic {
+		rep.Step("Restore routes")
+		if err := e.st.SetDesired(ctx, s.ID, "running"); err != nil {
+			return err
+		}
+		return e.SyncRoutes(ctx)
 	}
 	live := e.Live(s.ID)
 	if live == "" {
@@ -452,6 +481,10 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "restart")
+	}
+	if sp.Kind == spec.KindStatic {
+		rep.Step("Reload routes")
+		return e.SyncRoutes(ctx)
 	}
 	live := e.Live(s.ID)
 	if live == "" {
@@ -484,6 +517,7 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		return err
 	}
 	e.removeFiles(s.ID)
+	e.removeSites(s.ID)
 	if purge && sp.Kind != spec.KindCompose {
 		rep.Step("Remove volumes")
 		for _, v := range sp.Volumes {
@@ -540,6 +574,22 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 		out[id] = st
 	}
+	// Static sites run no container: they are up when their files are.
+	if svcs, err := e.st.Services(ctx, store.ServiceFilter{}); err == nil {
+		for _, v := range svcs {
+			if v.Kind != spec.KindStatic || v.DeployedRevision == 0 {
+				continue
+			}
+			st := Status{State: "missing", Container: SiteBuild(v.LiveImage)}
+			if e.SiteExists(v.ID, v.LiveImage) {
+				st.State, st.Total = "stopped", 1
+				if v.Desired == "running" {
+					st.State, st.Running = "running", 1
+				}
+			}
+			out[v.ID] = st
+		}
+	}
 	for id, st := range out {
 		if st.State == "" {
 			switch {
@@ -568,6 +618,9 @@ func (e *Engine) Logs(ctx context.Context, s store.Service, tail int, follow boo
 			args = append(args, "--follow")
 		}
 		return run(ctx, w, dir, nil, "docker", args...)
+	}
+	if s.Kind == spec.KindStatic {
+		return errors.New("static sites have no container logs; see the deploy log")
 	}
 	live := e.Live(s.ID)
 	if live == "" {

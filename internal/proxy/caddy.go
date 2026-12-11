@@ -35,6 +35,8 @@ type Route struct {
 	Before []map[string]any `json:"-"`
 	// Handle replaces the reverse proxy (an asleep preview's waker).
 	Handle map[string]any `json:"-"`
+	// Static serves a static site's files instead of proxying.
+	Static *StaticSite `json:"static,omitempty"`
 	// AccessLog logs requests to this host (previews: idle detection).
 	AccessLog bool `json:"-"`
 }
@@ -124,6 +126,8 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			handler = r.Handle
 		case r.Stopped:
 			handler = staticResponse(503, "This service is stopped.\n")
+		case r.Static != nil:
+			handler = r.Static.handler()
 		}
 		handlers := make([]any, 0, len(r.Before)+1)
 		for _, b := range r.Before {

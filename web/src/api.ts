@@ -1,7 +1,8 @@
 // Typed client for the passifyd API. The panel has no private endpoints:
 // everything here is what the CLI and agents use too.
 
-export type Kind = "app" | "compose" | "database";
+export type Kind = "app" | "static" | "compose" | "database";
+export type Builder = "" | "dockerfile" | "railpack";
 export type Engine = "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
 
 export interface Domain {
@@ -23,7 +24,11 @@ export interface Spec {
   kind: Kind;
   image?: string;
   git?: { repo: string; branch: string; watchPaths?: string[] };
-  build?: { dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string> };
+  build?: {
+    builder?: Builder; command?: string; start?: string;
+    dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string>;
+  };
+  static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
   compose?: { path?: string; inline?: string };
   database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
   files?: SpecFile[];
@@ -104,6 +109,7 @@ export interface Operation {
   error?: string;
   actor: string;
   revision?: number;
+  image?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -117,7 +123,10 @@ export interface ActivityItem {
 }
 export interface Plan { changes: Change[]; effect: "none" | "routes" | "redeploy" | "rebuild"; summary: string }
 export interface Route { host: string; paths?: string[]; upstream: string; tls: boolean; serviceId: string; stopped?: boolean }
-export interface Revision { revision: number; actor: string; createdAt: string }
+export interface Revision { revision: number; actor: string; createdAt: string; image?: string; instant?: boolean }
+// A successful deploy and what it put live; instant: its build is still on
+// the server, so going back to it skips fetching and building.
+export interface Deployment extends Operation { commit?: string; live: boolean; instant: boolean }
 export interface ServerInfo {
   id: string; name: string; os: string; docker: string; cpus: number; memoryBytes: number;
   containers: number; containersRunning: number; images: number; status: string;
@@ -155,6 +164,7 @@ export interface TransferResult { done: string[]; skipped?: Record<string, strin
 export interface Detection {
   repo: string; branch: string; defaultBranch?: string; private: boolean; dockerfiles: string[]; composeFiles: string[];
   framework?: string; port?: number; stages?: string[]; standalone?: boolean;
+  builder: "dockerfile" | "railpack"; static?: boolean;
   envFile?: string; env?: EnvHint[];
 }
 export interface ContainerStats {
@@ -408,7 +418,8 @@ export const api = {
   certificates: () => call<Record<string, Certificate>>("GET", "/certificates"),
   renameService: (id: string, name: string) =>
     call<{ service: string; previous?: string; operation?: Operation }>("POST", `/services/${id}/rename`, { name }),
-  rollback: (id: string, revision: number) => call<Operation>("POST", `/services/${id}/rollback`, { revision }, true),
+  rollback: (id: string, to: { revision?: number; deployment?: string }) => call<Operation>("POST", `/services/${id}/rollback`, to, true),
+  deployments: (id: string) => call<{ deployments: Deployment[] }>("GET", `/services/${id}/deployments`),
   deleteService: (id: string, purge: boolean) => call<Operation>("DELETE", `/services/${id}${purge ? "?purge=1" : ""}`, undefined, true),
 
   operations: (q: { service?: string; project?: string; limit?: number; offset?: number } = {}) => {

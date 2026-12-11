@@ -1,7 +1,9 @@
 # Passify
 
-A small, opinionated deploy panel for your own servers: Git → Dockerfile →
-container → HTTPS domain, plus Compose stacks and databases (Postgres, MySQL, MariaDB, MongoDB, Redis). The HTTP API is
+A small, opinionated deploy panel for your own servers: Git → Dockerfile (or
+Railpack, with no Dockerfile at all) → container → HTTPS domain, plus static
+sites served straight from the proxy, Compose stacks and databases (Postgres,
+MySQL, MariaDB, MongoDB, Redis). The HTTP API is
 the product; the panel, CLI and MCP server are clients of it.
 
 See [docs/PLAN.md](docs/PLAN.md) for scope and decisions.
@@ -201,6 +203,22 @@ POST /api/v1/services
   "domains":[{"host":"crm.example.dev","paths":["/api","/auth"],"port":7600}],
   "autoDeploy":true}}
 
+# no Dockerfile? Railpack detects the language and builds it ("builder" is
+# optional: auto picks the Dockerfile when there is one, else Railpack).
+# Railpack apps get PORT set to the first domain's port.
+POST /api/v1/services
+{"project":"acme","name":"web","deploy":true,"spec":{
+  "kind":"app","git":{"repo":"owner/next-app"},"build":{"builder":"railpack","start":"npm start"},
+  "domains":[{"host":"web.example.dev","port":3000}]}}
+
+# a static site: built like an app (Railpack finds Vite, Astro, CRA, Angular
+# or plain HTML), then only the files are kept and the proxy serves them
+POST /api/v1/services
+{"project":"acme","name":"site","deploy":true,"spec":{
+  "kind":"static","git":{"repo":"owner/site"},
+  "static":{"output":"dist","spa":true,"headers":{"Content-Security-Policy":"default-src 'self'"}},
+  "domains":[{"host":"www.example.dev"}]}}
+
 # a database: password is generated; GET the service for its connection string
 POST /api/v1/services {"project":"acme","name":"db","deploy":true,"spec":{"kind":"database","database":{"engine":"postgres","version":"17-alpine"}}}
 
@@ -209,11 +227,17 @@ POST /api/v1/services/acme.production.api/plan {"spec":{…}}
 PUT  /api/v1/services/acme.production.api/spec?deploy=1 {"revision":3,"spec":{…}}
 
 POST /api/v1/services/{id}/deploy | stop | start | restart
-POST /api/v1/services/{id}/rollback {"revision":2}
+GET  /api/v1/services/{id}/deployments   (what each deploy put live; "instant": still on the server)
+POST /api/v1/services/{id}/rollback {"deployment":"op_…"} | {"revision":2} | {}
 GET  /api/v1/services/{id}/logs?tail=200&follow=1
 GET  /api/v1/operations/{op}            GET /api/v1/operations/{op}/logs
 GET  /api/v1/events                     (SSE: operation updates and log lines)
 ```
+
+A rollback whose build is still on the server is instant: nothing is fetched
+or built. An app starts the earlier image (health check, then traffic); a
+static site only points the proxy at the earlier build. Passify keeps the
+last five builds of each static site and a few images per app.
 
 Errors always look like
 `{"error":{"code":"busy","message":"…","hint":"…","operationId":"op_…"}}`.
