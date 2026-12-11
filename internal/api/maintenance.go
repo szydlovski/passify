@@ -172,7 +172,9 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) error {
 			P256dh string `json:"p256dh"`
 			Auth   string `json:"auth"`
 		} `json:"keys"`
-		Label string `json:"label"`
+		// Browsers send their PushSubscription as is; it may expire.
+		ExpirationTime *float64 `json:"expirationTime"`
+		Label          string   `json:"label"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err

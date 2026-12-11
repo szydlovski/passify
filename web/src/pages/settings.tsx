@@ -315,9 +315,9 @@ export function GitHubCallback() {
 
 // ---------- Sign-in ----------
 
-// SignInCard connects an OpenID Connect provider (Pipeville ID) as a way to
-// sign in to the panel. The password and API token keep working, so the
-// panel stays reachable when the provider (which Passify may host) is down.
+// SignInCard connects any OpenID Connect provider as a way to sign in to
+// the panel. The API token keeps working, so the panel stays reachable
+// when the provider (which Passify may host) is down.
 function SignInCard() {
   const q = useQuery({ queryKey: ["oidc"], queryFn: api.oidc });
   const [editing, setEditing] = useState(false);
@@ -327,9 +327,9 @@ function SignInCard() {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Sign-in with {d.configured ? d.name : "Pipeville ID"}</div>
+          <div className="card-title">{d.configured ? `Sign-in with ${d.name}` : "Sign-in with an identity provider"}</div>
           <div className="muted" style={{ fontSize: 13 }}>
-            Sign in to this panel through an OpenID Connect provider. The password and API token keep working, for when the provider is down.
+            Any OpenID Connect provider. The API token keeps working when the provider is down.
           </div>
         </div>
         {d.configured && <span className="pill ok">on</span>}
@@ -364,7 +364,7 @@ function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
   const remove = async () => {
     const ok = await ask({
       title: `Turn off sign-in with ${info.name}?`, confirmLabel: "Turn off", busyLabel: "Turning off", danger: true,
-      body: <>The sign-in screen stops offering {info.name}; the password and API token still work. People signed in through it stay signed in until their session ends or the API token is rotated.</>,
+      body: <>The sign-in screen stops offering {info.name}; the API token still works. People signed in through it stay signed in until their session ends or the API token is rotated.</>,
       run: async () => {
         qc.setQueryData(["oidc"], await api.removeOIDC());
         qc.invalidateQueries({ queryKey: ["session"] });
@@ -382,7 +382,7 @@ function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
           <dd>{info.groups.length ? <>Members of {info.groups.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>)}</>
             : info.allowAnyone ? <>Anyone {info.name} lets into this app</> : <>Nobody: no groups are set</>}</dd></div>
         <div><dt>You</dt>
-          <dd>{viaProvider ? <>Signed in as <b>{info.signedInAs}</b></> : <>Signed in with the {info.signedInAs ?? "API token"} · <a href="/api/v1/auth/oidc/start">try {info.name}</a></>}</dd></div>
+          <dd>{viaProvider ? <>Signed in as <b>{info.signedInAs}</b></> : <>Signed in with the API token · <a href="/api/v1/auth/oidc/start">try {info.name}</a></>}</dd></div>
       </dl>
       {info.warning && <div className="error-box">{info.warning.charAt(0).toUpperCase() + info.warning.slice(1)}.</div>}
       <CopyField label="Redirect URI" value={info.redirectUri} hint={`Registered for this app in ${info.name}.`} />
@@ -397,8 +397,8 @@ function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
 function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => void; canCancel: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [name, setName] = useState(info.name ?? "Pipeville ID");
-  const [issuer, setIssuer] = useState(info.issuer ?? "https://id.pipeville.dev");
+  const [name, setName] = useState(info.name ?? "");
+  const [issuer, setIssuer] = useState(info.issuer ?? "");
   const [clientId, setClientId] = useState(info.clientId ?? "");
   const [secret, setSecret] = useState("");
   const [groups, setGroups] = useState(info.groups.join(", "));
@@ -418,7 +418,7 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
       const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groupList, allowAnyone: groupList.length === 0 && anyone });
       qc.setQueryData(["oidc"], out);
       qc.invalidateQueries({ queryKey: ["session"] });
-      toast({ title: `Sign-in with ${out.name} saved`, body: "Sign out to try it; the password and token still work." });
+      toast({ title: `Sign-in with ${out.name} saved`, body: "Sign out to try it; the API token still works." });
       onDone();
     } catch (err) {
       setError(describeError(err));
@@ -433,9 +433,9 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
         hint="Create a confidential app for Passify in the provider with this redirect URI, and grant it the groups that may sign in." />
       <div className="row">
         <label className="field" style={{ flex: 1 }}><span>Provider name</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Company SSO" /></label>
         <label className="field" style={{ flex: 2 }}><span>Issuer</span>
-          <input className="input mono" value={issuer} onChange={(e) => setIssuer(e.target.value.trim())} placeholder="https://id.pipeville.dev" /></label>
+          <input className="input mono" value={issuer} onChange={(e) => setIssuer(e.target.value.trim())} placeholder="https://id.example.com" /></label>
       </div>
       <div className="row">
         <label className="field" style={{ flex: 1 }}><span>Client ID</span>
@@ -446,10 +446,10 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
       </div>
       <label className="field"><span>Groups that may sign in</span>
         <input className="input mono" value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="admin" />
-        <small>Comma-separated. Whoever signs in here controls this server, so name the group of people who should.</small></label>
+        <small>Comma-separated. Whoever signs in controls this server.</small></label>
       {groupList.length === 0 && (
         <label className="check"><input type="checkbox" checked={anyone} onChange={(e) => setAnyone(e.target.checked)} />
-          Let in anyone {name || "the provider"} lets into this app, without a group</label>
+          Let in anyone {name || "the provider"} lets in, without a group</label>
       )}
       {error && <div className="error-box"><b>{error.title}</b>{error.body && <div style={{ marginTop: 4 }}>{error.body}</div>}</div>}
       <div style={{ display: "flex", gap: 8 }}>

@@ -144,8 +144,10 @@ type Engine interface {
 	DumpPostgres(ctx context.Context, serviceID, admin, db string, w io.Writer) error
 	VerifyDump(ctx context.Context, serviceID string, r io.Reader) error
 	RestorePostgres(ctx context.Context, serviceID, admin, db string, create bool, r io.Reader, log io.Writer) error
-	DumpVolume(ctx context.Context, serviceID, name string, w io.Writer) error
-	RestoreVolume(ctx context.Context, serviceID, name string, r io.Reader) error
+	// ServiceVolumes maps a service's named volumes to Docker volumes.
+	ServiceVolumes(ctx context.Context, s store.Service) (map[string]string, error)
+	DumpVolume(ctx context.Context, vol string, w io.Writer) error
+	RestoreVolume(ctx context.Context, vol string, r io.Reader) error
 }
 
 // Manager runs both backup systems and keeps their history.
@@ -290,14 +292,17 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 	if err != nil {
 		return c, err
 	}
-	have := backupable(s)
+	have, err := m.BackupableOf(ctx, s)
+	if err != nil {
+		return c, err
+	}
 	for _, db := range p.Databases {
-		if !slices.Contains(have.databases, db) {
+		if !slices.Contains(have.Databases, db) {
 			return c, fmt.Errorf("%s has no database %q", s.Name, db)
 		}
 	}
 	for _, v := range p.Volumes {
-		if !slices.Contains(have.volumes, v) {
+		if _, ok := have.Volumes[v]; !ok {
 			return c, fmt.Errorf("%s has no named volume %q", s.Name, v)
 		}
 	}
@@ -316,34 +321,42 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 
 // Backupable is what of a service can be backed up.
 type Backupable struct {
-	databases, volumes []string
+	Databases []string
+	// Volumes maps the service's volume names to Docker volumes.
+	Volumes map[string]string
 }
 
-func (b Backupable) Databases() []string { return b.databases }
-func (b Backupable) Volumes() []string   { return b.volumes }
+// VolumeNames lists the volumes, sorted.
+func (b Backupable) VolumeNames() []string {
+	out := make([]string, 0, len(b.Volumes))
+	for n := range b.Volumes {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
 
-// BackupableOf lists a service's databases and named volumes.
-func BackupableOf(s store.Service) Backupable { return backupable(s) }
-
-func backupable(s store.Service) Backupable {
-	var b Backupable
+// BackupableOf lists a service's Postgres databases and its volumes (for
+// a compose stack, the ones Docker has for it). s.Spec must be set.
+func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable, error) {
+	b := Backupable{Volumes: map[string]string{}}
 	if s.Spec == nil {
-		return b
+		return b, nil
 	}
 	if s.Spec.Kind == spec.KindPostgres && s.Spec.Postgres != nil {
-		b.databases = append(b.databases, s.Spec.Postgres.Database)
+		b.Databases = append(b.Databases, s.Spec.Postgres.Database)
 		for _, d := range s.Spec.Postgres.Databases {
-			b.databases = append(b.databases, d.Name)
+			b.Databases = append(b.Databases, d.Name)
 		}
 	}
-	for _, v := range s.Spec.Volumes {
-		// A copy of Postgres' files taken while it runs may not start;
-		// its databases are dumped instead.
-		if v.Name != "" && s.Spec.Kind != spec.KindPostgres {
-			b.volumes = append(b.volumes, v.Name)
-		}
+	vols, err := m.eng.ServiceVolumes(ctx, s)
+	if err != nil {
+		return b, err
 	}
-	return b
+	if vols != nil {
+		b.Volumes = vols
+	}
+	return b, nil
 }
 
 // TestS3 checks that the destination accepts, lists and deletes a file.
@@ -544,9 +557,19 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 				up(&it, func(w io.Writer) error { return m.eng.DumpPostgres(ctx, s.ID, admin, db, w) },
 					func(rd io.Reader) error { return m.eng.VerifyDump(ctx, s.ID, rd) })
 			}
+			var vols map[string]string
+			if len(p.Volumes) > 0 {
+				vols, err = m.eng.ServiceVolumes(ctx, s)
+			}
 			for _, v := range p.Volumes {
 				it := Item{Kind: "volume", ServiceID: s.ID, Service: target, Volume: v, Name: "vol-" + target + "-" + v + ".tar.gz.pfyb"}
-				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, s.ID, v, w) }, verifyTarGz)
+				dv, ok := vols[v]
+				if err != nil || !ok {
+					it.Error = "volume not found; not backed up (is the service deployed?)"
+					r.Items = append(r.Items, it)
+					continue
+				}
+				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, dv, w) }, verifyTarGz)
 			}
 		}
 		if len(r.Items) == 0 {

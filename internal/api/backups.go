@@ -136,12 +136,15 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 		if sv.Spec, err = s.st.Spec(ctx, sv.ID, sv.Revision); err != nil {
 			continue
 		}
-		b := backup.BackupableOf(sv)
-		if len(b.Databases())+len(b.Volumes()) == 0 {
+		b, err := s.backups.BackupableOf(ctx, sv)
+		if err != nil {
+			s.log.Warn("list volumes for backups", "service", target(sv), "err", err)
+		}
+		if len(b.Databases)+len(b.Volumes) == 0 {
 			continue
 		}
 		a := appServiceView{ServiceID: sv.ID, Service: target(sv), Kind: sv.Kind,
-			Databases: append([]string{}, b.Databases()...), Volumes: append([]string{}, b.Volumes()...)}
+			Databases: append([]string{}, b.Databases...), Volumes: b.VolumeNames()}
 		for _, p := range apps.Policies {
 			if p.ServiceID == sv.ID {
 				a.Policy = &p
@@ -458,14 +461,14 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 }
 
 func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, run, file, vol string) error {
-	known := false
-	for _, x := range sp.Volumes {
-		if x.Name != "" && x.Name == vol {
-			known = true
-		}
+	v.Spec = sp
+	b, err := s.backups.BackupableOf(r.Context(), v)
+	if err != nil {
+		return err
 	}
-	if !known {
-		return errf(400, "invalid", "", "%s has no named volume %q", target(v), vol)
+	dv, ok := b.Volumes[vol]
+	if !ok {
+		return errf(400, "invalid", "", "%s has no volume %q", target(v), vol)
 	}
 	if v.Desired != "stopped" {
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a volume can only be restored while it is stopped", target(v))
@@ -483,7 +486,7 @@ func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.S
 		rep.Logf("%s/%s", run, file)
 		rep.Step("Restore volume")
 		rep.Logf("replacing the contents of %s", vol)
-		return s.eng.RestoreVolume(ctx, v.ID, vol, rc)
+		return s.eng.RestoreVolume(ctx, dv, rc)
 	})
 	if err != nil {
 		return err

@@ -62,7 +62,20 @@ func (f *fakeEngine) RestorePostgres(_ context.Context, _, _, db string, _ bool,
 	return f.keep(db, r)
 }
 
-func (f *fakeEngine) DumpVolume(_ context.Context, _, name string, w io.Writer) error {
+func (f *fakeEngine) ServiceVolumes(_ context.Context, s store.Service) (map[string]string, error) {
+	out := map[string]string{}
+	if s.Spec == nil || s.Spec.Kind == spec.KindPostgres {
+		return out, nil
+	}
+	for _, v := range s.Spec.Volumes {
+		if v.Name != "" {
+			out[v.Name] = "pfy_" + s.ID + "_" + v.Name
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeEngine) DumpVolume(_ context.Context, name string, w io.Writer) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	body := []byte("file in " + name)
@@ -72,7 +85,7 @@ func (f *fakeEngine) DumpVolume(_ context.Context, _, name string, w io.Writer) 
 	return gz.Close()
 }
 
-func (f *fakeEngine) RestoreVolume(_ context.Context, _, name string, r io.Reader) error {
+func (f *fakeEngine) RestoreVolume(_ context.Context, name string, r io.Reader) error {
 	return f.keep("vol:"+name, r)
 }
 
@@ -294,7 +307,7 @@ func TestAppBackupsAreOptIn(t *testing.T) {
 		if strings.HasPrefix(n, "pg-") {
 			err = e.eng.RestorePostgres(ctx, "", "postgres", "extra", false, rc, io.Discard)
 		} else {
-			err = e.eng.RestoreVolume(ctx, "", "uploads", rc)
+			err = e.eng.RestoreVolume(ctx, "uploads", rc)
 		}
 		rc.Close()
 		if err != nil {

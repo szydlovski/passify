@@ -398,4 +398,3 @@ func encryptPush(payload, uaPublic, authSecret []byte, asKey *ecdh.PrivateKey, s
 	plain := append(append([]byte{}, payload...), 0x02) // last record, no padding
 	return gcm.Seal(header, nonce, plain, nil), nil
 }
-

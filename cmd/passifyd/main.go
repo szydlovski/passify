@@ -246,11 +246,11 @@ func run(log *slog.Logger) error {
 		}
 	}()
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
-		Panel:    panel(),
-		DNS:      dnsm,
-		Version:  version,
-		Backups:  backups,
-		Alerts:   alerts,
+		Panel:   panel(),
+		DNS:     dnsm,
+		Version: version,
+		Backups: backups,
+		Alerts:  alerts,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

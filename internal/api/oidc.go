@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// Sign-in with an OpenID Connect provider (Pipeville ID). The panel runs the
+// Sign-in with an OpenID Connect provider (any, e.g. Pipeville ID). The panel runs the
 // authorization code flow with PKCE as a confidential client. Who may sign in
 // is decided by the provider (Pipeville ID only lets groups granted the app
 // through); Passify can narrow it further to some groups.
@@ -51,7 +51,7 @@ type oidcSettings struct {
 
 // errNoGroups is why a provider with neither groups nor allowAnyone signs
 // nobody in.
-const errNoGroups = "no groups are set for sign-in with %s, so it lets nobody in; set the groups that may use this panel in Settings (or allow anyone %s lets through)"
+const errNoGroups = "nobody can sign in with %s: no groups are set"
 
 type oidcDiscovery struct {
 	Issuer           string   `json:"issuer"`
@@ -321,7 +321,7 @@ func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idC
 		return cl, errors.New("the ID token names nobody")
 	}
 	if len(c.Groups) == 0 && !c.AllowAnyone {
-		return cl, fmt.Errorf(errNoGroups, c.Name, c.Name)
+		return cl, fmt.Errorf(errNoGroups, c.Name)
 	}
 	if len(c.Groups) > 0 && !slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(c.Groups, g) }) {
 		who := cl.Email
@@ -477,9 +477,9 @@ func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
 		v.AllowAnyone = c.AllowAnyone && len(c.Groups) == 0
 		switch {
 		case len(c.Groups) == 0 && !c.AllowAnyone:
-			v.Warning = fmt.Sprintf(errNoGroups, c.Name, c.Name)
+			v.Warning = fmt.Sprintf(errNoGroups, c.Name)
 		case v.AllowAnyone:
-			v.Warning = "anyone " + c.Name + " lets into this app can sign in and control this server; limit it to a group"
+			v.Warning = "anyone " + c.Name + " lets in can control this server; limit it to a group"
 		}
 	}
 	return v
@@ -504,7 +504,12 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 	req.ClientID = strings.TrimSpace(req.ClientID)
 	req.ClientSecret = strings.TrimSpace(req.ClientSecret)
 	if req.Name == "" {
-		req.Name = "Pipeville ID"
+		// Named after the issuer's host until it is given a name.
+		if u, err := url.Parse(req.Issuer); err == nil && u.Host != "" {
+			req.Name = u.Host
+		} else {
+			req.Name = "your identity provider"
+		}
 	}
 	var groups []string
 	for _, g := range req.Groups {
@@ -520,7 +525,7 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 			"choose who may sign in with %s", req.Name)
 	}
 	if err := validIssuer(req.Issuer); err != nil {
-		return errf(400, "bad_issuer", "for Pipeville ID use https://id.pipeville.dev", "%s", err)
+		return errf(400, "bad_issuer", "the issuer is the provider's base URL, e.g. https://id.example.com", "%s", err)
 	}
 	if req.ClientID == "" {
 		return errf(400, "missing_client_id", "create an app for Passify in the provider and copy its client ID", "the client ID is missing")
