@@ -33,6 +33,8 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"pong": true})
 		return nil
 	case "push":
+	case "pull_request":
+		return s.pullRequestHook(w, r, body)
 	default:
 		writeJSON(w, 202, map[string]any{"ignored": r.Header.Get("X-GitHub-Event")})
 		return nil

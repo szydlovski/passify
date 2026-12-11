@@ -56,6 +56,8 @@ type Installation struct {
 	AllRepos  bool   `json:"allRepos"`
 	ManageURL string `json:"manageUrl"`
 	Suspended bool   `json:"suspended"`
+	// Permissions are what the owner accepted for this installation.
+	Permissions map[string]string `json:"permissions,omitempty"`
 }
 
 type Repo struct {
@@ -103,6 +105,9 @@ func New(st *store.Store) *Client {
 	return &Client{st: st, http: &http.Client{Timeout: 20 * time.Second}, api: "https://api.github.com",
 		tokens: map[int64]cachedToken{}, states: map[string]time.Time{}}
 }
+
+// SetAPIBase points the client at another GitHub API address (tests).
+func (c *Client) SetAPIBase(u string) { c.api = strings.TrimRight(u, "/") }
 
 func (c *Client) load(ctx context.Context) (*App, error) {
 	c.mu.Lock()
@@ -168,7 +173,8 @@ func (c *Client) Manifest(r ManifestRequest) (ManifestForm, error) {
 		"setup_url":           origin.String() + "/settings/github?installed=1",
 		"setup_on_update":     true,
 		"public":              false,
-		"default_permissions": map[string]string{"contents": "read", "metadata": "read"},
+		"default_permissions": map[string]string{"contents": "read", "metadata": "read",
+			"pull_requests": PreviewPermissions["pull_requests"], "deployments": PreviewPermissions["deployments"]},
 	}
 	hook := strings.TrimRight(strings.TrimSpace(r.PublicURL), "/")
 	if hook != "" {
@@ -177,7 +183,7 @@ func (c *Client) Manifest(r ManifestRequest) (ManifestForm, error) {
 			return ManifestForm{}, fmt.Errorf("the public URL must start with https://")
 		}
 		m["hook_attributes"] = map[string]any{"url": hook + "/api/v1/hooks/github", "active": true}
-		m["default_events"] = []string{"push"}
+		m["default_events"] = append([]string{"push"}, PreviewEvents...)
 	} else {
 		// GitHub requires hook attributes; an inactive hook sends nothing.
 		m["hook_attributes"] = map[string]any{"url": "https://example.invalid/passify", "active": false}
@@ -434,9 +440,10 @@ func (c *Client) Installations(ctx context.Context, fresh bool) ([]Installation,
 			Login string `json:"login"`
 			Type  string `json:"type"`
 		} `json:"account"`
-		RepositorySelection string  `json:"repository_selection"`
-		HTMLURL             string  `json:"html_url"`
-		SuspendedAt         *string `json:"suspended_at"`
+		RepositorySelection string            `json:"repository_selection"`
+		HTMLURL             string            `json:"html_url"`
+		SuspendedAt         *string           `json:"suspended_at"`
+		Permissions         map[string]string `json:"permissions"`
 	}
 	if err := c.do(ctx, "GET", "/app/installations?per_page=100", "Bearer "+jwt, nil, &raw); err != nil {
 		return []Installation{}, err
@@ -444,7 +451,7 @@ func (c *Client) Installations(ctx context.Context, fresh bool) ([]Installation,
 	out := make([]Installation, 0, len(raw))
 	for _, r := range raw {
 		out = append(out, Installation{ID: r.ID, Account: r.Account.Login, Type: r.Account.Type,
-			AllRepos: r.RepositorySelection == "all", ManageURL: r.HTMLURL, Suspended: r.SuspendedAt != nil})
+			AllRepos: r.RepositorySelection == "all", ManageURL: r.HTMLURL, Suspended: r.SuspendedAt != nil, Permissions: r.Permissions})
 	}
 	c.mu.Lock()
 	c.insts, c.instsAt = out, time.Now()

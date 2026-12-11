@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ type Issuer struct {
 	Directory string // ACME directory URL; default Let's Encrypt
 	// Propagation is how long to wait after writing the TXT record.
 	Propagation time.Duration
+	// HTTPClient talks to the CA (tests: a client trusting Pebble).
+	HTTPClient *http.Client
 
 	mu      sync.Mutex
 	running bool
@@ -164,7 +167,7 @@ func (i *Issuer) Obtain(ctx context.Context, domain string) (engine.PlatformCert
 	if dir == "" {
 		dir = acme.LetsEncryptURL
 	}
-	cl := &acme.Client{Key: key, DirectoryURL: dir, UserAgent: "passify"}
+	cl := &acme.Client{Key: key, DirectoryURL: dir, UserAgent: "passify", HTTPClient: i.HTTPClient}
 	acct := &acme.Account{}
 	if i.Email != "" {
 		acct.Contact = []string{"mailto:" + i.Email}
@@ -234,7 +237,7 @@ func (i *Issuer) Obtain(ctx context.Context, domain string) (engine.PlatformCert
 	if err != nil {
 		return out, err
 	}
-	ders, _, err := cl.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	ders, _, err := cl.CreateCertFromOrder(ctx, order, csr, true)
 	if err != nil {
 		return out, fmt.Errorf("ACME certificate: %w", err)
 	}

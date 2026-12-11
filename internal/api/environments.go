@@ -155,6 +155,7 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 	if opt.Preview != nil {
 		mainU = opt.Preview.MainURL
 	}
+	_ = mainU
 
 	// Shared variables.
 	ev, err := s.st.EnvVars(ctx, base.ID)
@@ -180,30 +181,7 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 
 	// Services.
 	for _, b := range svcs {
-		sp := copySpec(b.Spec)
-		var ds []spec.Domain
-		for _, d := range sp.Domains {
-			if !d.Platform() {
-				nh, ok := res.Hosts[d.Host]
-				if !ok {
-					continue
-				}
-				d.Host, d.HTTPS, d.Proxied = nh, nil, false
-			}
-			ds = append(ds, d)
-		}
-		sp.Domains = ds
-		for k, v := range sp.Env {
-			sp.Env[k] = fillPreview(rewriteHosts(v, res.Hosts), opt.Preview, mainU)
-		}
-		if sp.Build != nil {
-			for k, v := range sp.Build.Args {
-				sp.Build.Args[k] = fillPreview(rewriteHosts(v, res.Hosts), opt.Preview, mainU)
-			}
-		}
-		if opt.Prepare != nil {
-			opt.Prepare(b, sp)
-		}
+		sp := previewSpec(b, res.Hosts, opt.Preview, opt.Prepare)
 		if err := validSpec(sp, b.Name); err != nil {
 			return fail(fmt.Errorf("%s: %w", b.Name, err))
 		}

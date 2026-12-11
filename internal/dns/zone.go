@@ -156,3 +156,7 @@ func (m *Manager) Covers(ctx context.Context, name string) bool {
 	_, ok := m.zoneFor(cs, name)
 	return ok
 }
+
+// SetCloudflareBase points the Cloudflare client at another API address
+// (tests elsewhere use a fake).
+func (m *Manager) SetCloudflareBase(u string) { m.cfBase = u }

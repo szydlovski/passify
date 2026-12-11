@@ -38,6 +38,7 @@ func TestRoutesMatchAPI(t *testing.T) {
 		"POST /api/v1/hooks/github": true, "POST /api/v1/auth/login": true, "POST /api/v1/auth/logout": true,
 		"GET /api/v1/auth/oidc/start": true, "GET /api/v1/auth/oidc/callback": true,
 		"GET /api/v1/oauth/authorize": true, "POST /api/v1/oauth/authorize": true, // consent: people only
+		"GET /api/v1/previews/signin": true, // a browser hop between the panel and a preview
 	}
 	api := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {

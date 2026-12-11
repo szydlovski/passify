@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -147,6 +148,13 @@ func run(log *slog.Logger) error {
 	caddy := proxy.New(pcfg)
 	gh := github.New(st)
 	dnsm := dns.New(st, log)
+	// Test installations point these at fakes.
+	if u := os.Getenv("PASSIFY_GITHUB_API"); u != "" {
+		gh.SetAPIBase(u)
+	}
+	if u := os.Getenv("PASSIFY_CLOUDFLARE_API"); u != "" {
+		dnsm.SetCloudflareBase(u)
+	}
 	listen := env("PASSIFY_LISTEN", "127.0.0.1:7171")
 	eng, err := engine.New(engine.Config{
 		Listen:       listen,
@@ -290,6 +298,10 @@ func run(log *slog.Logger) error {
 	}()
 	issuer := &wildcard.Issuer{St: st, Eng: eng, DNS: dnsm, Log: log, Email: pcfg.ACMEEmail,
 		Directory: os.Getenv("PASSIFY_ACME_CA")}
+	if os.Getenv("PASSIFY_ACME_INSECURE") == "1" { // a test CA (Pebble)
+		issuer.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		issuer.Propagation = time.Second
+	}
 	go issuer.Run(ctx)
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
 		Panel:    panel(),
@@ -310,6 +322,7 @@ func run(log *slog.Logger) error {
 		},
 	})
 	apiSrv.FinishUpdate(ctx)
+	go apiSrv.PreviewLoop(ctx)
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           apiSrv.Handler(),

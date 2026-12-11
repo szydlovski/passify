@@ -57,6 +57,7 @@ type Server struct {
 	metrics    *metrics.Collector
 	mcp        func(api http.Handler) http.Handler
 	wildcard   *wildcard.Issuer
+	previews   *previewState
 }
 
 // Options are the panel-facing settings of the API server.
@@ -81,9 +82,12 @@ type Options struct {
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
 	s := &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
-		limit: &limiter{fails: map[string]*failState{}}}
+		limit: &limiter{fails: map[string]*failState{}}, previews: newPreviewState()}
 	if st != nil {
 		s.sessions = st
+	}
+	if eng != nil {
+		eng.SetRouteHook(s.previewRoutes)
 	}
 	return s
 }
@@ -106,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	m.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"ok": true}) })
 	m.Handle("POST /api/v1/hooks/github", s.wrap(s.githubHook)) // authenticated by HMAC instead
+	m.Handle("GET /api/v1/previews/signin", s.wrap(s.previewSignin))
 	m.Handle("GET /api/v1/auth/session", s.wrap(s.sessionInfo))
 	m.Handle("POST /api/v1/auth/login", s.wrap(s.login))
 	m.Handle("POST /api/v1/auth/logout", s.wrap(s.logout))
@@ -146,6 +151,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/v1/projects/{ref}/environments", s.createEnvironment)
 	h("DELETE /api/v1/projects/{ref}/environments/{env}", s.deleteEnvironment)
 	h("GET /api/v1/projects/{ref}/activity", s.projectActivity)
+	h("GET /api/v1/projects/{ref}/previews", s.getPreviews)
+	h("PUT /api/v1/projects/{ref}/previews", s.putPreviews)
+	h("POST /api/v1/projects/{ref}/previews", s.createPreview)
+	h("DELETE /api/v1/projects/{ref}/previews/{number}", s.deletePreview)
+	h("POST /api/v1/projects/{ref}/previews/{number}/wake", s.wakePreviewHandler)
+	h("POST /api/v1/projects/{ref}/previews/{number}/sleep", s.sleepPreviewHandler)
 	h("GET /api/v1/projects/{ref}/environments/{env}/variables", s.getEnvVars)
 	h("PUT /api/v1/projects/{ref}/environments/{env}/variables", s.putEnvVars)
 	h("GET /api/v1/projects/{ref}/variables", s.getProjectVars)
@@ -247,7 +258,15 @@ func (s *Server) Handler() http.Handler {
 		mh := cors(s.mcpAuth(s.mcp(internal)))
 		m.Handle(mcpPath, mh)
 	}
-	return m
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The proxy sends preview hosts here for sign-in and waking; such a
+		// host never reaches the panel or the API.
+		if ph, ok := s.previewHostInfo(r.Host); ok {
+			s.previewFront(w, r, ph)
+			return
+		}
+		m.ServeHTTP(w, r)
+	})
 }
 
 // ---- plumbing ----

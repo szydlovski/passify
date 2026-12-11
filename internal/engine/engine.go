@@ -154,7 +154,7 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 		}
 		return e.waitCaddy(ctx)
 	}
-	if err := e.pull(ctx, e.cfg.CaddyImage, io.Discard); err != nil {
+	if err := e.pull(ctx, e.cfg.CaddyImage, io.Discard); err != nil && !e.imageExists(ctx, e.cfg.CaddyImage) {
 		return err
 	}
 	bind := func(host, ctr int) (network.Port, []network.PortBinding) {

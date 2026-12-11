@@ -231,3 +231,35 @@ func status(m *Manager, host string) HostStatus {
 	}
 	return HostStatus{}
 }
+
+func TestWildcardAndTXT(t *testing.T) {
+	m, cf := newManager(t)
+	ctx := context.Background()
+	if _, err := m.AddConnection(ctx, "cloudflare", "cf", "cf-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetAddress(ctx, Address{IPv4: "198.51.100.7"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Direct: true}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if rs := cf.find("z1", "*.apps.pipeville.dev", "A"); len(rs) != 1 || rs[0].Proxied || rs[0].Content != "198.51.100.7" {
+		t.Fatalf("wildcard record: %+v", rs)
+	}
+	done, err := m.SetTXT(ctx, "_acme-challenge.apps.pipeville.dev", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A sync meanwhile must leave the challenge alone.
+	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Direct: true}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(cf.find("z1", "_acme-challenge.apps.pipeville.dev", "TXT")) != 1 {
+		t.Fatal("challenge record missing")
+	}
+	done(ctx)
+	if len(cf.find("z1", "_acme-challenge.apps.pipeville.dev", "TXT")) != 0 {
+		t.Fatal("challenge record not removed")
+	}
+}
