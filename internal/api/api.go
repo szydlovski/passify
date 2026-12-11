@@ -426,6 +426,37 @@ type ServiceView struct {
 	ActiveOpID string        `json:"activeOperationId,omitempty"`
 	Pending    bool          `json:"pendingChanges"` // spec edited since the last deploy
 	Connection string        `json:"connection,omitempty"`
+	// URLs are the addresses the service answers on, custom and generated.
+	URLs []string `json:"urls,omitempty"`
+}
+
+// serviceURLs maps service IDs to their routed addresses.
+func (s *Server) serviceURLs(ctx context.Context) map[string][]string {
+	routes, err := s.eng.Routes(ctx)
+	if err != nil {
+		return nil
+	}
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, r := range routes {
+		if r.ServiceID == "" || r.ServiceID == PreviewRouteID {
+			continue
+		}
+		scheme := "http://"
+		if r.TLS {
+			scheme = "https://"
+		}
+		path := ""
+		if len(r.Paths) > 0 && r.Paths[0] != "/" {
+			path = strings.TrimSuffix(strings.TrimSuffix(r.Paths[0], "*"), "/")
+		}
+		u := scheme + r.Host + path
+		if !seen[r.ServiceID+u] {
+			seen[r.ServiceID+u] = true
+			out[r.ServiceID] = append(out[r.ServiceID], u)
+		}
+	}
+	return out
 }
 
 func (s *Server) view(v store.Service, statuses map[string]engine.Status) ServiceView {
@@ -456,13 +487,16 @@ func (s *Server) servicesView(ctx context.Context, f store.ServiceFilter) ([]Ser
 		statuses = map[string]engine.Status{}
 	}
 	out := make([]ServiceView, 0, len(svcs))
+	urls := s.serviceURLs(ctx)
 	for _, v := range svcs {
 		// Lists carry the spec too: the panel shows sources and domains in
 		// tables, and the API is owner-only anyway.
 		if v.Spec, err = s.st.Spec(ctx, v.ID, v.Revision); err != nil {
 			return nil, err
 		}
-		out = append(out, s.view(v, statuses))
+		sv := s.view(v, statuses)
+		sv.URLs = urls[v.ID]
+		out = append(out, sv)
 	}
 	return out, nil
 }
@@ -509,7 +543,9 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	statuses, _ := s.eng.Statuses(r.Context())
-	writeJSON(w, 200, s.view(v, statuses))
+	sv := s.view(v, statuses)
+	sv.URLs = s.serviceURLs(r.Context())[v.ID]
+	writeJSON(w, 200, sv)
 	return nil
 }
 

@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,8 +31,16 @@ setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: Session | undefi
   ...old, signedIn: false, user: undefined, methods: old?.methods ?? ["token"],
 })));
 
+// PreviewSignin finishes a preview visitor's sign-in: once signed in to the
+// panel, the daemon hands the preview a one-time code and sends them back.
+function PreviewSignin() {
+  useEffect(() => { window.location.replace("/api/v1/previews/signin" + window.location.search); }, []);
+  return null;
+}
+
 const router = createBrowserRouter([
   { path: "/oauth/authorize", element: <Consent />, errorElement: <Crash /> },
+  { path: "/preview-signin", element: <PreviewSignin />, errorElement: <Crash /> },
   {
     element: <Shell />,
     errorElement: <Crash />,

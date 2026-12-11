@@ -21,18 +21,20 @@ import { ChangeList } from "../changes";
 // Settings live in one draft shared by the Domains, Variables, Volumes,
 // Compose and Settings tabs, so edits on several tabs are reviewed and saved
 // together from the floating bar.
-type DomainRow = Domain & { pathsText: string };
+// A row with platform set is the service's generated address (host "").
+type DomainRow = Domain & { pathsText: string; platform?: boolean };
 type Draft = Omit<Spec, "domains"> & { domains: DomainRow[] };
 
 function toDraft(sp: Spec): Draft {
-  return { ...structuredClone(sp), domains: (sp.domains ?? []).map((d) => ({ ...d, pathsText: (d.paths ?? []).join(", ") })) };
+  return { ...structuredClone(sp), domains: (sp.domains ?? []).map((d) => ({ ...d, pathsText: (d.paths ?? []).join(", "), ...(d.host ? {} : { platform: true }) })) };
 }
 
 function fromDraft(d: Draft): Spec {
   const out: Spec = { ...d, domains: undefined };
-  const domains = d.domains.filter((x) => x.host.trim()).map(({ pathsText, ...x }) => {
+  const domains = d.domains.filter((x) => x.platform || x.host.trim()).map(({ pathsText, platform, ...x }) => {
     const paths = pathsText.split(",").map((p) => p.trim()).filter(Boolean);
-    const o: Domain = { ...x, host: x.host.trim().toLowerCase(), port: Number(x.port) || 80 };
+    const o: Domain = { ...x, host: platform ? "" : x.host.trim().toLowerCase(), port: Number(x.port) || 80 };
+    if (platform) { delete o.proxied; delete o.https; }
     if (paths.length) o.paths = paths; else delete o.paths;
     return o;
   });
@@ -359,9 +361,17 @@ function Overview({ s }: { s: Service }) {
               <div className="card-title">Domains</div>
               <Link to={`${base}/domains`} className="btn sm">Manage</Link>
             </div>
-            {sp.domains?.length ? (
+            {s.urls?.length ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {sp.domains.flatMap((d, i) => (d.paths?.length ? d.paths : ["/"]).map((p) => (
+                {s.urls.map((u) => (
+                  <a key={u} href={u} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                    {u.replace(/^https?:\/\//, "")} <Icon name="external" size={12} />
+                  </a>
+                ))}
+              </div>
+            ) : sp.domains?.some((d) => d.host) ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {sp.domains.filter((d) => d.host).flatMap((d, i) => (d.paths?.length ? d.paths : ["/"]).map((p) => (
                   <a key={i + p} href={href(d.host, p, d.https !== false)} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
                     {d.host}{p === "/" ? "" : p} <Icon name="external" size={12} />
                   </a>
@@ -635,7 +645,12 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   const deployed = s.deployedRevision > 0;
   const rows = e.draft.domains;
   const set = (i: number, patch: Partial<DomainRow>) => e.set((d) => ({ ...d, domains: d.domains.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
-  const add = () => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target }] }));
+  const add = (platform = false) => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target, ...(platform ? { platform: true } : {}) }] }));
+  const platform = useQuery({ queryKey: ["platform"], queryFn: api.platform, staleTime: 60_000 }).data?.domain ?? "";
+  const generated = platform ? `${s.name}-${s.environment}-${s.project}.${platform}` : "";
+  const hasPlatform = rows.some((d) => d.platform);
+  const platformSaved = (s.spec?.domains ?? []).some((d) => !d.host);
+  const aliases = (s.urls ?? []).filter((u) => platform && new URL(u).host.endsWith("." + platform) && !(platformSaved && new URL(u).host === generated));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -644,11 +659,38 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
         {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings/integrations">Settings</Link> and Passify also creates the DNS records.</>}
       </div>
       {rows.length === 0 && (
-        <Empty title="No domains" action={<button type="button" className="btn primary" onClick={add}>Add domain</button>}>
+        <Empty title="No domains" action={<div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="btn primary" onClick={() => add()}>Add domain</button>
+          {platform && <button type="button" className="btn" onClick={() => add(true)}>Use {generated.length > 40 ? "a platform address" : generated}</button>}
+        </div>}>
           Without one, {s.name} is only reachable by other services in {s.environment}, at <span className="mono">{s.name}</span>.
         </Empty>
       )}
       {rows.map((d, i) => {
+        if (d.platform) {
+          return (
+            <div key={i} className="card card-pad domain-card">
+              <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+                <label className="field" style={{ flex: "3 1 220px" }}><span>Platform address</span>
+                  <input className="input mono" value={generated || "set a platform domain in Settings → Server"} disabled /></label>
+                <label className="field" style={{ flex: "2 1 140px" }}><span>Paths</span>
+                  <input className="input mono" value={d.pathsText} onChange={(ev) => set(i, { pathsText: ev.target.value })} placeholder="/ (everything)" /></label>
+                {s.kind === "compose" && (
+                  <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
+                    <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
+                )}
+                <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
+                  <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>
+                <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove platform address" title="Remove"
+                  onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                Covered by the platform domain's wildcard record and certificate, so there's nothing to set up.
+                {s.deployedRevision > 0 && generated && platformSaved && <> Open <a href={`https://${generated}`} target="_blank" rel="noreferrer">https://{generated}</a></>}
+              </div>
+            </div>
+          );
+        }
         const host = d.host.trim().toLowerCase();
         const zone = host ? managedZone(dns, host) : null;
         const h = dns?.hosts.find((x) => x.host === host);
@@ -713,7 +755,17 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
           </div>
         );
       })}
-      {rows.length > 0 && <div><button type="button" className="btn sm" onClick={add}><Icon name="plus" size={13} /> Add domain</button></div>}
+      {rows.length > 0 && (
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="btn sm" onClick={() => add()}><Icon name="plus" size={13} /> Add domain</button>
+          {platform && !hasPlatform && <button type="button" className="btn sm" onClick={() => add(true)}><Icon name="plus" size={13} /> Add platform address</button>}
+        </div>
+      )}
+      {aliases.length > 0 && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          Also answers at {aliases.map((u, i) => <span key={u}>{i ? ", " : ""}<a href={u} target="_blank" rel="noreferrer">{u.replace(/^https?:\/\//, "")}</a></span>)}, the platform's copy of its custom domains.
+        </div>
+      )}
     </div>
   );
 }

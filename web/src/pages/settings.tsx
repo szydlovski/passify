@@ -7,6 +7,7 @@ import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
 import { StorageCard } from "../storage";
 import { LogHistoryCard } from "../logHistory";
+import { PlatformDomainCard } from "../platform";
 
 const sections = [
   { id: "integrations", label: "Integrations", icon: "plug" },
@@ -54,6 +55,7 @@ export function Settings() {
     alerts: <NotificationsSection />,
     server: <>
       <PanelDomainCard />
+      <PlatformDomainCard />
       <AddressCard />
     </>,
   };

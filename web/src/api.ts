@@ -39,7 +39,32 @@ export interface Spec {
 export interface PgDatabase { name: string; user?: string; password?: string }
 export interface SpecFile { target: string; content: string; secret?: boolean; service?: string; mode?: string }
 
-export interface Environment { id: string; projectId: string; name: string; createdAt: string }
+export interface Environment { id: string; projectId: string; name: string; createdAt: string; baseEnvironmentId?: string; preview?: Preview }
+
+// A pull request preview: an environment cloned from the project's base
+// environment, named pr-<number>.
+export interface Preview {
+  repo: string; number: number; title?: string; branch: string; sha?: string; url?: string; author?: string;
+  state: "deploying" | "ready" | "failed" | "sleeping" | "waking" | "removing" | "removed" | "limit";
+  message?: string; mainUrl?: string; createdAt: string; updatedAt: string; expiresAt?: string; built?: string[];
+}
+export interface PreviewSettings {
+  enabled: boolean; base: string; database: "empty" | "backup"; seedService?: string; seedCommand?: string;
+  ttlHours: number; max: number; sleepMinutes: number; protection: "signin" | "password" | "none"; password?: string;
+  overrides?: Record<string, string>;
+}
+export interface PreviewService { id: string; name: string; kind: string; state: string; urls?: string[]; built: boolean; activeOperationId?: string; image?: string; branch?: string }
+export interface Previews {
+  settings: PreviewSettings; passwordSet: boolean; repos: string[]; platformDomain: string; panelDomain: string;
+  access?: { ready: boolean; missing?: string[]; settingsUrl?: string; error?: string };
+  previews: { environment: Environment & { preview: Preview }; services: PreviewService[]; lastRequest?: string }[];
+}
+export interface CertStatus { state: "none" | "issuing" | "ok" | "error"; message?: string; at: string; notAfter?: string; issuer?: string }
+export interface Platform {
+  domain: string; example?: string; certificate: CertStatus; dns?: DNSHost; covered: boolean; issuing: boolean;
+  hosts: { host: string; serviceId: string }[];
+}
+export interface CloneResult { environment: Environment; services: { id: string; name: string }[]; hosts: Record<string, string>; dropped?: string[] }
 export interface Project { id: string; name: string; createdAt: string; environments: Environment[] }
 
 export interface Status { state: string; health?: string; container?: string; running: number; total: number }
@@ -62,6 +87,7 @@ export interface Service {
   status: Status;
   activeOperationId?: string;
   pendingChanges: boolean;
+  urls?: string[];
   connection?: string;
 }
 
@@ -335,6 +361,19 @@ export const api = {
     return data as UpdateRecord;
   },
   createEnvironment: (project: string, name: string) => call<Environment>("POST", `/projects/${project}/environments`, { name }),
+  cloneEnvironment: (project: string, body: { name: string; from: string; overrides?: Record<string, string>; deploy: boolean }) =>
+    call<CloneResult>("POST", `/projects/${project}/environments`, body),
+  deleteEnvironment: (project: string, env: string, purge: boolean) =>
+    call<void>("DELETE", `/projects/${project}/environments/${env}${purge ? "?purge=1" : ""}`),
+  platform: () => call<Platform>("GET", "/system/platform-domain"),
+  setPlatform: (domain: string) => call<Platform>("PUT", "/system/platform-domain", { domain }),
+  renewPlatformCert: () => call<Platform>("POST", "/system/platform-domain/certificate"),
+  previews: (project: string, access = true) => call<Previews>("GET", `/projects/${project}/previews${access ? "" : "?access=0"}`),
+  setPreviews: (project: string, body: PreviewSettings) => call<Previews>("PUT", `/projects/${project}/previews`, body),
+  createPreview: (project: string, number: number, repo?: string) => call<{ queued: string }>("POST", `/projects/${project}/previews`, { number, repo }),
+  deletePreview: (project: string, number: number) => call<unknown>("DELETE", `/projects/${project}/previews/${number}`),
+  wakePreview: (project: string, number: number) => call<unknown>("POST", `/projects/${project}/previews/${number}/wake`),
+  sleepPreview: (project: string, number: number) => call<unknown>("POST", `/projects/${project}/previews/${number}/sleep`),
 
   services: () => call<Service[]>("GET", "/services"),
   service: (id: string) => call<Service>("GET", `/services/${id}`),

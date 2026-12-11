@@ -313,6 +313,7 @@ type serviceView struct {
 			Host string `json:"host"`
 		} `json:"domains"`
 	} `json:"spec"`
+	URLs []string `json:"urls"`
 }
 
 func (s serviceView) ref() string { return s.Project + "." + s.Environment + "." + s.Name }
@@ -363,8 +364,15 @@ func (a *app) cmdStatus(ctx context.Context, c *mcp.Client, args []string) error
 			notes = append(notes, s.ref()+" is "+s.Status.State)
 		}
 		var hosts []string
-		for _, d := range s.Spec.Domains {
-			hosts = append(hosts, d.Host)
+		for _, u := range s.URLs {
+			hosts = append(hosts, strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://"))
+		}
+		if len(s.URLs) == 0 {
+			for _, d := range s.Spec.Domains {
+				if d.Host != "" {
+					hosts = append(hosts, d.Host)
+				}
+			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.ref(), state, rev, s.source(), strings.Join(hosts, " "))
 	}

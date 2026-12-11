@@ -751,6 +751,7 @@ func (s *Server) previewsState(ctx context.Context, p store.Project, withAccess 
 	}
 	statuses, _ := s.eng.Statuses(ctx)
 	routes, _ := s.eng.Routes(ctx)
+	urls := s.serviceURLs(ctx)
 	for _, e := range p.Environments {
 		if e.Preview == nil {
 			continue
@@ -779,11 +780,9 @@ func (s *Server) previewsState(ctx context.Context, p store.Project, withAccess 
 					ps.Branch = full.Spec.Git.Branch
 				}
 			}
-			seen := map[string]bool{}
+			ps.URLs = urls[sv.ID]
 			for _, r := range routes {
-				if r.ServiceID == sv.ID && !seen[r.Host] {
-					seen[r.Host] = true
-					ps.URLs = append(ps.URLs, "https://"+r.Host)
+				if r.ServiceID == sv.ID {
 					if t := s.lastSeen(r.Host); t.After(last) {
 						last = t
 					}

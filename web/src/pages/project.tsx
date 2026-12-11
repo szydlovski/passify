@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Service } from "../api";
+import { api, type Environment, type Service } from "../api";
+import { PreviewPill, ProjectPreviews } from "../previews";
 import { NewServiceDialog } from "../newService";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, kindBadge,
-  sourceLine, StatusDot, useTick, useToast,
+  sourceLine, StatusDot, useConfirm, useTick, useToast,
 } from "../ui";
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
@@ -22,6 +23,11 @@ export function versionOf(s: Service): string {
 
 export function domainOf(s: Service): { text: string; host?: string; path?: string; https?: boolean } {
   const ds = s.spec?.domains ?? [];
+  if (s.urls?.length) {
+    const u = new URL(s.urls[0]);
+    const path = u.pathname === "/" ? "" : u.pathname;
+    return { text: u.host + path + (s.urls.length > 1 ? ` +${s.urls.length - 1}` : ""), host: u.host, path, https: u.protocol === "https:" };
+  }
   if (!ds.length) return { text: s.kind === "database" ? "internal" : "—" };
   const d = ds[0];
   const hosts = new Set(ds.map((x) => x.host));
@@ -56,6 +62,10 @@ export function ProjectPage() {
   const envOps = (ops.data ?? []).filter((o) => o.target.split(".")[1] === envName);
   const envActivity = (activity.data ?? []).filter((a) => a.environment === envName);
   const tabTo = (t: string) => (t === "services" ? "" : `?tab=${t}`);
+  const current = p.environments.find((e) => e.name === envName);
+  // Previews live under their own tab; the switcher shows one only while it's open.
+  const envTabs = p.environments.filter((e) => !e.preview || e.name === envName);
+  const previewCount = p.environments.filter((e) => e.preview).length;
 
   return (
     <>
@@ -82,7 +92,7 @@ export function ProjectPage() {
             )}
           </div>
           <div className="seg" role="tablist" aria-label="Environment">
-            {p.environments.map((e) => (
+            {envTabs.map((e) => (
               <Link key={e.id} role="tab" aria-selected={e.name === envName} className={e.name === envName ? "on" : ""} to={`/p/${p.name}/${e.name}${tabTo(tab)}`}>
                 {e.name}
               </Link>
@@ -93,6 +103,7 @@ export function ProjectPage() {
           </div>
         </div>
         <div className="actions">
+          {current && p.environments.length > 1 && <DeleteEnvironment project={p.name} env={current} all={p.environments} />}
           <button type="button" className="btn primary" onClick={() => setCreating(true)}>
             New service
           </button>
@@ -100,11 +111,26 @@ export function ProjectPage() {
       </div>
 
       <nav className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
-        {[["services", "Services"], ["variables", "Variables"], ["backups", "Backups"], ["deployments", "Deployments"], ["activity", "Activity"]].map(([t, label]) => (
+        {[["services", "Services"], ["variables", "Variables"], ["backups", "Backups"], ["deployments", "Deployments"], ["activity", "Activity"], ["previews", previewCount ? `Previews (${previewCount})` : "Previews"]].map(([t, label]) => (
           <a key={t} href={`/p/${p.name}/${envName}${tabTo(t)}`} className={tab === t ? "active" : ""}
             onClick={(e) => { e.preventDefault(); setParams(t === "services" ? {} : { tab: t }); }}>{label}</a>
         ))}
       </nav>
+
+      {tab !== "previews" && current?.preview && (
+        <div className="notice" style={{ marginBottom: 16 }}>
+          <div className="notice-title" style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            Preview of {current.preview.url ? <a href={current.preview.url} target="_blank" rel="noreferrer">#{current.preview.number}</a> : `#${current.preview.number}`}
+            {current.preview.title ? ` · ${current.preview.title}` : ""} <PreviewPill p={current.preview} />
+          </div>
+          <span>
+            A copy of {p.environments.find((e) => e.id === current.baseEnvironmentId)?.name ?? "the base environment"} running <span className="mono">{current.preview.branch}</span>.
+            It's updated on every push and removed when the pull request closes. <Link to={`/p/${p.name}/${envName}?tab=previews`}>All previews</Link>
+          </span>
+        </div>
+      )}
+
+      {tab === "previews" && <ProjectPreviews project={p.name} envs={p.environments} services={data.data.services} />}
 
       {tab === "services" && (
         <section aria-label="Services" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -210,14 +236,44 @@ export function ProjectPage() {
           onCreated={(s) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments`)}
         />
       )}
-      {addingEnv && <NewEnvironmentDialog project={p.name} onClose={() => setAddingEnv(false)} />}
+      {addingEnv && <NewEnvironmentDialog project={p.name} envs={p.environments.filter((e) => !e.preview)} current={envName} onClose={() => setAddingEnv(false)} />}
     </>
   );
 }
 
-function NewEnvironmentDialog({ project, onClose }: { project: string; onClose: () => void }) {
+function DeleteEnvironment({ project, env, all }: { project: string; env: Environment; all: Environment[] }) {
+  const ask = useConfirm();
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const toast = useToast();
+  const based = all.filter((e) => e.baseEnvironmentId === env.id && e.preview);
+  const go = async () => {
+    const ok = await ask({
+      title: `Delete ${env.name}?`, confirmLabel: "Delete environment", busyLabel: "Deleting", danger: true,
+      body: env.preview
+        ? <>Removes this preview's services, data and addresses. Pushing to the pull request again brings it back.</>
+        : <>Stops and removes every service in {env.name} with its volumes and data, and its shared variables. This can't be undone.</>,
+      run: async () => {
+        if (env.preview) await api.deletePreview(project, env.preview.number);
+        else await api.deleteEnvironment(project, env.name, true);
+        await qc.invalidateQueries({ queryKey: ["project", project] });
+      },
+    });
+    if (ok) {
+      toast({ title: env.preview ? `Removing ${env.name}` : `${env.name} deleted` });
+      nav(`/p/${project}`);
+    }
+  };
+  if (based.length) return null;
+  return <button type="button" className="btn" onClick={go}>{env.preview ? "Remove preview…" : "Delete environment…"}</button>;
+}
+
+function NewEnvironmentDialog({ project, envs, current, onClose }: { project: string; envs: Environment[]; current: string; onClose: () => void }) {
   const [name, setName] = useState("");
+  const [from, setFrom] = useState(envs.some((e) => e.name === current) ? current : "");
+  const [deploy, setDeploy] = useState(true);
   const [sending, setSending] = useState(false);
+  const platform = useQuery({ queryKey: ["platform"], queryFn: api.platform, enabled: !!from }).data;
   const qc = useQueryClient();
   const nav = useNavigate();
   const toast = useToast();
@@ -225,7 +281,9 @@ function NewEnvironmentDialog({ project, onClose }: { project: string; onClose: 
     if (sending) return;
     setSending(true);
     try {
-      const e = await api.createEnvironment(project, name);
+      const e = from
+        ? (await api.cloneEnvironment(project, { name, from, deploy })).environment
+        : await api.createEnvironment(project, name);
       await qc.invalidateQueries({ queryKey: ["project", project] });
       onClose();
       nav(`/p/${project}/${e.name}`);
@@ -242,7 +300,7 @@ function NewEnvironmentDialog({ project, onClose }: { project: string; onClose: 
         <>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button type="button" className="btn primary" disabled={!name || sending} onClick={submit}>
-            {sending ? <><span className="spinner" /> Creating…</> : "Create environment"}
+            {sending ? <><span className="spinner" /> Creating…</> : from ? `Copy ${from}` : "Create environment"}
           </button>
         </>
       }
@@ -253,7 +311,22 @@ function NewEnvironmentDialog({ project, onClose }: { project: string; onClose: 
           onKeyDown={(e) => e.key === "Enter" && name && submit()} />
         <small>Services in an environment reach each other by name, and nothing else can.</small>
       </label>
+      <label className="field">
+        <span>Start from</span>
+        <select className="select" value={from} onChange={(e) => setFrom(e.target.value)}>
+          <option value="">Nothing (empty environment)</option>
+          {envs.map((e) => <option key={e.id} value={e.name}>A copy of {e.name}</option>)}
+        </select>
+        {from && (
+          <small>
+            Copies every service's settings and {from}'s shared variables; databases and volumes start empty.
+            {platform?.domain
+              ? <> Domains become generated addresses under <span className="mono">{platform.domain}</span>, and variables that mention them follow.</>
+              : <> Custom domains are left out: set a platform domain in <Link to="/settings/server">Settings → Server</Link> to give copies their own addresses.</>}
+          </small>
+        )}
+      </label>
+      {from && <label className="check"><input type="checkbox" checked={deploy} onChange={(e) => setDeploy(e.target.checked)} /> Deploy everything right away</label>}
     </Dialog>
   );
 }
-
