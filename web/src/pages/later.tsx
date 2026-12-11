@@ -2,11 +2,6 @@ import { Link } from "react-router";
 import { Crumbs, Empty } from "../ui";
 
 const copy: Record<string, { title: string; crumb: string; body: string }> = {
-  agents: {
-    title: "Agent access is next",
-    crumb: "Agents",
-    body: "The MCP server is ready: build passify-mcp and add it to Claude Code or Claude Desktop (see the README). It has a dozen core tools plus search-and-call for the full API, and everything it starts shows up in Deployments as “Claude via MCP”.",
-  },
   "404": { title: "Nothing here", crumb: "Not found", body: "This page does not exist." },
 };
 

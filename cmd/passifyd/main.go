@@ -25,6 +25,7 @@ import (
 	"passify/internal/dns"
 	"passify/internal/engine"
 	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
@@ -251,6 +252,7 @@ func run(log *slog.Logger) error {
 		Version: version,
 		Backups: backups,
 		Alerts:  alerts,
+		MCP:     mcp.HTTPHandler,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

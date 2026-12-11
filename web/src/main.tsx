@@ -20,6 +20,8 @@ import { Later } from "./pages/later";
 import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
+import { Agents } from "./pages/agents";
+import { Consent } from "./pages/consent";
 
 const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
@@ -30,6 +32,7 @@ setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: Session | undefi
 })));
 
 const router = createBrowserRouter([
+  { path: "/oauth/authorize", element: <Consent />, errorElement: <Crash /> },
   {
     element: <Shell />,
     errorElement: <Crash />,
@@ -44,7 +47,7 @@ const router = createBrowserRouter([
       { path: "/domains", element: <Domains /> },
       { path: "/databases", element: <Databases /> },
       { path: "/backups", element: <Backups /> },
-      { path: "/agents", element: <Later view="agents" /> },
+      { path: "/agents", element: <Agents /> },
       { path: "/servers/:id", element: <ServerPage /> },
       { path: "/settings", element: <Settings /> },
       { path: "/settings/:section", element: <Settings /> },

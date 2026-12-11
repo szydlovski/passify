@@ -176,6 +176,13 @@ type oidcFlow struct {
 	Verifier string `json:"v"`
 	Redirect string `json:"r"`
 	Exp      int64  `json:"e"`
+	Next     string `json:"x,omitempty"` // panel path to return to
+}
+
+// localPath accepts only a path on this panel ("/oauth/authorize?…"),
+// never another site ("//evil", "https://…", "/\\evil").
+func localPath(p string) bool {
+	return len(p) < 2048 && strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, "\\\r\n")
 }
 
 func randomString(n int) string {
@@ -235,7 +242,11 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	// The flow's cookie must be set on the host the provider returns to.
 	origin := s.publicOrigin(r)
 	if u, _ := url.Parse(origin); u != nil && u.Host != r.Host {
-		http.Redirect(w, r, origin+oidcPath+"/start", http.StatusSeeOther)
+		to := origin + oidcPath + "/start"
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusSeeOther)
 		return nil
 	}
 	d, err := s.discover(r.Context(), c.Issuer)
@@ -245,6 +256,9 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	}
 	f := oidcFlow{State: randomString(24), Nonce: randomString(24), Verifier: randomString(48),
 		Redirect: s.redirectURI(r), Exp: time.Now().Add(oidcFlowTTL).Unix()}
+	if n := r.URL.Query().Get("next"); localPath(n) {
+		f.Next = n
+	}
 	// Lax, not Strict: the provider's redirect back is a cross-site navigation.
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: s.sealFlow(f), Path: oidcPath,
 		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.isHTTPS(r)})
@@ -392,7 +406,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", s.clientIP(r))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	next := "/"
+	if localPath(f.Next) {
+		next = f.Next
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 	return nil
 }
 

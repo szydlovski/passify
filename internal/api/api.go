@@ -51,6 +51,8 @@ type Server struct {
 	trustProxy func(netip.Addr) bool
 	backups    *backup.Manager
 	alerts     *alert.Notifier
+	codes      codeStore
+	mcp        func(api http.Handler) http.Handler
 }
 
 // Options are the panel-facing settings of the API server.
@@ -64,6 +66,9 @@ type Options struct {
 	TrustedProxy func(netip.Addr) bool
 	Backups      *backup.Manager
 	Alerts       *alert.Notifier
+	// MCP builds the handler served at /mcp from the API handler it calls
+	// in-process; nil serves no MCP.
+	MCP func(api http.Handler) http.Handler
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
@@ -80,6 +85,7 @@ func (s *Server) With(o Options) *Server {
 	s.panel, s.dns, s.version, s.started = o.Panel, o.DNS, o.Version, time.Now().UTC()
 	s.trustProxy = o.TrustedProxy
 	s.backups, s.alerts = o.Backups, o.Alerts
+	s.mcp = o.MCP
 	return s
 }
 
@@ -98,6 +104,23 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/auth/sessions", s.listSessions)
 	h("DELETE /api/v1/auth/sessions/{id}", s.revokeSession)
 	h("POST /api/v1/auth/sessions/revoke", s.revokeSessions)
+	h("GET /api/v1/auth/apps", s.listApps)
+	h("DELETE /api/v1/auth/apps/{id}", s.revokeApp)
+	h("GET /api/v1/oauth/authorize", s.authorizeInfo)
+	h("POST /api/v1/oauth/authorize", s.authorize)
+	open := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
+		m.Handle(pattern, cors(s.wrap(fn)))
+	}
+	open("GET /.well-known/oauth-protected-resource", s.resourceMetadata)
+	open("GET /.well-known/oauth-protected-resource/mcp", s.resourceMetadata)
+	open("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
+	open("POST /oauth/register", s.oauthRegister)
+	open("POST /oauth/token", s.oauthToken)
+	open("POST /oauth/revoke", s.oauthRevoke)
+	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke"} {
+		m.Handle("OPTIONS "+p, cors(http.NotFoundHandler()))
+	}
 	h("GET /api/v1/auth/oidc", s.getOIDC)
 	h("PUT /api/v1/auth/oidc", s.putOIDC)
 	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
@@ -189,6 +212,13 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/backups/{kind}/runs/{run}/files/{file}", s.downloadBackup)
 	h("POST /api/v1/backups/restore", s.restoreBackup)
 	h("GET /api/v1/events", s.events)
+	if s.mcp != nil {
+		internal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), internalKey{}, true)))
+		})
+		mh := cors(s.mcpAuth(s.mcp(internal)))
+		m.Handle(mcpPath, mh)
+	}
 	return m
 }
 
@@ -239,8 +269,8 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.bearerOK(r) || (s.validSession(r) && sameOrigin(r)) {
-			next.ServeHTTP(w, r)
+		if id, ok := s.identify(r, r.Context().Value(internalKey{}) != nil); ok {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 			return
 		}
 		writeJSON(w, 401, map[string]any{"error": errf(401, "unauthorized", "sign in to the panel, or send Authorization: Bearer <token>", "not signed in")})
@@ -264,9 +294,13 @@ func readJSON(r *http.Request, v any) error {
 	return nil
 }
 
-// actor says who did something: the panel sends nothing ("you"); agents
-// identify themselves so the activity feed can show "Claude via MCP".
+// actor says who did something: the signed-in person (their provider
+// email, or "you" for the API token), the approved app and who approved it,
+// or, for the API token, what the agent calls itself ("Claude via MCP").
 func actor(r *http.Request) string {
+	if id, ok := identityOf(r.Context()); ok && id.Actor != "" {
+		return id.Actor
+	}
 	if a := strings.TrimSpace(r.Header.Get("X-Passify-Actor")); a != "" && len(a) < 80 {
 		return a
 	}

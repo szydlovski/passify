@@ -143,18 +143,37 @@ Errors always look like
 
 ## MCP server for agents
 
-`passify-mcp` lets Claude (or any MCP client) drive Passify over stdio. It
-is a client of the API above, sends `X-Passify-Actor: Claude via MCP`, and
-never shows secret values: env vars, build secrets/args and passwords come
-back as `<hidden>`, and leaving `<hidden>` in a spec keeps the stored value.
+passifyd serves MCP over Streamable HTTP at `/mcp`. To connect an assistant,
+give it the address, e.g. `https://passify.example.com/mcp` (the Agents page
+shows yours):
 
-Tools: `list_projects`, `list_services`, `get_service`, `create_service`,
-`update_spec` (always plans first; `apply=true` saves, `deploy=true` rolls
-out), `deploy` (`rebuild=true` skips the cache), `service_lifecycle`
-(restart/stop/start), `rollback`, `get_operation` (`wait=true` follows to the
-end), `service_logs`, `service_stats`, `domains`, and the destructive
-`delete_service` and `dns_takeover`. `search_api` + `call_api` reach every
-other route.
+- Claude: Settings → Connectors → Add custom connector.
+- Claude Code: `claude mcp add --transport http passify https://passify.example.com/mcp`.
+
+The assistant registers itself and sends you to the panel to approve it
+(OAuth 2.1: dynamic client registration, authorization code with PKCE).
+It then acts with your access; its work shows up as "Claude for
+you@example.com" in Deployments and activity, and the Agents page lists
+connected apps and disconnects them. App tokens work only at `/mcp`, last an
+hour and refresh for 30 days after last use; rotating the API token ends them
+all. Agents can also send the API token as a bearer.
+
+Secret values never reach the assistant: env vars, build secrets/args and
+passwords come back as `<hidden>`, and leaving `<hidden>` in a spec keeps the
+stored value.
+
+15 tools: `overview` (what runs and what needs attention), `get_service`,
+`create_service`, `update_spec` (always plans first; `apply=true` saves,
+`deploy=true` rolls out), `deploy`, `service_action` (restart, stop, start,
+rollback), `get_operation` (`wait=true` follows to the end), `service_logs`,
+`variables` (set, require, copy/move/promote/link without values), `domains`,
+`backups`, `delete_service`; `find_operations` and `call_operation` reach
+every API operation by name; `run_script` runs a short JavaScript program
+that calls operations itself (`api.call(name, args, body)`, `api.wait(op)`),
+sandboxed, with a time limit. Destructive operations need `confirm=true` (or
+`allowDestructive` for a script).
+
+`passify-mcp` is the same server over stdio, for local use:
 
 ```sh
 go build -o passify-mcp ./cmd/passify-mcp     # passify-mcp.exe on Windows
@@ -191,12 +210,12 @@ Everything it starts shows up in Deployments with actor "Claude via MCP".
 
 ```
 cmd/passifyd        daemon entry point
-cmd/passify-mcp     MCP server for agents (stdio)
+cmd/passify-mcp     MCP server for agents over stdio (passifyd serves /mcp)
 internal/spec       service spec, validation, plan diff
 internal/store      SQLite state, revisions, operations
 internal/ops        operation runner and event hub
 internal/engine     Docker: build, deploy, health, compose, routes
 internal/proxy      Caddy config rendering and admin API
-internal/api        HTTP API and GitHub webhook
+internal/api        HTTP API, OAuth for MCP clients, GitHub webhook
 internal/mcp        MCP tools over the HTTP API
 ```
