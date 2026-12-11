@@ -343,7 +343,7 @@ func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable
 	if s.Spec == nil {
 		return b, nil
 	}
-	if s.Spec.Kind == spec.KindDatabase && s.Spec.Database != nil && s.Spec.Database.SQL() {
+	if s.Spec.Kind == spec.KindDatabase && s.Spec.Database != nil && s.Spec.Database.HasDatabases() {
 		b.Databases = append(b.Databases, s.Spec.Database.Database)
 		for _, d := range s.Spec.Database.Databases {
 			b.Databases = append(b.Databases, d.Name)
@@ -548,8 +548,8 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 			target := s.Project + "." + s.Environment + "." + s.Name
 			for _, db := range p.Databases {
 				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: db, Name: "pg-" + target + "-" + db + ".dump.pfyb"}
-				if s.Spec != nil && s.Spec.Database != nil && s.Spec.Database.Engine != spec.EnginePostgres {
-					it.Kind, it.Name = s.Spec.Database.Engine, "my-"+target+"-"+db+".sql.pfyb"
+				if s.Spec != nil && s.Spec.Database != nil {
+					it.Kind, it.Name = s.Spec.Database.Dump(target, db)
 				}
 				if s.Desired == "stopped" || s.Spec == nil || s.Spec.Database == nil {
 					it.Error = "service is stopped or not deployed; not backed up"

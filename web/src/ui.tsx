@@ -192,9 +192,9 @@ export function OpState({ op }: { op: Operation }) {
   );
 }
 
-export const ENGINE: Record<string, string> = { postgres: "Postgres", mysql: "MySQL", mariadb: "MariaDB", redis: "Redis" };
-export const ENGINE_PORT: Record<string, number> = { postgres: 5432, mysql: 3306, mariadb: 3306, redis: 6379 };
-const ENGINE_BADGE: Record<string, string> = { postgres: "PG", mysql: "MY", mariadb: "MDB", redis: "RDS" };
+export const ENGINE: Record<string, string> = { postgres: "Postgres", mysql: "MySQL", mariadb: "MariaDB", mongo: "MongoDB", redis: "Redis" };
+export const ENGINE_PORT: Record<string, number> = { postgres: 5432, mysql: 3306, mariadb: 3306, mongo: 27017, redis: 6379 };
+const ENGINE_BADGE: Record<string, string> = { postgres: "PG", mysql: "MY", mariadb: "MDB", mongo: "MG", redis: "RDS" };
 
 export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] }) {
   if (s.kind === "database") return ENGINE_BADGE[s.spec?.database?.engine ?? "postgres"] ?? "DB";

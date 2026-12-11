@@ -213,12 +213,12 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
   );
 }
 
-const isDump = (it: BackupItem) => it.kind === "postgres" || it.kind === "mysql" || it.kind === "mariadb";
+const isDump = (it: BackupItem) => it.kind === "postgres" || it.kind === "mysql" || it.kind === "mariadb" || it.kind === "mongo";
 
 function ItemLabel({ it }: { it: BackupItem }) {
   switch (it.kind) {
     case "data": return <>Passify data</>;
-    case "postgres": case "mysql": case "mariadb": return <><span className="mono">{it.service}</span> · database <span className="mono">{it.database}</span></>;
+    case "postgres": case "mysql": case "mariadb": case "mongo": return <><span className="mono">{it.service}</span> · database <span className="mono">{it.database}</span></>;
     case "volume": return <><span className="mono">{it.service}</span> · volume <span className="mono">{it.volume}</span></>;
     default: return <span className="mono">{it.service || it.serviceId}</span>;
   }

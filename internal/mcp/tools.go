@@ -17,12 +17,12 @@ import (
 // Version is reported to MCP clients.
 const Version = "0.3.0"
 
-const instructions = `Passify deploys and runs services (apps from Git or an image, databases: Postgres, MySQL, MariaDB or Redis, compose stacks) on Docker.
+const instructions = `Passify deploys and runs services (apps from Git or an image, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.
-Shared values live in project variables per environment (the variables tool) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
+Shared values live in project variables per environment (the variables tool) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql://, mongodb:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
 Never ask a person to paste a secret into the chat: declare it as a required input (variables with require: {NAME: "where it comes from"}) and reference it as ${{env.NAME}}; the person fills it in on the project's Variables tab, and services that use it can't deploy until then. variables also copies, moves, promotes or links values without revealing them.
 Several services can share a host on different paths (SPA on "/", API on "/api"); a host+path two services claim is refused.
 Everything else (environments, DNS providers, the tunnel, alerts, GitHub, updates, restores…) is reachable with find_operations then call_operation. For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.`

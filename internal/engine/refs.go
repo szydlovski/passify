@@ -118,12 +118,12 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	default:
 		return "", fmt.Errorf("unknown reference")
 	}
-	if !p.SQL() && (field == "user" || field == "name" || field == "database" || len(parts) == 3) {
+	if !p.HasDatabases() && (field == "user" || field == "name" || field == "database" || len(parts) == 3) {
 		return "", fmt.Errorf("%s runs Redis: use url, password, host or port", parts[0])
 	}
 	switch field {
 	// The upper-case names are what Railway and similar platforms call them.
-	case "url", "DATABASE_URL", "REDIS_URL", "MYSQL_URL":
+	case "url", "DATABASE_URL", "REDIS_URL", "MYSQL_URL", "MONGO_URL":
 		return p.URL(host, db, user, pass), nil
 	case "user":
 		return user, nil

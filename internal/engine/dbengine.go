@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,8 @@ import (
 // how it is configured, checked, given extra databases, dumped and
 // restored. Postgres and MySQL/MariaDB get logical dumps with their own
 // tools, run inside the service's container so client and server match.
-// Redis is backed up as its data volume (an RDB/AOF snapshot).
+// MongoDB gets mongodump archives, also run inside its container. Redis is
+// backed up as its data volume (an RDB/AOF snapshot).
 
 // dbContainer sets the engine's environment, command and health check.
 func dbContainer(d *spec.DB, env map[string]string, cfg *container.Config) {
@@ -36,6 +38,11 @@ func dbContainer(d *spec.DB, env map[string]string, cfg *container.Config) {
 		// The image's first-start server listens on no TCP port, so a TCP
 		// ping only succeeds once the real server is up.
 		cfg.Healthcheck = hc(`MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$(command -v mariadb-admin || command -v mysqladmin)" ping -h 127.0.0.1 -uroot --silent`)
+	case spec.EngineMongo:
+		env["MONGO_INITDB_ROOT_USERNAME"], env["MONGO_INITDB_ROOT_PASSWORD"], env["MONGO_INITDB_DATABASE"] = d.User, d.Password, d.Database
+		// On first start the image runs a temporary server to create the
+		// admin user; it is up while its pid file exists.
+		cfg.Healthcheck = hc(`[ ! -e /tmp/docker-entrypoint-temp-mongod.pid ] && mongosh --quiet --norc --host 127.0.0.1 --eval 'db.runCommand({ping: 1}).ok' | grep -q 1`)
 	case spec.EngineRedis:
 		env["REDIS_PASSWORD"] = d.Password
 		if len(cfg.Cmd) == 0 {
@@ -53,6 +60,8 @@ func (e *Engine) ensureDatabases(ctx context.Context, rep *ops.Reporter, ctr str
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
 		return e.ensureMySQLDatabases(ctx, rep, ctr, d)
+	case spec.EngineMongo:
+		return e.ensureMongoDatabases(ctx, rep, ctr, d)
 	case spec.EngineRedis:
 		return nil
 	}
@@ -94,8 +103,35 @@ func (e *Engine) ensureMySQLDatabases(ctx context.Context, rep *ops.Reporter, ct
 	return nil
 }
 
+// mongoAuth logs the shell tools in as the admin user, whose password is
+// in $PFY_P.
+const mongoAuth = `-u "$PFY_U" -p "$PFY_P" --authenticationDatabase admin --host 127.0.0.1`
+
+// mongoEnsure creates a database's owner, or resets its password. Values
+// come in through the environment, so nothing is quoted into the script.
+const mongoEnsure = `const d = db.getSiblingDB(process.env.PFY_D);
+const spec = {pwd: process.env.PFY_DP, roles: [{role: "dbOwner", db: process.env.PFY_D}]};
+if (d.getUser(process.env.PFY_DU)) d.updateUser(process.env.PFY_DU, spec);
+else d.createUser(Object.assign({user: process.env.PFY_DU}, spec));`
+
+func (e *Engine) ensureMongoDatabases(ctx context.Context, rep *ops.Reporter, ctr string, d *spec.DB) error {
+	for _, x := range d.Databases {
+		if !ValidPGName(x.Name) || !ValidPGName(x.User) {
+			return fmt.Errorf("unusual database or user name %q/%q", x.Name, x.User)
+		}
+		env := map[string]string{"PFY_U": d.User, "PFY_P": d.Password, "PFY_D": x.Name, "PFY_DU": x.User, "PFY_DP": x.Password}
+		var out bytes.Buffer
+		if err := dockerExec(ctx, ctr, env, nil, &out, `exec mongosh --quiet --norc `+mongoAuth+` --eval '`+mongoEnsure+`'`); err != nil {
+			return fmt.Errorf("database %s: %w", x.Name, err)
+		}
+		rep.Logf("database %s (user %s) ready", x.Name, x.User)
+	}
+	return nil
+}
+
 // DumpDatabase writes database db of a database service to w: pg_dump's
-// custom format for Postgres, SQL text for MySQL/MariaDB.
+// custom format for Postgres, SQL text for MySQL/MariaDB, a gzipped
+// mongodump archive for MongoDB.
 func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, w io.Writer) error {
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
@@ -108,6 +144,16 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 		}
 		return dockerExec(ctx, ctr, map[string]string{"MYSQL_PWD": d.Password, "PFY_D": db}, nil, w,
 			`exec "$(command -v mariadb-dump || command -v mysqldump)" -uroot -h 127.0.0.1 --single-transaction --routines --triggers --events --no-tablespaces "$PFY_D"`)
+	case spec.EngineMongo:
+		if !ValidPGName(db) {
+			return fmt.Errorf("unusual database name %q", db)
+		}
+		ctr, err := e.pgContainer(serviceID)
+		if err != nil {
+			return err
+		}
+		return dockerExec(ctx, ctr, map[string]string{"PFY_U": d.User, "PFY_P": d.Password, "PFY_D": db}, nil, w,
+			`exec mongodump --quiet `+mongoAuth+` --db "$PFY_D" --archive --gzip`)
 	case spec.EngineRedis:
 		return errors.New("redis is backed up as its data volume")
 	}
@@ -115,11 +161,14 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 }
 
 // VerifyDatabaseDump checks that a dump is complete: pg_restore reads it
-// whole, or a MySQL dump ends with its "Dump completed" line.
+// whole, a MySQL dump ends with its "Dump completed" line, a MongoDB
+// archive is whole gzip around mongodump's archive header.
 func (e *Engine) VerifyDatabaseDump(ctx context.Context, serviceID string, d *spec.DB, r io.Reader) error {
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
 		return verifyMySQLDump(r)
+	case spec.EngineMongo:
+		return verifyMongoDump(r)
 	}
 	return e.VerifyDump(ctx, serviceID, r)
 }
@@ -146,6 +195,24 @@ func verifyMySQLDump(r io.Reader) error {
 	return nil
 }
 
+// mongoArchiveMagic opens every mongodump archive (little-endian 0x8199e26d).
+var mongoArchiveMagic = []byte{0x6d, 0xe2, 0x99, 0x81}
+
+func verifyMongoDump(r io.Reader) error {
+	zr, err := gzip.NewReader(r)
+	if err != nil {
+		return fmt.Errorf("the dump is not gzip: %w", err)
+	}
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(zr, head); err != nil || !bytes.Equal(head, mongoArchiveMagic) {
+		return errors.New("the dump is not a mongodump archive")
+	}
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		return fmt.Errorf("the dump is incomplete: %w", err)
+	}
+	return nil
+}
+
 // RestoreDatabase loads a dump into db. With create, db must not exist yet
 // and is created first; otherwise its tables are replaced.
 func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, create bool, r io.Reader, log io.Writer) error {
@@ -167,6 +234,22 @@ func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.
 			fmt.Fprintf(log, "created database %s\n", db)
 		}
 		return dockerExec(ctx, ctr, env, r, log, `exec `+client+` "$PFY_D"`)
+	case spec.EngineMongo:
+		if !ValidPGName(db) {
+			return fmt.Errorf("unusual database name %q", db)
+		}
+		ctr, err := e.pgContainer(serviceID)
+		if err != nil {
+			return err
+		}
+		// Whatever database the archive came from, its collections land in
+		// db; without create, each one is dropped before it is restored.
+		drop := " --drop"
+		if create {
+			drop = ""
+		}
+		return dockerExec(ctx, ctr, map[string]string{"PFY_U": d.User, "PFY_P": d.Password, "PFY_D": db}, r, log,
+			`exec mongorestore --quiet `+mongoAuth+` --archive --gzip`+drop+` --nsFrom '$db$.$coll$' --nsTo "$PFY_D"'.$coll$'`)
 	case spec.EngineRedis:
 		return errors.New("redis is restored from its data volume")
 	}

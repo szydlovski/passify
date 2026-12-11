@@ -51,6 +51,7 @@ func TestDatabaseEngines(t *testing.T) {
 	}{
 		{EngineMySQL, "8.4", "mysql:8.4", "/var/lib/mysql", "root", "mysql://root:pw@shop-db:3306/shop_db"},
 		{EngineMariaDB, "11", "mariadb:11", "/var/lib/mysql", "root", "mysql://root:pw@shop-db:3306/shop_db"},
+		{EngineMongo, "8.0", "mongo:8.0", "/data/db", "root", "mongodb://root:pw@shop-db:27017/shop_db?authSource=admin"},
 		{EngineRedis, "7-alpine", "redis:7-alpine", "/data", "", "redis://default:pw@shop-db:6379"},
 	}
 	for _, c := range cases {
@@ -115,5 +116,21 @@ func TestDiffComposeLines(t *testing.T) {
 	}
 	if p.Effect != "redeploy" {
 		t.Fatalf("effect %s", p.Effect)
+	}
+}
+
+func TestDumpFamily(t *testing.T) {
+	for _, e := range Engines {
+		if e == EngineRedis {
+			continue
+		}
+		d := &DB{Engine: e}
+		_, name := d.Dump("p.e.s", "app")
+		if DumpFamily(name) != d.Family() {
+			t.Errorf("%s: %s is %q, engine family %q", e, name, DumpFamily(name), d.Family())
+		}
+	}
+	if DumpFamily("vol-p.e.s-data.tar.gz.pfyb") != "" {
+		t.Error("a volume archive counted as a dump")
 	}
 }
