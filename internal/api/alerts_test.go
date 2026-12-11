@@ -32,7 +32,7 @@ func TestNotificationsAPI(t *testing.T) {
 		t.Fatalf("test with nothing set: %d %s", rec.Code, rec.Body)
 	}
 	k, _ := ecdh.P256().GenerateKey(rand.Reader)
-	sub, _ := json.Marshal(map[string]any{"endpoint": "https://push.example.com/abc", "keys": map[string]string{
+	sub, _ := json.Marshal(map[string]any{"endpoint": "https://push.example.com/abc", "expirationTime": nil, "keys": map[string]string{
 		"p256dh": base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes()), "auth": base64.RawURLEncoding.EncodeToString(make([]byte, 16))}})
 	rec := call("POST", "/api/v1/system/alerts/devices", string(sub), s.subscribePush, "")
 	var d deviceView

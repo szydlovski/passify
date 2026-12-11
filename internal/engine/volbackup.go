@@ -7,6 +7,11 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+
+	"github.com/moby/moby/client"
+
+	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 // Volume backups stream a gzipped tar of a named volume out of a throwaway
@@ -19,6 +24,42 @@ const volumeHelperImage = "alpine:3"
 // VolumeName is the Docker volume behind a service's named volume.
 func VolumeName(serviceID, name string) string { return volumeName(serviceID, name) }
 
+// ServiceVolumes maps the named volumes of a service that can be backed up
+// to their Docker volumes: an app's named volumes, and every volume a
+// compose stack made. Postgres services have none here: their databases
+// are dumped instead, since a copy of a running server's files may not start.
+func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[string]string, error) {
+	out := map[string]string{}
+	if s.Spec == nil {
+		return out, nil
+	}
+	switch s.Spec.Kind {
+	case spec.KindPostgres:
+		return out, nil
+	case spec.KindCompose:
+		res, err := e.docker.VolumeList(ctx, client.VolumeListOptions{
+			Filters: make(client.Filters).Add("label", "com.docker.compose.project="+composeProject(s)),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range res.Items {
+			name := v.Labels["com.docker.compose.volume"]
+			if name == "" {
+				name = v.Name
+			}
+			out[name] = v.Name
+		}
+		return out, nil
+	}
+	for _, v := range s.Spec.Volumes {
+		if v.Name != "" {
+			out[v.Name] = volumeName(s.ID, v.Name)
+		}
+	}
+	return out, nil
+}
+
 func (e *Engine) volumeHelper(ctx context.Context) error {
 	if e.imageExists(ctx, volumeHelperImage) {
 		return nil
@@ -26,28 +67,28 @@ func (e *Engine) volumeHelper(ctx context.Context) error {
 	return e.pull(ctx, volumeHelperImage, io.Discard)
 }
 
-// DumpVolume writes a tar.gz of the service's named volume to w.
-func (e *Engine) DumpVolume(ctx context.Context, serviceID, name string, w io.Writer) error {
+// DumpVolume writes a tar.gz of a Docker volume to w.
+func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error {
 	if err := e.volumeHelper(ctx); err != nil {
 		return err
 	}
-	vol := volumeName(serviceID, name)
 	return runDocker(ctx, nil, w, "run", "--rm", "--network", "none", "-v", vol+":/v:ro", volumeHelperImage,
 		"tar", "-C", "/v", "-czf", "-", ".")
 }
 
-// RestoreVolume replaces the contents of the service's named volume with
-// the tar.gz in r. The service must be stopped.
-func (e *Engine) RestoreVolume(ctx context.Context, serviceID, name string, r io.Reader) error {
-	if live := e.Live(serviceID); live != "" {
-		if c, err := e.serving(ctx, serviceID); err == nil && len(c) > 0 {
-			return errors.New("stop the service first: its containers still use the volume")
-		}
+// RestoreVolume replaces the contents of a Docker volume with the tar.gz
+// in r. Nothing may be using the volume.
+func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) error {
+	var users strings.Builder
+	if err := runDocker(ctx, nil, &users, "ps", "-q", "--filter", "volume="+vol); err != nil {
+		return err
+	}
+	if strings.TrimSpace(users.String()) != "" {
+		return errors.New("stop the service first: its containers still use the volume")
 	}
 	if err := e.volumeHelper(ctx); err != nil {
 		return err
 	}
-	vol := volumeName(serviceID, name)
 	return runDocker(ctx, r, io.Discard, "run", "--rm", "-i", "--network", "none", "-v", vol+":/v", volumeHelperImage,
 		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
 }

@@ -40,7 +40,7 @@ type Server struct {
 	rel     releaseCache
 
 	dns      *dns.Manager
-	panel    fs.FS  // built panel to serve, if any
+	panel    fs.FS // built panel to serve, if any
 	version  string
 	started  time.Time
 	limit    *limiter
@@ -55,9 +55,9 @@ type Server struct {
 
 // Options are the panel-facing settings of the API server.
 type Options struct {
-	Panel    fs.FS
-	DNS      *dns.Manager
-	Version  string
+	Panel   fs.FS
+	DNS     *dns.Manager
+	Version string
 	// TrustedProxy says whether a peer (besides loopback) may set
 	// X-Forwarded-For and X-Forwarded-Proto: Passify's proxy containers and
 	// PASSIFY_TRUSTED_PROXIES.

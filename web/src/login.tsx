@@ -42,7 +42,7 @@ function takeSigninError(): string | null {
     const q = params.toString();
     history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
   }
-  return e;
+  return e && e.charAt(0).toUpperCase() + e.slice(1);
 }
 
 function Login({ session }: { session: Session }) {
@@ -87,7 +87,6 @@ function Login({ session }: { session: Session }) {
           <span>API token</span>
           <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
             onChange={(e) => setSecret(e.target.value)} />
-          <small>Find it in data/api-token on the server. Keep it in your password manager.</small>
         </label>
         {error && <div className="error-box">{error}</div>}
         <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>

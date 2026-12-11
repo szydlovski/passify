@@ -269,4 +269,3 @@ func TestEmailResend(t *testing.T) {
 		t.Fatalf("resend request %v %+v", hook.reqs[0].Header, body)
 	}
 }
-
