@@ -64,12 +64,12 @@ export function DNSHint({ host }: { host: string }) {
     return (
       <small>
         Passify points it at this server through {z.connection} (zone {z.zone}).
-        {!dns.address.ipv4 && !dns.address.ipv6 && <> First <Link to="/settings">set this server's public IP</Link>.</>}
+        {!dns.address.ipv4 && !dns.address.ipv6 && <> First <Link to="/settings/server">set this server's public IP</Link>.</>}
       </small>
     );
   }
   if (dns.connections.length === 0) {
-    return <small>Point its DNS at this server, or <Link to="/settings">connect Cloudflare</Link> and Passify will do it.</small>;
+    return <small>Point its DNS at this server, or <Link to="/settings/integrations">connect Cloudflare</Link> and Passify will do it.</small>;
   }
   return <small>No connected DNS zone covers this domain: point it at this server yourself.</small>;
 }

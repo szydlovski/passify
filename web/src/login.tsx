@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Session } from "./api";
-import { describeError } from "./ui";
+import { BrandMark, describeError } from "./ui";
 
 // AuthGate shows the sign-in screen until the daemon accepts a session.
 // Any 401 from the API flips the session query back to signed out.
@@ -26,7 +26,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 function Brand() {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      <span className="brand-mark">P</span>
+      <BrandMark size={32} />
       <span style={{ fontWeight: 600, fontSize: 18, color: "#fff" }}>Passify</span>
     </div>
   );

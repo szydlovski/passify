@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
-import { Crumbs, describeError, Dialog, Icon, useConfirm, useToast } from "../ui";
+import { Crumbs, describeError, Dialog, Icon, SectionLayout, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
 
+const sections = [
+  { id: "integrations", label: "Integrations", icon: "plug" },
+  { id: "sign-in", label: "Sign-in", icon: "lock" },
+  { id: "alerts", label: "Alerts", icon: "bell" },
+  { id: "server", label: "Server", icon: "server" },
+] as const;
+type SectionId = (typeof sections)[number]["id"];
+
 export function Settings() {
+  const { section = "integrations" } = useParams();
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
@@ -22,21 +31,36 @@ export function Settings() {
     }
   }, [params, qc, setParams, toast]);
 
+  // GitHub's setup URL is /settings/github; it lives under Integrations.
+  if (section === "github") return <Navigate to={"/settings/integrations" + location.search} replace />;
+  const active = sections.find((x) => x.id === section);
+  if (!active) return <Navigate to="/settings" replace />;
+
+  const body: Record<SectionId, React.ReactNode> = {
+    integrations: <>
+      {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
+      {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
+      <DNSCard />
+      <TunnelCard />
+    </>,
+    "sign-in": <>
+      <SignInCard />
+      <SessionsCard />
+    </>,
+    alerts: <NotificationsSection />,
+    server: <>
+      <PanelDomainCard />
+      <AddressCard />
+    </>,
+  };
+
   return (
     <>
-      <div className="topbar"><Crumbs items={[{ label: "Settings" }]} /></div>
+      <div className="topbar"><Crumbs items={[{ label: "Settings", to: "/settings" }, { label: active.label }]} /></div>
       <div className="page-head"><h1>Settings</h1></div>
-      <div style={{ maxWidth: 760, display: "flex", flexDirection: "column", gap: 16 }}>
-        {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
-        <SignInCard />
-        <SessionsCard />
-        <NotificationsSection />
-        <DNSCard />
-        <TunnelCard />
-        <PanelDomainCard />
-        <AddressCard />
-        {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
-      </div>
+      <SectionLayout active={active.id} sections={sections.map((x) => ({ ...x, to: `/settings/${x.id}` }))}>
+        <div className="settings-body">{body[active.id]}</div>
+      </SectionLayout>
     </>
   );
 }
@@ -290,7 +314,7 @@ export function GitHubCallback() {
     api.githubConnect(code, state)
       .then((info) => {
         qc.setQueryData(["github"], info);
-        nav("/settings", { replace: true });
+        nav("/settings/integrations", { replace: true });
       })
       .catch((e) => setError(describeError(e)));
   }, [code, state, nav, qc]);
@@ -303,7 +327,7 @@ export function GitHubCallback() {
           <div className="error-box">
             <b>{error.title}</b>
             {error.body && <div style={{ marginTop: 4 }}>{error.body}</div>}
-            <div style={{ marginTop: 10 }}><Link to="/settings">Back to Settings</Link></div>
+            <div style={{ marginTop: 10 }}><Link to="/settings/integrations">Back to Settings</Link></div>
           </div>
         ) : (
           <div className="muted"><span className="spinner" /> Finishing the GitHub connection…</div>

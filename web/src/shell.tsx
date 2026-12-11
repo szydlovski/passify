@@ -1,8 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLiveEvents } from "./live";
-import { Icon } from "./ui";
+import { BrandMark, Icon, useTableLabels } from "./ui";
 
 const views = [
   { to: "/", label: "Overview", icon: "overview", end: true },
@@ -13,6 +14,10 @@ const views = [
   { to: "/backups", label: "Backups", icon: "backups" },
   { to: "/agents", label: "Agents", icon: "agents" },
 ];
+
+// The phone tab bar keeps the four views people open most; everything else
+// is one tap away in the drawer behind "More".
+const tabs = ["/", "/projects", "/deployments", "/backups"];
 
 export function Shell() {
   const conn = useLiveEvents();
@@ -35,11 +40,39 @@ export function Shell() {
   // The project tree lives under Projects, so keep that view lit inside it.
   const inProject = loc.pathname.startsWith("/p/");
 
+  // Phone drawer: closes itself on navigation and on Escape.
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [loc.pathname]);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrawer(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
+
+  const mainRef = useRef<HTMLElement>(null);
+  useTableLabels(mainRef);
+
+  const current = views.find((v) => (v.end ? loc.pathname === v.to : loc.pathname.startsWith(v.to)))
+    ?? (inProject ? views[1] : loc.pathname.startsWith("/settings") ? { label: "Settings" } : loc.pathname.startsWith("/servers") ? { label: "Server" } : undefined);
+  const connDot = <span style={{ color: conn === "live" ? "var(--ok)" : conn === "offline" ? "var(--bad)" : "var(--warn)" }}>●</span>;
+
   return (
-    <div className="shell">
+    <div className={"shell" + (drawer ? " drawer-open" : "")}>
+      <header className="mobile-bar">
+        <NavLink to="/" className="brand" aria-label="Passify">
+          <BrandMark size={26} />
+        </NavLink>
+        <span className="mobile-title">{current?.label ?? "Passify"}</span>
+        <span className="mobile-conn" title={conn === "live" ? "Live" : conn === "offline" ? "Reconnecting" : "Connecting"}>{connDot}</span>
+        <button type="button" className="icon-btn" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer((d) => !d)}>
+          <Icon name={drawer ? "close" : "menu"} size={20} />
+        </button>
+      </header>
+      <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
       <aside className="sidebar">
         <NavLink to="/" className="brand">
-          <span className="brand-mark">P</span>
+          <BrandMark />
           Passify
         </NavLink>
 
@@ -101,13 +134,29 @@ export function Shell() {
           </button>
         </nav>
         <div style={{ padding: "0 10px", fontSize: 12 }} className="faint">
-          <span style={{ color: conn === "live" ? "var(--ok)" : conn === "offline" ? "var(--bad)" : "var(--warn)" }}>●</span>{" "}
+          {connDot}{" "}
           {conn === "live" ? "Live" : conn === "offline" ? "Reconnecting…" : "Connecting…"}
         </div>
       </aside>
-      <main className="main">
+      <main className="main" ref={mainRef}>
         <Outlet />
       </main>
+      <nav className="tabbar" aria-label="Views">
+        {tabs.map((to) => {
+          const v = views.find((x) => x.to === to)!;
+          return (
+            <NavLink key={to} to={to} end={v.end}
+              className={({ isActive }) => "tab" + (isActive || (inProject && to === "/projects") ? " active" : "")}>
+              <Icon name={v.icon} size={20} />
+              <span>{v.label}</span>
+            </NavLink>
+          );
+        })}
+        <button type="button" className={"tab" + (drawer ? " active" : "")} onClick={() => setDrawer((d) => !d)} aria-expanded={drawer}>
+          <Icon name="more" size={20} />
+          <span>More</span>
+        </button>
+      </nav>
     </div>
   );
 }
