@@ -218,7 +218,7 @@ func run(log *slog.Logger) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = alerts.Send(ctx, alert.Alert{Kind: "backup_failed", Severity: "critical",
-			Title: "Backup " + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
+			Title: map[backup.Kind]string{backup.System: "Passify backup ", backup.Apps: "App backup "}[r.Kind] + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
 	}
 	go backups.Loop(ctx)
 	go alerts.WatchDisk(ctx, func(ctx context.Context) []string {

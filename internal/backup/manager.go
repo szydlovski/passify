@@ -1,6 +1,9 @@
 package backup
 
 import (
+	"archive/tar"
+	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,44 +23,102 @@ import (
 	"passify/internal/store"
 )
 
+// Two separate backup systems share the machinery here:
+//
+//   - System: Passify's own state (the data directory). Automatic and on by
+//     default, kept on this server as a best effort and, once one is set,
+//     in S3: the real protection against losing the server.
+//   - Apps: the client apps' data. Nothing is backed up until a service
+//     gets a policy naming which of its databases and volumes to save and
+//     when; a service with hundreds of GB of files stays out unless asked.
+//
+// Each has its own destination, history and files (data/backups/<kind>/
+// on this server, <prefix><kind>/ in S3).
+
+// Kind is which backup system a run belongs to.
+type Kind string
+
 const (
-	keyConfig = "backup.config"
-	keyRuns   = "backup.runs"
-	maxRuns   = 60
+	System Kind = "system"
+	Apps   Kind = "apps"
 )
 
-// Config is how and when backups run.
-type Config struct {
-	Enabled   bool      `json:"enabled"`
-	Hour      int       `json:"hour"`      // local hour of the nightly run, 0–23
+func (k Kind) valid() bool { return k == System || k == Apps }
+
+func (k Kind) configKey() string {
+	if k == System {
+		return "backup.config"
+	}
+	return "backup.apps.config"
+}
+
+func (k Kind) runsKey() string {
+	if k == System {
+		return "backup.runs"
+	}
+	return "backup.apps.runs"
+}
+
+const maxRuns = 60
+
+// Destination is where a backup system keeps its files.
+type Destination struct {
+	Local     bool      `json:"local"`     // keep copies on this server
 	KeepLocal int       `json:"keepLocal"` // runs kept on this server
 	KeepDays  int       `json:"keepDays"`  // days kept in S3
 	S3        *S3Config `json:"s3,omitempty"`
 }
 
-// DefaultConfig backs up nightly at 03:00, keeps 3 runs here and 14 days
-// off the server.
-func DefaultConfig() Config { return Config{Enabled: true, Hour: 3, KeepLocal: 3, KeepDays: 14} }
-
-func (c *Config) normalize() {
-	if c.Hour < 0 || c.Hour > 23 {
-		c.Hour = 3
+func (d *Destination) normalize() {
+	if d.KeepLocal < 1 {
+		d.KeepLocal = 3
 	}
-	if c.KeepLocal < 1 {
-		c.KeepLocal = 3
-	}
-	if c.KeepDays < 1 {
-		c.KeepDays = 14
+	if d.KeepDays < 1 {
+		d.KeepDays = 14
 	}
 }
 
-// Item is one file of a run: the data archive or one database's dump.
+// SystemConfig: the nightly backup of Passify itself.
+type SystemConfig struct {
+	Enabled bool `json:"enabled"`
+	Hour    int  `json:"hour"` // local hour, 0–23
+	Destination
+}
+
+// DefaultSystemConfig backs Passify up nightly at 03:00 and keeps 3 runs
+// here; S3 is added by the user.
+func DefaultSystemConfig() SystemConfig {
+	return SystemConfig{Enabled: true, Hour: 3, Destination: Destination{Local: true, KeepLocal: 3, KeepDays: 14}}
+}
+
+// Policy says what of one service to back up, and when.
+type Policy struct {
+	ServiceID string   `json:"serviceId"`
+	Enabled   bool     `json:"enabled"`
+	Hour      int      `json:"hour"`                // local hour of the daily run
+	Databases []string `json:"databases,omitempty"` // Postgres databases (pg_dump)
+	Volumes   []string `json:"volumes,omitempty"`   // the spec's named volumes (tar)
+}
+
+// AppConfig: backups of client apps.
+type AppConfig struct {
+	Destination
+	Policies []Policy `json:"policies"`
+}
+
+// DefaultAppConfig keeps 2 runs here and 14 days in S3, with no policies.
+func DefaultAppConfig() AppConfig {
+	return AppConfig{Destination: Destination{Local: true, KeepLocal: 2, KeepDays: 14}, Policies: []Policy{}}
+}
+
+// Item is one file of a run.
 type Item struct {
-	Kind      string `json:"kind"` // data, postgres
+	Kind      string `json:"kind"` // data, postgres, volume
 	Name      string `json:"name"` // file name within the run
 	ServiceID string `json:"serviceId,omitempty"`
 	Service   string `json:"service,omitempty"` // project.environment.name
 	Database  string `json:"database,omitempty"`
+	Volume    string `json:"volume,omitempty"`
 	Size      int64  `json:"size"`
 	Verified  bool   `json:"verified"`
 	Uploaded  bool   `json:"uploaded"`
@@ -66,6 +128,7 @@ type Item struct {
 // Run is one backup run.
 type Run struct {
 	ID         string    `json:"id"` // 20261210-030000, also its folder name
+	Kind       Kind      `json:"kind"`
 	Trigger    string    `json:"trigger"`
 	State      string    `json:"state"` // running, succeeded, failed
 	StartedAt  time.Time `json:"startedAt"`
@@ -76,17 +139,19 @@ type Run struct {
 	Local      bool      `json:"local"`   // its files are still on this server
 }
 
-// Postgres dumps and restores databases (the engine).
-type Postgres interface {
+// Engine dumps and restores app data (the engine).
+type Engine interface {
 	DumpPostgres(ctx context.Context, serviceID, admin, db string, w io.Writer) error
 	VerifyDump(ctx context.Context, serviceID string, r io.Reader) error
 	RestorePostgres(ctx context.Context, serviceID, admin, db string, create bool, r io.Reader, log io.Writer) error
+	DumpVolume(ctx context.Context, serviceID, name string, w io.Writer) error
+	RestoreVolume(ctx context.Context, serviceID, name string, r io.Reader) error
 }
 
-// Manager runs backups and keeps their history.
+// Manager runs both backup systems and keeps their history.
 type Manager struct {
 	st      *store.Store
-	pg      Postgres
+	eng     Engine
 	dataDir string
 	log     *slog.Logger
 	key     Key
@@ -94,63 +159,191 @@ type Manager struct {
 	OnFinish func(Run)
 
 	mu      sync.Mutex
-	running string
+	running map[Kind]string
 }
 
 // New loads (or creates) the backup key in dataDir.
-func New(st *store.Store, pg Postgres, dataDir string, log *slog.Logger) (*Manager, error) {
-	if err := os.MkdirAll(filepath.Join(dataDir, "backups"), 0o700); err != nil {
-		return nil, err
+func New(st *store.Store, eng Engine, dataDir string, log *slog.Logger) (*Manager, error) {
+	for _, k := range []Kind{System, Apps} {
+		if err := os.MkdirAll(filepath.Join(dataDir, "backups", string(k)), 0o700); err != nil {
+			return nil, err
+		}
 	}
-	k, err := LoadOrCreateKey(filepath.Join(dataDir, KeyFile))
+	key, err := LoadOrCreateKey(filepath.Join(dataDir, KeyFile))
 	if err != nil {
 		return nil, fmt.Errorf("backup key: %w", err)
 	}
-	return &Manager{st: st, pg: pg, dataDir: dataDir, log: log, key: k}, nil
+	return &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}}, nil
 }
 
 // Key is the backup encryption key, as people copy it.
 func (m *Manager) Key() string { return m.key.String() }
 
-func (m *Manager) Config(ctx context.Context) (Config, error) {
-	b, err := m.st.Setting(ctx, keyConfig)
+func (m *Manager) load(ctx context.Context, key string, into any) (bool, error) {
+	b, err := m.st.Setting(ctx, key)
 	if errors.Is(err, store.ErrNotFound) {
-		return DefaultConfig(), nil
+		return false, nil
 	}
 	if err != nil {
-		return Config{}, err
+		return false, err
 	}
-	c := DefaultConfig()
-	if err := json.Unmarshal(b, &c); err != nil {
-		return Config{}, err
-	}
-	c.normalize()
-	return c, nil
+	return true, json.Unmarshal(b, into)
 }
 
-// SetConfig saves c. An S3 secret left blank keeps the stored one.
-func (m *Manager) SetConfig(ctx context.Context, c Config) (Config, error) {
+func (m *Manager) SystemConfig(ctx context.Context) (SystemConfig, error) {
+	c := DefaultSystemConfig()
+	_, err := m.load(ctx, System.configKey(), &c)
+	if c.Hour < 0 || c.Hour > 23 {
+		c.Hour = 3
+	}
+	c.Local = true // Passify's own backups always stay here too
 	c.normalize()
-	if c.S3 != nil {
-		c.S3.Endpoint = strings.TrimSuffix(strings.TrimSpace(c.S3.Endpoint), "/")
-		c.S3.Bucket = strings.TrimSpace(c.S3.Bucket)
-		c.S3.Region = strings.TrimSpace(c.S3.Region)
-		c.S3.AccessKeyID = strings.TrimSpace(c.S3.AccessKeyID)
-		c.S3.Prefix = strings.TrimLeft(strings.TrimSpace(c.S3.Prefix), "/")
-		if c.S3.Prefix != "" && !strings.HasSuffix(c.S3.Prefix, "/") {
-			c.S3.Prefix += "/"
-		}
-		if c.S3.SecretAccessKey == "" {
-			if old, err := m.Config(ctx); err == nil && old.S3 != nil && old.S3.AccessKeyID == c.S3.AccessKeyID {
-				c.S3.SecretAccessKey = old.S3.SecretAccessKey
-			}
-		}
-		if err := c.S3.Validate(); err != nil {
-			return c, err
+	return c, err
+}
+
+func (m *Manager) AppConfig(ctx context.Context) (AppConfig, error) {
+	c := DefaultAppConfig()
+	_, err := m.load(ctx, Apps.configKey(), &c)
+	c.normalize()
+	if c.Policies == nil {
+		c.Policies = []Policy{}
+	}
+	return c, err
+}
+
+func (m *Manager) destination(ctx context.Context, k Kind) (Destination, error) {
+	if k == System {
+		c, err := m.SystemConfig(ctx)
+		return c.Destination, err
+	}
+	c, err := m.AppConfig(ctx)
+	return c.Destination, err
+}
+
+// prepareS3 cleans up an S3 config; a blank secret keeps old's.
+func prepareS3(c *S3Config, old *S3Config) error {
+	if c == nil {
+		return nil
+	}
+	c.Endpoint = strings.TrimSuffix(strings.TrimSpace(c.Endpoint), "/")
+	c.Bucket = strings.TrimSpace(c.Bucket)
+	c.Region = strings.TrimSpace(c.Region)
+	c.AccessKeyID = strings.TrimSpace(c.AccessKeyID)
+	c.Prefix = strings.TrimLeft(strings.TrimSpace(c.Prefix), "/")
+	if c.Prefix != "" && !strings.HasSuffix(c.Prefix, "/") {
+		c.Prefix += "/"
+	}
+	if c.SecretAccessKey == "" && old != nil && old.AccessKeyID == c.AccessKeyID {
+		c.SecretAccessKey = old.SecretAccessKey
+	}
+	return c.Validate()
+}
+
+// SetSystemConfig saves c. An S3 secret left blank keeps the stored one.
+func (m *Manager) SetSystemConfig(ctx context.Context, c SystemConfig) (SystemConfig, error) {
+	if c.Hour < 0 || c.Hour > 23 {
+		return c, errors.New("hour must be 0–23")
+	}
+	old, _ := m.SystemConfig(ctx)
+	if err := prepareS3(c.S3, old.S3); err != nil {
+		return c, err
+	}
+	c.Local = true
+	c.normalize()
+	b, _ := json.Marshal(c)
+	return c, m.st.SetSetting(ctx, System.configKey(), b)
+}
+
+// SetAppDestination saves where app backups go, keeping the policies.
+func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConfig, error) {
+	c, err := m.AppConfig(ctx)
+	if err != nil {
+		return c, err
+	}
+	if err := prepareS3(d.S3, c.S3); err != nil {
+		return c, err
+	}
+	d.normalize()
+	if !d.Local && d.S3 == nil {
+		return c, errors.New("keep app backups on this server, in S3, or both")
+	}
+	c.Destination = d
+	return c, m.saveApps(ctx, c)
+}
+
+func (m *Manager) saveApps(ctx context.Context, c AppConfig) error {
+	b, _ := json.Marshal(c)
+	return m.st.SetSetting(ctx, Apps.configKey(), b)
+}
+
+// SetPolicy saves the backup policy of one service; one with nothing to
+// back up removes it.
+func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
+	c, err := m.AppConfig(ctx)
+	if err != nil {
+		return c, err
+	}
+	if p.Hour < 0 || p.Hour > 23 {
+		return c, errors.New("hour must be 0–23")
+	}
+	s, err := m.st.Service(ctx, p.ServiceID)
+	if err != nil {
+		return c, err
+	}
+	have := backupable(s)
+	for _, db := range p.Databases {
+		if !slices.Contains(have.databases, db) {
+			return c, fmt.Errorf("%s has no database %q", s.Name, db)
 		}
 	}
-	b, _ := json.Marshal(c)
-	return c, m.st.SetSetting(ctx, keyConfig, b)
+	for _, v := range p.Volumes {
+		if !slices.Contains(have.volumes, v) {
+			return c, fmt.Errorf("%s has no named volume %q", s.Name, v)
+		}
+	}
+	out := c.Policies[:0:0]
+	for _, o := range c.Policies {
+		if o.ServiceID != p.ServiceID {
+			out = append(out, o)
+		}
+	}
+	if len(p.Databases)+len(p.Volumes) > 0 {
+		out = append(out, p)
+	}
+	c.Policies = out
+	return c, m.saveApps(ctx, c)
+}
+
+// Backupable is what of a service can be backed up.
+type Backupable struct {
+	databases, volumes []string
+}
+
+func (b Backupable) Databases() []string { return b.databases }
+func (b Backupable) Volumes() []string   { return b.volumes }
+
+// BackupableOf lists a service's databases and named volumes.
+func BackupableOf(s store.Service) Backupable { return backupable(s) }
+
+func backupable(s store.Service) Backupable {
+	var b Backupable
+	if s.Spec == nil {
+		return b
+	}
+	if s.Spec.Kind == spec.KindPostgres && s.Spec.Postgres != nil {
+		b.databases = append(b.databases, s.Spec.Postgres.Database)
+		for _, d := range s.Spec.Postgres.Databases {
+			b.databases = append(b.databases, d.Name)
+		}
+	}
+	for _, v := range s.Spec.Volumes {
+		// A copy of Postgres' files taken while it runs may not start;
+		// its databases are dumped instead.
+		if v.Name != "" && s.Spec.Kind != spec.KindPostgres {
+			b.volumes = append(b.volumes, v.Name)
+		}
+	}
+	return b
 }
 
 // TestS3 checks that the destination accepts, lists and deletes a file.
@@ -179,38 +372,30 @@ func (m *Manager) TestS3(ctx context.Context, c S3Config) error {
 	return nil
 }
 
-// Runs is the history, newest first, marked with what is still local.
-func (m *Manager) Runs(ctx context.Context) ([]Run, error) {
-	runs, err := m.loadRuns(ctx)
+// Runs is a system's history, newest first, marked with what is still local.
+func (m *Manager) Runs(ctx context.Context, k Kind) ([]Run, error) {
+	runs, err := m.loadRuns(ctx, k)
 	if err != nil {
 		return nil, err
 	}
 	for i := range runs {
-		_, err := os.Stat(m.runDir(runs[i].ID))
+		_, err := os.Stat(m.runDir(k, runs[i].ID))
 		runs[i].Local = err == nil
+		runs[i].Kind = k
 	}
 	return runs, nil
 }
 
-func (m *Manager) loadRuns(ctx context.Context) ([]Run, error) {
-	b, err := m.st.Setting(ctx, keyRuns)
-	if errors.Is(err, store.ErrNotFound) {
-		return []Run{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var runs []Run
-	if err := json.Unmarshal(b, &runs); err != nil {
-		return nil, err
-	}
-	return runs, nil
+func (m *Manager) loadRuns(ctx context.Context, k Kind) ([]Run, error) {
+	runs := []Run{}
+	_, err := m.load(ctx, k.runsKey(), &runs)
+	return runs, err
 }
 
 func (m *Manager) saveRun(ctx context.Context, r Run) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	runs, err := m.loadRuns(ctx)
+	runs, err := m.loadRuns(ctx, r.Kind)
 	if err != nil {
 		runs = nil
 	}
@@ -225,16 +410,16 @@ func (m *Manager) saveRun(ctx context.Context, r Run) {
 		out = out[:maxRuns]
 	}
 	b, _ := json.Marshal(out)
-	if err := m.st.SetSetting(ctx, keyRuns, b); err != nil {
+	if err := m.st.SetSetting(ctx, r.Kind.runsKey(), b); err != nil {
 		m.log.Error("save backup history", "err", err)
 	}
 }
 
-// Running is the id of the run in progress, if any.
-func (m *Manager) Running() string {
+// Running is the id of a system's run in progress, if any.
+func (m *Manager) Running(k Kind) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.running
+	return m.running[k]
 }
 
 // ErrBusy means a run is already in progress.
@@ -242,25 +427,44 @@ var ErrBusy = errors.New("a backup is already running")
 
 var runIDRe = regexp.MustCompile(`^\d{8}-\d{6}$`)
 
-func (m *Manager) runDir(id string) string { return filepath.Join(m.dataDir, "backups", id) }
+func (m *Manager) runDir(k Kind, id string) string {
+	return filepath.Join(m.dataDir, "backups", string(k), id)
+}
 
-// Start begins a run in the background and returns it.
-func (m *Manager) Start(trigger string) (Run, error) {
+// Dir is where a system keeps runs on this server.
+func (m *Manager) Dir(k Kind) string { return filepath.Join(m.dataDir, "backups", string(k)) }
+
+func (m *Manager) begin(k Kind, trigger string) (Run, error) {
+	if !k.valid() {
+		return Run{}, errors.New("unknown backup kind")
+	}
 	m.mu.Lock()
-	if m.running != "" {
-		m.mu.Unlock()
+	defer m.mu.Unlock()
+	if m.running[k] != "" {
 		return Run{}, ErrBusy
 	}
 	id := time.Now().UTC().Format("20060102-150405")
-	m.running = id
+	m.running[k] = id
+	return Run{ID: id, Kind: k, Trigger: trigger, State: "running", StartedAt: time.Now().UTC(), Items: []Item{}}, nil
+}
+
+func (m *Manager) end(k Kind) {
+	m.mu.Lock()
+	m.running[k] = ""
 	m.mu.Unlock()
-	r := Run{ID: id, Trigger: trigger, State: "running", StartedAt: time.Now().UTC(), Items: []Item{}}
+}
+
+// Start begins a run in the background. For apps, only names the services
+// to back up (empty: every enabled policy).
+func (m *Manager) Start(k Kind, trigger string, only []string) (Run, error) {
+	r, err := m.begin(k, trigger)
+	if err != nil {
+		return r, err
+	}
 	m.saveRun(context.Background(), r)
 	go func() {
-		r := m.run(context.Background(), r)
-		m.mu.Lock()
-		m.running = ""
-		m.mu.Unlock()
+		r := m.run(context.Background(), r, only)
+		m.end(k)
 		if m.OnFinish != nil {
 			m.OnFinish(r)
 		}
@@ -269,99 +473,104 @@ func (m *Manager) Start(trigger string) (Run, error) {
 }
 
 // RunNow runs a backup and waits for it (the CLI, tests).
-func (m *Manager) RunNow(ctx context.Context, trigger string) (Run, error) {
-	m.mu.Lock()
-	if m.running != "" {
-		m.mu.Unlock()
-		return Run{}, ErrBusy
+func (m *Manager) RunNow(ctx context.Context, k Kind, trigger string, only []string) (Run, error) {
+	r, err := m.begin(k, trigger)
+	if err != nil {
+		return r, err
 	}
-	id := time.Now().UTC().Format("20060102-150405")
-	m.running = id
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.running = ""
-		m.mu.Unlock()
-	}()
-	r := m.run(ctx, Run{ID: id, Trigger: trigger, State: "running", StartedAt: time.Now().UTC(), Items: []Item{}})
+	defer m.end(k)
+	r = m.run(ctx, r, only)
 	if r.State != "succeeded" {
 		return r, errors.New(r.Error)
 	}
 	return r, nil
 }
 
-func (m *Manager) run(ctx context.Context, r Run) Run {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
+func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Hour)
 	defer cancel()
-	cfg, err := m.Config(ctx)
+	dest, err := m.destination(ctx, r.Kind)
 	if err != nil {
 		return m.finish(ctx, r, err)
 	}
-	dir := m.runDir(r.ID)
+	dir := m.runDir(r.Kind, r.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return m.finish(ctx, r, err)
 	}
 	var s3 *s3Client
-	if cfg.S3 != nil {
-		s3 = newS3(*cfg.S3)
+	if dest.S3 != nil {
+		s3 = newS3(*dest.S3)
 		r.Offsite = true
 	}
-	m.log.Info("backup started", "run", r.ID, "trigger", r.Trigger, "offsite", r.Offsite)
-
-	// 1. Passify's own state.
-	data := Item{Kind: "data", Name: "data.tar.gz.pfyb"}
-	m.backupItem(ctx, &data, filepath.Join(dir, data.Name), s3, r.ID, func(w io.Writer) error {
-		return WriteDataArchive(ctx, w, m.dataDir, m.st.Snapshot)
-	}, func(rd io.Reader) error {
-		return verifyDataArchive(rd)
-	})
-	r.Items = append(r.Items, data)
-	m.saveRun(ctx, r)
-
-	// 2. Every database of every deployed Postgres service.
-	svcs, err := m.st.AllDeployed(ctx)
-	if err != nil {
-		return m.finish(ctx, r, err)
+	m.log.Info("backup started", "kind", r.Kind, "run", r.ID, "trigger", r.Trigger, "offsite", r.Offsite)
+	up := func(it *Item, write func(io.Writer) error, verify func(io.Reader) error) {
+		m.backupItem(ctx, it, filepath.Join(dir, it.Name), s3, string(r.Kind)+"/"+r.ID, write, verify)
+		r.Items = append(r.Items, *it)
+		m.saveRun(ctx, r)
 	}
-	for _, s := range svcs {
-		if s.Kind != spec.KindPostgres || s.Spec == nil || s.Spec.Postgres == nil {
-			continue
+
+	if r.Kind == System {
+		up(&Item{Kind: "data", Name: "data.tar.gz.pfyb"}, func(w io.Writer) error {
+			return WriteDataArchive(ctx, w, m.dataDir, m.st.Snapshot)
+		}, verifyDataArchive)
+	} else {
+		cfg, err := m.AppConfig(ctx)
+		if err != nil {
+			return m.finish(ctx, r, err)
 		}
-		p := s.Spec.Postgres
-		target := s.Project + "." + s.Environment + "." + s.Name
-		dbs := []string{p.Database}
-		for _, d := range p.Databases {
-			dbs = append(dbs, d.Name)
-		}
-		for _, db := range dbs {
-			it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: db,
-				Name: "pg-" + target + "-" + db + ".dump.pfyb"}
-			if s.Desired == "stopped" {
-				it.Error = "service is stopped; not backed up"
-			} else {
-				m.backupItem(ctx, &it, filepath.Join(dir, it.Name), s3, r.ID, func(w io.Writer) error {
-					return m.pg.DumpPostgres(ctx, s.ID, p.User, db, w)
-				}, func(rd io.Reader) error {
-					return m.pg.VerifyDump(ctx, s.ID, rd)
-				})
+		for _, p := range cfg.Policies {
+			if (len(only) == 0 && !p.Enabled) || (len(only) > 0 && !slices.Contains(only, p.ServiceID)) {
+				continue
 			}
-			r.Items = append(r.Items, it)
-			m.saveRun(ctx, r)
+			s, err := m.st.Service(ctx, p.ServiceID)
+			if err != nil {
+				r.Items = append(r.Items, Item{Kind: "service", ServiceID: p.ServiceID, Error: "service not found: " + err.Error()})
+				continue
+			}
+			if s.DeployedRevision > 0 {
+				if sp, err := m.st.Spec(ctx, s.ID, s.DeployedRevision); err == nil {
+					s.Spec = sp
+				}
+			}
+			target := s.Project + "." + s.Environment + "." + s.Name
+			for _, db := range p.Databases {
+				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: db, Name: "pg-" + target + "-" + db + ".dump.pfyb"}
+				if s.Desired == "stopped" || s.Spec == nil || s.Spec.Postgres == nil {
+					it.Error = "service is stopped or not deployed; not backed up"
+					r.Items = append(r.Items, it)
+					continue
+				}
+				admin := s.Spec.Postgres.User
+				up(&it, func(w io.Writer) error { return m.eng.DumpPostgres(ctx, s.ID, admin, db, w) },
+					func(rd io.Reader) error { return m.eng.VerifyDump(ctx, s.ID, rd) })
+			}
+			for _, v := range p.Volumes {
+				it := Item{Kind: "volume", ServiceID: s.ID, Service: target, Volume: v, Name: "vol-" + target + "-" + v + ".tar.gz.pfyb"}
+				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, s.ID, v, w) }, verifyTarGz)
+			}
+		}
+		if len(r.Items) == 0 {
+			_ = os.RemoveAll(dir)
+			return m.finish(ctx, r, errors.New("nothing to back up: no service has a backup policy"))
 		}
 	}
 
-	// 3. Retention.
-	m.pruneLocal(cfg.KeepLocal, r.ID)
+	// Retention.
+	if dest.Local {
+		m.pruneLocal(r.Kind, dest.KeepLocal, r.ID)
+	} else {
+		_ = os.RemoveAll(dir) // only staged here for the upload
+	}
 	if s3 != nil {
-		if err := m.pruneRemote(ctx, s3, cfg.KeepDays); err != nil {
-			m.log.Warn("backup retention in S3", "err", err)
+		if err := m.pruneRemote(ctx, s3, r.Kind, dest.KeepDays); err != nil {
+			m.log.Warn("backup retention in S3", "kind", r.Kind, "err", err)
 		}
 	}
 
 	var failed []string
 	for _, it := range r.Items {
 		if it.Error != "" && !strings.HasSuffix(it.Error, "not backed up") {
-			failed = append(failed, it.Name+": "+it.Error)
+			failed = append(failed, cmp.Or(it.Name, it.ServiceID)+": "+it.Error)
 		}
 	}
 	if len(failed) > 0 {
@@ -374,18 +583,20 @@ func (m *Manager) finish(ctx context.Context, r Run, err error) Run {
 	r.FinishedAt = time.Now().UTC()
 	if err != nil {
 		r.State, r.Error = "failed", err.Error()
-		m.log.Error("backup failed", "run", r.ID, "err", err)
+		m.log.Error("backup failed", "kind", r.Kind, "run", r.ID, "err", err)
 	} else {
 		r.State = "succeeded"
-		m.log.Info("backup done", "run", r.ID, "items", len(r.Items), "offsite", r.Offsite)
+		m.log.Info("backup done", "kind", r.Kind, "run", r.ID, "items", len(r.Items), "offsite", r.Offsite)
 	}
+	_, statErr := os.Stat(m.runDir(r.Kind, r.ID))
+	r.Local = statErr == nil
 	m.saveRun(context.WithoutCancel(ctx), r)
 	return r
 }
 
 // backupItem writes one encrypted file, reads it back through verify, and
 // uploads it.
-func (m *Manager) backupItem(ctx context.Context, it *Item, path string, s3 *s3Client, runID string,
+func (m *Manager) backupItem(ctx context.Context, it *Item, path string, s3 *s3Client, remoteDir string,
 	write func(io.Writer) error, verify func(io.Reader) error) {
 	if err := writeEncrypted(path, m.key, write); err != nil {
 		it.Error = err.Error()
@@ -401,7 +612,7 @@ func (m *Manager) backupItem(ctx context.Context, it *Item, path string, s3 *s3C
 	}
 	it.Verified = true
 	if s3 != nil {
-		if err := s3.Put(ctx, runID+"/"+it.Name, path); err != nil {
+		if err := s3.Put(ctx, remoteDir+"/"+it.Name, path); err != nil {
 			it.Error = "upload: " + err.Error()
 			return
 		}
@@ -457,8 +668,31 @@ func verifyDataArchive(r io.Reader) error {
 	return RestoreDataArchive(r, dir, false, func(path string) error { return store.CheckFile(context.Background(), path) })
 }
 
-func (m *Manager) pruneLocal(keep int, current string) {
-	ents, _ := os.ReadDir(filepath.Join(m.dataDir, "backups"))
+// verifyTarGz reads a gzipped tar to the end.
+func verifyTarGz(r io.Reader) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		_, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, tr); err != nil {
+			return err
+		}
+	}
+	_, err = io.Copy(io.Discard, gz)
+	return err
+}
+
+func (m *Manager) pruneLocal(k Kind, keep int, current string) {
+	ents, _ := os.ReadDir(m.Dir(k))
 	var ids []string
 	for _, e := range ents {
 		if e.IsDir() && runIDRe.MatchString(e.Name()) {
@@ -468,23 +702,23 @@ func (m *Manager) pruneLocal(keep int, current string) {
 	sort.Sort(sort.Reverse(sort.StringSlice(ids)))
 	for i, id := range ids {
 		if i >= keep && id != current {
-			_ = os.RemoveAll(m.runDir(id))
+			_ = os.RemoveAll(m.runDir(k, id))
 		}
 	}
 }
 
-// pruneRemote deletes runs older than keepDays from S3, but always keeps
-// the three newest runs, so a long outage never empties the bucket.
-func (m *Manager) pruneRemote(ctx context.Context, s3 *s3Client, keepDays int) error {
+// pruneRemote deletes a system's runs older than keepDays from S3, but
+// always keeps its three newest, so a long outage never empties the bucket.
+func (m *Manager) pruneRemote(ctx context.Context, s3 *s3Client, k Kind, keepDays int) error {
 	objs, err := s3.List(ctx)
 	if err != nil {
 		return err
 	}
 	byRun := map[string][]string{}
 	for _, o := range objs {
-		id, _, ok := strings.Cut(o.Key, "/")
-		if ok && runIDRe.MatchString(id) {
-			byRun[id] = append(byRun[id], o.Key)
+		parts := strings.SplitN(o.Key, "/", 3)
+		if len(parts) == 3 && parts[0] == string(k) && runIDRe.MatchString(parts[1]) {
+			byRun[parts[1]] = append(byRun[parts[1]], o.Key)
 		}
 	}
 	var ids []string
@@ -498,33 +732,33 @@ func (m *Manager) pruneRemote(ctx context.Context, s3 *s3Client, keepDays int) e
 		if err != nil || i < 3 || t.After(cutoff) {
 			continue
 		}
-		for _, k := range byRun[id] {
-			if err := s3.Delete(ctx, k); err != nil {
+		for _, key := range byRun[id] {
+			if err := s3.Delete(ctx, key); err != nil {
 				return err
 			}
 		}
-		m.log.Info("old backup removed from S3", "run", id)
+		m.log.Info("old backup removed from S3", "kind", k, "run", id)
 	}
 	return nil
 }
 
 // Open returns a run's file, decrypted, from this server or else from S3.
-func (m *Manager) Open(ctx context.Context, runID, name string) (io.ReadCloser, error) {
-	if !runIDRe.MatchString(runID) || name != filepath.Base(name) || !strings.HasSuffix(name, ".pfyb") {
+func (m *Manager) Open(ctx context.Context, k Kind, runID, name string) (io.ReadCloser, error) {
+	if !k.valid() || !runIDRe.MatchString(runID) || name != filepath.Base(name) || !strings.HasSuffix(name, ".pfyb") {
 		return nil, errors.New("no such backup file")
 	}
 	var src io.ReadCloser
-	if f, err := os.Open(filepath.Join(m.runDir(runID), name)); err == nil {
+	if f, err := os.Open(filepath.Join(m.runDir(k, runID), name)); err == nil {
 		src = f
 	} else {
-		cfg, err := m.Config(ctx)
+		dest, err := m.destination(ctx, k)
 		if err != nil {
 			return nil, err
 		}
-		if cfg.S3 == nil {
+		if dest.S3 == nil {
 			return nil, fmt.Errorf("%s/%s is no longer on this server and no S3 destination is set", runID, name)
 		}
-		if src, err = newS3(*cfg.S3).Get(ctx, runID+"/"+name); err != nil {
+		if src, err = newS3(*dest.S3).Get(ctx, string(k)+"/"+runID+"/"+name); err != nil {
 			return nil, err
 		}
 	}
@@ -539,7 +773,8 @@ func (m *Manager) Open(ctx context.Context, runID, name string) (io.ReadCloser, 
 	}{rd, src}, nil
 }
 
-// Loop runs the nightly backup at the configured hour until ctx ends.
+// Loop starts scheduled runs until ctx ends: Passify's own at its hour,
+// and each app policy at its hour.
 func (m *Manager) Loop(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -548,38 +783,74 @@ func (m *Manager) Loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if m.due(ctx, now) {
-				if _, err := m.Start("schedule"); err != nil && !errors.Is(err, ErrBusy) {
+			if m.systemDue(ctx, now) {
+				if _, err := m.Start(System, "schedule", nil); err != nil && !errors.Is(err, ErrBusy) {
 					m.log.Error("scheduled backup", "err", err)
+				}
+			}
+			if due := m.appsDue(ctx, now); len(due) > 0 {
+				if _, err := m.Start(Apps, "schedule", due); err != nil && !errors.Is(err, ErrBusy) {
+					m.log.Error("scheduled app backup", "err", err)
 				}
 			}
 		}
 	}
 }
 
-// due says whether the nightly run should start: it is the configured hour
-// (server time) and no scheduled run started today.
-func (m *Manager) due(ctx context.Context, now time.Time) bool {
-	cfg, err := m.Config(ctx)
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.In(a.Location()).Date()
+	return ay == by && am == bm && ad == bd
+}
+
+// systemDue: the configured hour, and no scheduled system run yet today.
+func (m *Manager) systemDue(ctx context.Context, now time.Time) bool {
+	cfg, err := m.SystemConfig(ctx)
 	if err != nil || !cfg.Enabled || now.Hour() != cfg.Hour {
 		return false
 	}
-	runs, err := m.loadRuns(ctx)
+	runs, err := m.loadRuns(ctx, System)
 	if err != nil {
 		return false
 	}
-	y, mo, d := now.Date()
 	for _, r := range runs {
-		if r.Trigger != "schedule" {
-			continue
-		}
-		ly, lmo, ld := r.StartedAt.In(now.Location()).Date()
-		if ly == y && lmo == mo && ld == d {
+		if r.Trigger == "schedule" && sameDay(now, r.StartedAt) {
 			return false
 		}
 	}
 	return true
 }
 
-// Dir is where runs are kept on this server.
-func (m *Manager) Dir() string { return filepath.Join(m.dataDir, "backups") }
+// appsDue lists the services whose policy hour it is and that had no
+// scheduled backup today.
+func (m *Manager) appsDue(ctx context.Context, now time.Time) []string {
+	cfg, err := m.AppConfig(ctx)
+	if err != nil {
+		return nil
+	}
+	runs, err := m.loadRuns(ctx, Apps)
+	if err != nil {
+		return nil
+	}
+	var due []string
+	for _, p := range cfg.Policies {
+		if !p.Enabled || p.Hour != now.Hour() {
+			continue
+		}
+		done := false
+		for _, r := range runs {
+			if r.Trigger != "schedule" || !sameDay(now, r.StartedAt) {
+				continue
+			}
+			for _, it := range r.Items {
+				if it.ServiceID == p.ServiceID {
+					done = true
+				}
+			}
+		}
+		if !done {
+			due = append(due, p.ServiceID)
+		}
+	}
+	return due
+}
