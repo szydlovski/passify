@@ -174,7 +174,8 @@ table.t { width: 100%; border-collapse: collapse; }
 .step-mark { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; flex: none; }
 
 .op-row { border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; background: var(--surface); display: flex; flex-direction: column; gap: 5px; color: inherit; }
-a.op-row:hover { border-color: var(--line-2); background: var(--surface-2); color: inherit; }
+a.op-row:hover, button.op-row:hover { border-color: var(--line-2); background: var(--surface-2); color: inherit; }
+button.op-row { font: inherit; text-align: left; cursor: pointer; width: 100%; }
 .op-progress { border: 1px solid var(--line-2); border-radius: 10px; padding: 11px 14px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; color: inherit; }
 a.op-progress:hover { background: var(--surface-2); color: inherit; }
 .op-progress .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; white-space: nowrap; }

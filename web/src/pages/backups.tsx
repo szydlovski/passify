@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as BackupsInfo, type S3Config, type S3View } from "../api";
+import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as BackupsInfo, } from "../api";
+import { StorageField } from "../storage";
 import { bytes } from "../metrics";
-import { ago, Crumbs, describeError, Dialog, Icon, Sheet, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, describeError, Dialog, Icon, Sheet, useToast } from "../ui";
 
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
 //   - Client apps: only the databases and volumes you pick, per service.
-// Both are encrypted with the backup key and kept here and/or in S3.
+// Both are encrypted with the backup key and kept here and/or in a storage location (S3).
 export function Backups() {
   const [sheet, setSheet] = useState<null | "system" | "apps" | "key">(null);
   const q = useQuery({
@@ -61,7 +62,7 @@ function JobList({ info, onSettings }: { info: BackupsInfo; onSettings: (s: "sys
         <tbody>
           <tr className="row-link" onClick={() => onSettings("system")}>
             <td><div className="svc-name">Passify</div><div className="svc-sub">Its database, master key and token</div></td>
-            <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.s3 ? " · S3" : ""}</td>
+            <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.storage ? " · " + info.system.storage.name : ""}</td>
             <td>{lastSys ? <><RunState r={lastSys} /> <span className="muted">{ago(lastSys.startedAt)}</span></> : <span className="faint">—</span>}</td>
             <td className="muted">{lastSys ? bytes(sizeOf(lastSys)) : ""}</td>
             <td style={{ textAlign: "right" }}><Section kind="system" info={info} compact /></td>
@@ -95,14 +96,12 @@ function SettingsSheets({ which, info, onClose }: { which: "system" | "apps" | "
     <Sheet title="Passify backup" wide onClose={onClose}>
       <div className="muted" style={{ fontSize: 13 }}>Passify's own state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it.</div>
       <SystemSchedule info={info} />
-      <S3Card kind="system" info={info} />
     </Sheet>
   );
   if (which === "apps") return (
     <Sheet title="App backup storage" wide onClose={onClose}>
       <div className="muted" style={{ fontSize: 13 }}>Where service backups go. What each service backs up, and when, is set on its Backups tab.</div>
       <AppDestination info={info} />
-      <S3Card kind="apps" info={info} />
     </Sheet>
   );
   return <Sheet title="Backup key" onClose={onClose}><KeyCard /></Sheet>;
@@ -201,7 +200,7 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
                 {r.state === "failed" && r.items.length === 0 && <div className="bad-text" style={{ fontSize: 12 }}>{r.error}</div>}
               </td>
               <td style={{ verticalAlign: "top", fontSize: 13, whiteSpace: "nowrap" }} className="muted">
-                {[r.local && "this server", r.offsite && r.items.some((i) => i.uploaded) && "S3"].filter(Boolean).join(" + ") || "gone"}
+                {[r.local && "this server", r.offsite && r.items.some((i) => i.uploaded) && "bucket"].filter(Boolean).join(" + ") || "gone"}
               </td>
             </tr>
           ))}
@@ -340,9 +339,6 @@ function RestoreVolume({ run, item, onClose }: { run: BackupRun; item: BackupIte
   );
 }
 
-const keepS3 = (s3?: S3View): S3Config | null =>
-  s3 ? { endpoint: s3.endpoint, region: s3.region, bucket: s3.bucket, prefix: s3.prefix, accessKeyId: s3.accessKeyId } : null;
-
 function SystemSchedule({ info }: { info: BackupsInfo }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -351,14 +347,14 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
   const [hour, setHour] = useState(s.hour);
   const [keepLocal, setKeepLocal] = useState(s.keepLocal);
   const [keepDays, setKeepDays] = useState(s.keepDays);
+  const [storage, setStorage] = useState(s.storage?.id ?? "");
   const [saving, setSaving] = useState(false);
-  const dirty = enabled !== s.enabled || hour !== s.hour || keepLocal !== s.keepLocal || keepDays !== s.keepDays;
+  const dirty = enabled !== s.enabled || hour !== s.hour || keepLocal !== s.keepLocal || keepDays !== s.keepDays || storage !== (s.storage?.id ?? "");
   const save = async () => {
     setSaving(true);
     try {
-      // The S3 destination stays as it is: a blank secret keeps the stored one.
-      qc.setQueryData(["backups"], await api.setSystemBackups({ enabled, hour, keepLocal, keepDays, s3: keepS3(s.s3) }));
-      toast({ title: "Schedule saved" });
+      qc.setQueryData(["backups"], await api.setSystemBackups({ enabled, hour, keepLocal, keepDays, storage }));
+      toast({ title: "Saved" });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
     } finally {
@@ -371,7 +367,7 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
         <div>
           <div className="card-title">Schedule</div>
           <div className="muted" style={{ fontSize: 13 }}>
-            A copy always stays on this server, as a best effort against a broken setup. Add S3 storage below so it also survives losing the server.
+            A copy always stays on this server, as a best effort against a broken setup. Copy it to a storage location so it also survives losing the server.
           </div>
         </div>
         <span className={"pill " + (s.enabled ? "ok" : "warn")}>{s.enabled ? "nightly" : "off"}</span>
@@ -381,8 +377,11 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
         <HourField value={hour} onChange={setHour} />
         <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
           <input className="input" type="number" min={1} max={30} value={keepLocal} onChange={(e) => setKeepLocal(+e.target.value)} /></label>
-        <label className="field" style={{ width: 150 }}><span>Days kept in S3</span>
-          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>
+      </div>
+      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+        <StorageField value={storage} onChange={setStorage} />
+        {storage && <label className="field" style={{ width: 150 }}><span>Days kept there</span>
+          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>}
         <button type="button" className="btn primary" style={{ flex: "0 0 auto" }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
       </div>
     </div>
@@ -458,12 +457,13 @@ function AppDestination({ info }: { info: BackupsInfo }) {
   const [local, setLocal] = useState(a.local);
   const [keepLocal, setKeepLocal] = useState(a.keepLocal);
   const [keepDays, setKeepDays] = useState(a.keepDays);
+  const [storage, setStorage] = useState(a.storage?.id ?? "");
   const [saving, setSaving] = useState(false);
-  const dirty = local !== a.local || keepLocal !== a.keepLocal || keepDays !== a.keepDays;
+  const dirty = local !== a.local || keepLocal !== a.keepLocal || keepDays !== a.keepDays || storage !== (a.storage?.id ?? "");
   const save = async () => {
     setSaving(true);
     try {
-      qc.setQueryData(["backups"], await api.setAppBackups({ local, keepLocal, keepDays, s3: keepS3(a.s3) }));
+      qc.setQueryData(["backups"], await api.setAppBackups({ local: local || !storage, keepLocal, keepDays, storage }));
       toast({ title: "Saved" });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
@@ -476,143 +476,22 @@ function AppDestination({ info }: { info: BackupsInfo }) {
       <div className="card-head">
         <div>
           <div className="card-title">Where app backups go</div>
-          <div className="muted" style={{ fontSize: 13 }}>On this server, in S3, or both. Without a local copy, files are only staged here for the upload.</div>
+          <div className="muted" style={{ fontSize: 13 }}>On this server, in a storage location, or both. Without a local copy, files are only staged here for the upload.</div>
         </div>
       </div>
       <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
-        <label className="check" style={{ height: 38 }} title={!a.s3 ? "Add S3 storage first" : undefined}>
-          <input type="checkbox" checked={local} disabled={!a.s3 && local} onChange={(e) => setLocal(e.target.checked)} /> Keep copies on this server
+        <StorageField value={storage} onChange={setStorage} />
+        {storage && <label className="field" style={{ width: 150 }}><span>Days kept there</span>
+          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>}
+      </div>
+      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+        <label className="check" style={{ height: 38 }} title={!storage ? "Pick a storage location first" : undefined}>
+          <input type="checkbox" checked={local || !storage} disabled={!storage} onChange={(e) => setLocal(e.target.checked)} /> Keep copies on this server
         </label>
-        {local && <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
+        {(local || !storage) && <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
           <input className="input" type="number" min={1} max={30} value={keepLocal} onChange={(e) => setKeepLocal(+e.target.value)} /></label>}
-        <label className="field" style={{ width: 150 }}><span>Days kept in S3</span>
-          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>
         <button type="button" className="btn primary" style={{ flex: "0 0 auto" }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
       </div>
-    </div>
-  );
-}
-
-function S3Card({ kind, info }: { kind: BackupKind; info: BackupsInfo }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const ask = useConfirm();
-  const cur = sys(info, kind).s3;
-  const other = kind === "system" ? info.apps.s3 : info.system.s3;
-  const [editing, setEditing] = useState(!cur);
-  const [open, setOpen] = useState(false);
-  const blank = (s?: S3View): S3Config => ({
-    endpoint: s?.endpoint ?? "", region: s?.region ?? "auto", bucket: s?.bucket ?? "", prefix: s?.prefix ?? "passify/",
-    accessKeyId: s?.accessKeyId ?? "", secretAccessKey: "",
-  });
-  const [f, setF] = useState<S3Config>(blank(cur));
-  const [busy, setBusy] = useState<"" | "test" | "save">("");
-  const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
-  const keepSecret = !!cur?.hasSecret && f.accessKeyId === cur.accessKeyId;
-  const ready = f.endpoint && f.bucket && f.accessKeyId && (f.secretAccessKey || keepSecret);
-  const set = (k: keyof S3Config) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value.trim() });
-  const put = (s3: S3Config | null) =>
-    kind === "system"
-      ? api.setSystemBackups({ enabled: info.system.enabled, hour: info.system.hour, keepLocal: info.system.keepLocal, keepDays: info.system.keepDays, s3 })
-      : api.setAppBackups({ local: s3 ? info.apps.local : true, keepLocal: info.apps.keepLocal, keepDays: info.apps.keepDays, s3 });
-  const test = async () => {
-    setBusy("test");
-    setErr(null);
-    try {
-      await api.testBackupS3(kind, f);
-      toast({ title: "The bucket accepts backups" });
-    } catch (e) {
-      setErr(describeError(e));
-    } finally {
-      setBusy("");
-    }
-  };
-  const save = async () => {
-    setBusy("save");
-    setErr(null);
-    try {
-      await api.testBackupS3(kind, f);
-      qc.setQueryData(["backups"], await put(f));
-      toast({ title: "S3 storage saved", body: "The next run uploads there. Run one now to check." });
-      setEditing(false);
-      setOpen(false);
-    } catch (e) {
-      setErr(describeError(e));
-    } finally {
-      setBusy("");
-    }
-  };
-  const remove = async () => {
-    const ok = await ask({
-      title: "Stop copying these backups off this server?", danger: true, confirmLabel: "Remove", busyLabel: "Removing",
-      body: <>Backups stay on this server only, so losing the server loses them too. Files already in the bucket are left alone.</>,
-      run: async () => { qc.setQueryData(["backups"], await put(null)); },
-    });
-    if (ok) setEditing(true);
-  };
-  const what = kind === "system" ? "Passify's backups" : "app backups";
-  return (
-    <div className="card card-pad">
-      <div className="card-head">
-        <div>
-          <div className="card-title">S3 storage for {what}</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Any S3-compatible storage: Cloudflare R2, Backblaze B2, AWS S3, or RustFS/MinIO on another machine. Use a key that can only write to this bucket.
-            The same bucket works for both; files go under <span className="mono">{kind}/</span>.
-          </div>
-        </div>
-        {cur ? <span className="pill ok">on</span> : <span className="pill warn">not set</span>}
-      </div>
-      {!editing && cur ? (
-        <>
-          <dl className="kv">
-            <div><dt>Endpoint</dt><dd className="mono">{cur.endpoint}</dd></div>
-            <div><dt>Bucket</dt><dd className="mono">{cur.bucket}/{cur.prefix}{kind}/</dd></div>
-            <div><dt>Region</dt><dd className="mono">{cur.region || "us-east-1"}</dd></div>
-            <div><dt>Access key</dt><dd className="mono">{cur.accessKeyId}</dd></div>
-          </dl>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn" onClick={() => { setEditing(true); setOpen(true); }}>Edit</button>
-            <button type="button" className="btn danger" onClick={remove}>Remove…</button>
-          </div>
-        </>
-      ) : !open ? (
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn" onClick={() => setOpen(true)}>Set up S3…</button>
-          {other && (
-            <button type="button" className="btn" onClick={() => { setF(blank(other)); setOpen(true); }}>
-              Use the same bucket as {kind === "system" ? "app backups" : "Passify's backups"}
-            </button>
-          )}
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div className="row">
-            <label className="field" style={{ flex: 2 }}><span>Endpoint</span>
-              <input className="input mono" value={f.endpoint} onChange={set("endpoint")} placeholder="https://<account>.r2.cloudflarestorage.com" /></label>
-            <label className="field" style={{ flex: 1 }}><span>Region</span>
-              <input className="input mono" value={f.region} onChange={set("region")} placeholder="auto" /></label>
-          </div>
-          <div className="row">
-            <label className="field" style={{ flex: 1 }}><span>Bucket</span>
-              <input className="input mono" value={f.bucket} onChange={set("bucket")} /></label>
-            <label className="field" style={{ flex: 1 }}><span>Folder</span>
-              <input className="input mono" value={f.prefix} onChange={set("prefix")} placeholder="passify/" /></label>
-          </div>
-          <div className="row">
-            <label className="field" style={{ flex: 1 }}><span>Access key ID</span>
-              <input className="input mono" value={f.accessKeyId} onChange={set("accessKeyId")} /></label>
-            <label className="field" style={{ flex: 1 }}><span>Secret access key</span>
-              <input className="input mono" type="password" autoComplete="off" value={f.secretAccessKey} onChange={set("secretAccessKey")} placeholder={keepSecret ? "unchanged" : ""} /></label>
-          </div>
-          {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn primary" disabled={!ready || !!busy} onClick={save}>{busy === "save" ? <><span className="spinner" /> Checking…</> : "Check and save"}</button>
-            <button type="button" className="btn" disabled={!ready || !!busy} onClick={test}>{busy === "test" ? <><span className="spinner" /> Testing…</> : "Test"}</button>
-            <button type="button" className="btn" onClick={() => { setEditing(!cur); setOpen(false); setErr(null); setF(blank(cur)); }} disabled={!!busy}>Cancel</button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -663,7 +542,7 @@ function RestoreHelp() {
         <div>1. Install Passify with <span className="mono">install.sh</span>, then <span className="mono">sudo systemctl stop passify</span>.</div>
         <div>2. Download <span className="mono">system/&lt;run&gt;/data.tar.gz.pfyb</span> from the bucket and put the backup key in a file.</div>
         <div>3. <span className="mono">sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data</span>, then start Passify.</div>
-        <div>4. Add the same S3 storage for app backups, deploy each service, then restore its databases and volumes here with “Restore…”. Any file decrypts with <span className="mono">passifyd backup decrypt</span>.</div>
+        <div>4. Storage locations come back with it. Deploy each service, then restore its databases and volumes here with “Restore…”. Any file decrypts with <span className="mono">passifyd backup decrypt</span>.</div>
       </div>
     </div>
   );

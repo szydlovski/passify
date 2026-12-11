@@ -189,7 +189,9 @@ export interface BackupRun {
   items: BackupItem[]; error?: string; offsite: boolean; local: boolean;
 }
 export type S3View = Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
-export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; s3?: S3View }
+export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; storage?: { id: string; name: string } }
+export type StorageInput = S3Config & { name: string };
+export type StorageLocation = S3View & { id: string; name: string; usedBy: BackupKind[] };
 export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[] }
 export interface Backups {
   system: BackupDestination & { enabled: boolean; hour: number; running?: string; runs: BackupRun[]; warning?: string };
@@ -263,11 +265,14 @@ export const api = {
   authorizeInfo: (q: URLSearchParams) => call<AuthorizeInfo>("GET", "/oauth/authorize?" + q.toString()),
   authorize: (body: AuthorizeRequest) => call<{ redirect: string }>("POST", "/oauth/authorize", body),
   backups: () => call<Backups>("GET", "/backups"),
-  setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/system", body),
-  setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/apps", body),
+  setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/system", body),
+  setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/apps", body),
   setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[] }) =>
     call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
-  testBackupS3: (kind: BackupKind, s3: S3Config) => call<{ ok: boolean }>("POST", "/backups/test-s3", { kind, ...s3 }),
+  storage: () => call<{ locations: StorageLocation[] }>("GET", "/storage"),
+  saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),
+  testStorage: (body: StorageInput & { id?: string }) => call<{ ok: boolean }>("POST", "/storage/test", body),
+  deleteStorage: (id: string) => call<void>("DELETE", `/storage/${id}`),
   runBackup: (kind: BackupKind, services?: string[]) => call<BackupRun>("POST", "/backups/run", { kind, services }),
   backupKey: () => call<{ backupKey: string }>("GET", "/backups/key"),
   restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>

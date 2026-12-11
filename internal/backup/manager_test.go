@@ -158,6 +158,16 @@ var testS3 = func(url string) *S3Config {
 	return &S3Config{Endpoint: url, Bucket: "b", Prefix: "passify", AccessKeyID: "key", SecretAccessKey: "s"}
 }
 
+// testStorage saves a storage location for the fake S3 and returns its id.
+func testStorage(t *testing.T, m *Manager, url string) string {
+	t.Helper()
+	l, err := m.SaveLocation(context.Background(), Location{Name: "fake", S3Config: *testS3(url)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.ID
+}
+
 // The whole path for Passify itself: back up, lose the server, restore the
 // data directory from the off-server copy with nothing but the backup key,
 // and read the sealed secrets again. No app data is in it.
@@ -166,7 +176,7 @@ func TestSystemBackupAndRestore(t *testing.T) {
 	f, srv := newFakeS3(t)
 	ctx := context.Background()
 	cfg := DefaultSystemConfig()
-	cfg.S3 = testS3(srv.URL)
+	cfg.Storage = testStorage(t, e.m, srv.URL)
 	if _, err := e.m.SetSystemConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -256,10 +266,10 @@ func TestAppBackupsAreOptIn(t *testing.T) {
 	if _, err := e.m.RunNow(ctx, Apps, "test", nil); err == nil || !strings.Contains(err.Error(), "nothing to back up") {
 		t.Fatalf("ran with no policies: %v", err)
 	}
-	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false, S3: nil}); err == nil {
+	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false}); err == nil {
 		t.Fatal("accepted a destination that keeps nothing")
 	}
-	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false, S3: testS3(srv.URL)}); err != nil {
+	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false, Storage: testStorage(t, e.m, srv.URL)}); err != nil {
 		t.Fatal(err)
 	}
 	// Only what the service has can be chosen; Postgres' raw volume can't.

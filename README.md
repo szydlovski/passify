@@ -61,19 +61,21 @@ use the panel (or an explicit "anyone the provider lets in").
 
 **Backups** (Backups page) are two separate systems with the same pattern.
 Both encrypt each file with the key in `data/backup.key`, read it back to
-check it, and keep it on this server and/or in S3-compatible storage (R2, B2,
-AWS, RustFS). **Copy the backup key off the server** (Backups → Show key):
+check it, and keep it on this server and/or in a storage location: an
+S3-compatible bucket (R2, B2, AWS, RustFS) added once under Settings →
+Integrations → Storage and picked by each system. Both may share one bucket
+(files go under `<prefix>system/` and `<prefix>apps/`). **Copy the backup key off the server** (Backups → Show key):
 without it the backups can't be read.
 
 - **Passify itself**, automatic: every night (03:00 server time by default)
   a consistent copy of its data directory (`passify.db` via SQLite's
   `VACUUM INTO`, `master.key`, `api-token`, …). The last 3 runs stay in
-  `data/backups/system/` as a best effort; add S3 storage so they survive
+  `data/backups/system/` as a best effort; pick a storage location so they survive
   losing the server (14 days by default). No app data is in it.
 - **Client apps**, opt-in: nothing is backed up until you pick, per service,
   which databases (`pg_dump`, `mysqldump`, `mongodump`; Redis as its volume) and named volumes (a tar of the
   volume) to keep and at what hour. Large volumes you don't need stay out.
-  They go to `data/backups/apps/`, S3, or both, with their own settings.
+  They go to `data/backups/apps/`, a storage location, or both, with their own settings.
 
 Restoring:
 

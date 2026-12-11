@@ -5,6 +5,7 @@ import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord
 import { Crumbs, describeError, Dialog, Icon, SectionLayout, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
+import { StorageCard } from "../storage";
 
 const sections = [
   { id: "integrations", label: "Integrations", icon: "plug" },
@@ -42,6 +43,7 @@ export function Settings() {
       {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
       <DNSCard />
       <TunnelCard />
+      <StorageCard />
     </>,
     "sign-in": <>
       <SignInCard />

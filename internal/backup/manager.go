@@ -33,7 +33,7 @@ import (
 //     when; a service with hundreds of GB of files stays out unless asked.
 //
 // Each has its own destination, history and files (data/backups/<kind>/
-// on this server, <prefix><kind>/ in S3).
+// on this server, <prefix><kind>/ in its storage location, see storage.go).
 
 // Kind is which backup system a run belongs to.
 type Kind string
@@ -63,10 +63,12 @@ const maxRuns = 60
 
 // Destination is where a backup system keeps its files.
 type Destination struct {
-	Local     bool      `json:"local"`     // keep copies on this server
-	KeepLocal int       `json:"keepLocal"` // runs kept on this server
-	KeepDays  int       `json:"keepDays"`  // days kept in S3
-	S3        *S3Config `json:"s3,omitempty"`
+	Local     bool   `json:"local"`             // keep copies on this server
+	KeepLocal int    `json:"keepLocal"`         // runs kept on this server
+	KeepDays  int    `json:"keepDays"`          // days kept in S3
+	Storage   string `json:"storage,omitempty"` // storage location id; "" keeps files here only
+	// S3 is the storage location's settings, filled in when a run needs them.
+	S3 *S3Config `json:"-"`
 }
 
 func (d *Destination) normalize() {
@@ -162,6 +164,10 @@ type Manager struct {
 
 	mu      sync.Mutex
 	running map[Kind]string
+
+	storeMu   sync.Mutex // storage location changes
+	migrateMu sync.Mutex
+	migrated  bool
 }
 
 // New loads (or creates) the backup key in dataDir.
@@ -194,6 +200,9 @@ func (m *Manager) load(ctx context.Context, key string, into any) (bool, error) 
 
 func (m *Manager) SystemConfig(ctx context.Context) (SystemConfig, error) {
 	c := DefaultSystemConfig()
+	if err := m.migrateStorage(ctx); err != nil {
+		return c, err
+	}
 	_, err := m.load(ctx, System.configKey(), &c)
 	if c.Hour < 0 || c.Hour > 23 {
 		c.Hour = 3
@@ -205,6 +214,9 @@ func (m *Manager) SystemConfig(ctx context.Context) (SystemConfig, error) {
 
 func (m *Manager) AppConfig(ctx context.Context) (AppConfig, error) {
 	c := DefaultAppConfig()
+	if err := m.migrateStorage(ctx); err != nil {
+		return c, err
+	}
 	_, err := m.load(ctx, Apps.configKey(), &c)
 	c.normalize()
 	if c.Policies == nil {
@@ -213,13 +225,33 @@ func (m *Manager) AppConfig(ctx context.Context) (AppConfig, error) {
 	return c, err
 }
 
+// destination is where a system's files go, with the location's S3
+// settings filled in.
 func (m *Manager) destination(ctx context.Context, k Kind) (Destination, error) {
+	var d Destination
 	if k == System {
 		c, err := m.SystemConfig(ctx)
-		return c.Destination, err
+		if err != nil {
+			return d, err
+		}
+		d = c.Destination
+	} else {
+		c, err := m.AppConfig(ctx)
+		if err != nil {
+			return d, err
+		}
+		d = c.Destination
 	}
-	c, err := m.AppConfig(ctx)
-	return c.Destination, err
+	return d, m.resolve(ctx, &d)
+}
+
+// checkStorage reports a storage id that names no location.
+func (m *Manager) checkStorage(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	_, err := m.Location(ctx, id)
+	return err
 }
 
 // prepareS3 cleans up an S3 config; a blank secret keeps old's.
@@ -241,13 +273,12 @@ func prepareS3(c *S3Config, old *S3Config) error {
 	return c.Validate()
 }
 
-// SetSystemConfig saves c. An S3 secret left blank keeps the stored one.
+// SetSystemConfig saves c.
 func (m *Manager) SetSystemConfig(ctx context.Context, c SystemConfig) (SystemConfig, error) {
 	if c.Hour < 0 || c.Hour > 23 {
 		return c, errors.New("hour must be 0–23")
 	}
-	old, _ := m.SystemConfig(ctx)
-	if err := prepareS3(c.S3, old.S3); err != nil {
+	if err := m.checkStorage(ctx, c.Storage); err != nil {
 		return c, err
 	}
 	c.Local = true
@@ -262,12 +293,12 @@ func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConf
 	if err != nil {
 		return c, err
 	}
-	if err := prepareS3(d.S3, c.S3); err != nil {
+	if err := m.checkStorage(ctx, d.Storage); err != nil {
 		return c, err
 	}
 	d.normalize()
-	if !d.Local && d.S3 == nil {
-		return c, errors.New("keep app backups on this server, in S3, or both")
+	if !d.Local && d.Storage == "" {
+		return c, errors.New("keep app backups on this server, in a storage location, or both")
 	}
 	c.Destination = d
 	return c, m.saveApps(ctx, c)

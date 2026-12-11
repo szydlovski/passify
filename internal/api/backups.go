@@ -20,9 +20,11 @@ import (
 // Backups come in two separate systems (see internal/backup):
 //
 //   - "system": Passify itself (its data directory), nightly by default,
-//     kept here and, once set, in S3.
+//     kept here and, once set, in a storage location.
 //   - "apps": client apps' databases and volumes, only those a service's
-//     policy names, each on its own schedule, here and/or in S3.
+//     policy names, each on its own schedule, here and/or in a location.
+//
+// Storage locations (S3 buckets) are defined once under /api/v1/storage.
 
 type s3View struct {
 	Endpoint    string `json:"endpoint"`
@@ -41,15 +43,27 @@ func viewS3(c *backup.S3Config) *s3View {
 		AccessKeyID: c.AccessKeyID, HasSecret: c.SecretAccessKey != ""}
 }
 
-type destinationView struct {
-	Local     bool    `json:"local"`
-	KeepLocal int     `json:"keepLocal"`
-	KeepDays  int     `json:"keepDays"`
-	S3        *s3View `json:"s3,omitempty"`
+type storageRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
-func viewDest(d backup.Destination) destinationView {
-	return destinationView{Local: d.Local, KeepLocal: d.KeepLocal, KeepDays: d.KeepDays, S3: viewS3(d.S3)}
+type destinationView struct {
+	Local     bool        `json:"local"`
+	KeepLocal int         `json:"keepLocal"`
+	KeepDays  int         `json:"keepDays"`
+	Storage   *storageRef `json:"storage,omitempty"`
+}
+
+func (s *Server) viewDest(ctx context.Context, d backup.Destination) destinationView {
+	v := destinationView{Local: d.Local, KeepLocal: d.KeepLocal, KeepDays: d.KeepDays}
+	if d.Storage != "" {
+		v.Storage = &storageRef{ID: d.Storage, Name: "(missing)"}
+		if l, err := s.backups.Location(ctx, d.Storage); err == nil {
+			v.Storage.Name = l.Name
+		}
+	}
+	return v
 }
 
 type systemBackupsView struct {
@@ -109,13 +123,13 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 	if err != nil {
 		return v, err
 	}
-	v.System = systemBackupsView{Enabled: sys.Enabled, Hour: sys.Hour, destinationView: viewDest(sys.Destination),
+	v.System = systemBackupsView{Enabled: sys.Enabled, Hour: sys.Hour, destinationView: s.viewDest(ctx, sys.Destination),
 		Running: s.backups.Running(backup.System), Runs: sysRuns}
 	switch {
 	case !sys.Enabled:
 		v.System.Warning = "nightly backups of Passify are off"
-	case sys.S3 == nil:
-		v.System.Warning = "Passify's backups stay on this server only; add S3 storage so they survive losing it"
+	case sys.Storage == "":
+		v.System.Warning = "Passify's backups stay on this server only; pick a storage location so they survive losing it"
 	}
 
 	apps, err := s.backups.AppConfig(ctx)
@@ -126,7 +140,7 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 	if err != nil {
 		return v, err
 	}
-	v.Apps = appBackupsView{destinationView: viewDest(apps.Destination), Services: []appServiceView{},
+	v.Apps = appBackupsView{destinationView: s.viewDest(ctx, apps.Destination), Services: []appServiceView{},
 		Running: s.backups.Running(backup.Apps), Runs: appRuns}
 	svcs, err := s.st.Services(ctx, store.ServiceFilter{})
 	if err != nil {
@@ -152,8 +166,8 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 		}
 		v.Apps.Services = append(v.Apps.Services, a)
 	}
-	if len(apps.Policies) > 0 && apps.S3 == nil {
-		v.Apps.Warning = "app backups stay on this server only; add S3 storage so they survive losing it"
+	if len(apps.Policies) > 0 && apps.Storage == "" {
+		v.Apps.Warning = "app backups stay on this server only; pick a storage location so they survive losing it"
 	}
 	return v, nil
 }
@@ -171,34 +185,34 @@ func (s *Server) getBackups(w http.ResponseWriter, r *http.Request) error {
 }
 
 // putSystemBackups: PUT /api/v1/backups/system
-// {"enabled","hour","keepLocal","keepDays","s3"}. "s3": null removes the
-// destination; a blank secretAccessKey keeps the stored one.
+// {"enabled","hour","keepLocal","keepDays","storage"}; storage is a
+// location id, "" for this server only.
 func (s *Server) putSystemBackups(w http.ResponseWriter, r *http.Request) error {
 	if err := s.backupsOff(); err != nil {
 		return err
 	}
 	var req struct {
-		Enabled   bool             `json:"enabled"`
-		Hour      int              `json:"hour"`
-		KeepLocal int              `json:"keepLocal"`
-		KeepDays  int              `json:"keepDays"`
-		S3        *backup.S3Config `json:"s3"`
+		Enabled   bool   `json:"enabled"`
+		Hour      int    `json:"hour"`
+		KeepLocal int    `json:"keepLocal"`
+		KeepDays  int    `json:"keepDays"`
+		Storage   string `json:"storage"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
 	_, err := s.backups.SetSystemConfig(r.Context(), backup.SystemConfig{Enabled: req.Enabled, Hour: req.Hour,
-		Destination: backup.Destination{Local: true, KeepLocal: req.KeepLocal, KeepDays: req.KeepDays, S3: req.S3}})
+		Destination: backup.Destination{Local: true, KeepLocal: req.KeepLocal, KeepDays: req.KeepDays, Storage: req.Storage}})
 	if err != nil {
 		return errf(400, "invalid", "", "%s", err)
 	}
-	s.log.Info("Passify backup settings saved", "by", actor(r), "offsite", req.S3 != nil)
+	s.log.Info("Passify backup settings saved", "by", actor(r), "storage", req.Storage)
 	s.notify("backups")
 	return s.getBackups(w, r)
 }
 
 // putAppBackups sets where app backups go: PUT /api/v1/backups/apps
-// {"local","keepLocal","keepDays","s3"}.
+// {"local","keepLocal","keepDays","storage"}.
 func (s *Server) putAppBackups(w http.ResponseWriter, r *http.Request) error {
 	if err := s.backupsOff(); err != nil {
 		return err
@@ -210,7 +224,7 @@ func (s *Server) putAppBackups(w http.ResponseWriter, r *http.Request) error {
 	if _, err := s.backups.SetAppDestination(r.Context(), req); err != nil {
 		return errf(400, "invalid", "", "%s", err)
 	}
-	s.log.Info("app backup destination saved", "by", actor(r), "local", req.Local, "offsite", req.S3 != nil)
+	s.log.Info("app backup destination saved", "by", actor(r), "local", req.Local, "storage", req.Storage)
 	s.notify("backups")
 	return s.getBackups(w, r)
 }
@@ -238,46 +252,6 @@ func (s *Server) putBackupPolicy(w http.ResponseWriter, r *http.Request) error {
 		"databases", len(req.Databases), "volumes", len(req.Volumes), "enabled", req.Enabled)
 	s.notify("backups")
 	return s.getBackups(w, r)
-}
-
-// testBackupS3 uploads, lists and deletes a small file:
-// POST /api/v1/backups/test-s3 {"kind", ...s3 config}; a blank secret uses
-// the one stored for that kind.
-func (s *Server) testBackupS3(w http.ResponseWriter, r *http.Request) error {
-	if err := s.backupsOff(); err != nil {
-		return err
-	}
-	var c struct {
-		Kind string `json:"kind"`
-		backup.S3Config
-	}
-	if err := readJSON(r, &c); err != nil {
-		return err
-	}
-	if c.SecretAccessKey == "" {
-		var stored *backup.S3Config
-		if c.Kind == string(backup.Apps) {
-			if cfg, err := s.backups.AppConfig(r.Context()); err == nil {
-				stored = cfg.S3
-			}
-		} else if cfg, err := s.backups.SystemConfig(r.Context()); err == nil {
-			stored = cfg.S3
-		}
-		if stored != nil && stored.AccessKeyID == strings.TrimSpace(c.AccessKeyID) {
-			c.SecretAccessKey = stored.SecretAccessKey
-		}
-	}
-	cfg := c.S3Config
-	cfg.Endpoint = strings.TrimSuffix(strings.TrimSpace(cfg.Endpoint), "/")
-	cfg.Prefix = strings.TrimLeft(strings.TrimSpace(cfg.Prefix), "/")
-	if cfg.Prefix != "" && !strings.HasSuffix(cfg.Prefix, "/") {
-		cfg.Prefix += "/"
-	}
-	if err := s.backups.TestS3(r.Context(), cfg); err != nil {
-		return errf(400, "s3_failed", "check the endpoint, bucket, region and that the key may write to the bucket", "%s", err)
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
-	return nil
 }
 
 // runBackup starts a backup now: POST /api/v1/backups/run
