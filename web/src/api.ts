@@ -148,8 +148,33 @@ export interface DNSOverview { connections: DNSConnection[]; address: { ipv4: st
 export interface Session { signedIn: boolean; methods: string[]; user?: string; provider?: { name: string; issuer: string } }
 export interface OIDCInfo {
   configured: boolean; name?: string; issuer?: string; clientId?: string; hasSecret: boolean; groups: string[];
-  redirectUri: string; signedInAs?: string;
+  allowAnyone: boolean; redirectUri: string; signedInAs?: string; warning?: string;
 }
+export interface PanelSession {
+  id: string; who: string; method: "password" | "token" | "oidc"; ip: string; userAgent: string;
+  createdAt: string; lastSeen: string; expiresAt: string; current: boolean;
+}
+export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
+export interface BackupItem {
+  kind: "data" | "postgres"; name: string; serviceId?: string; service?: string; database?: string;
+  size: number; verified: boolean; uploaded: boolean; error?: string;
+}
+export interface BackupRun {
+  id: string; trigger: string; state: "running" | "succeeded" | "failed"; startedAt: string; finishedAt?: string;
+  items: BackupItem[]; error?: string; offsite: boolean; local: boolean;
+}
+export interface Backups {
+  enabled: boolean; hour: number; keepLocal: number; keepDays: number;
+  s3?: Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
+  running?: string; runs: BackupRun[]; warning?: string;
+  postgres: { serviceId: string; service: string; databases: string[] }[];
+}
+export interface AlertSent { kind: string; severity: string; title: string; message: string; link?: string; at: string; error?: string }
+export interface Alerts {
+  ntfyUrl: string; hasNtfyToken: boolean; webhookUrl: string; failedOperations: boolean; diskFreePercent: number;
+  configured: boolean; recent: AlertSent[];
+}
+export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; errors?: string[] }
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public hint?: string, public operationId?: string) {
@@ -184,7 +209,21 @@ export const ref = (s: Pick<Service, "project" | "environment" | "name">) => `${
 export const api = {
   session: () => call<Session>("GET", "/auth/session"),
   oidc: () => call<OIDCInfo>("GET", "/auth/oidc"),
-  setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[] }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
+  setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[]; allowAnyone: boolean }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
+  sessions: () => call<PanelSession[]>("GET", "/auth/sessions"),
+  revokeSession: (id: string) => call<void>("DELETE", `/auth/sessions/${id}`),
+  revokeSessions: (keepCurrent: boolean) => call<{ revoked: number }>("POST", "/auth/sessions/revoke", { keepCurrent }),
+  backups: () => call<Backups>("GET", "/backups"),
+  setBackupConfig: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; s3: S3Config | null }) => call<Backups>("PUT", "/backups/config", body),
+  testBackupS3: (s3: S3Config) => call<{ ok: boolean }>("POST", "/backups/test-s3", s3),
+  runBackup: () => call<BackupRun>("POST", "/backups/run"),
+  backupKey: () => call<{ backupKey: string }>("GET", "/backups/key"),
+  restoreBackup: (body: { run: string; file: string; service: string; database: string; newDatabase: boolean }) =>
+    call<Operation>("POST", "/backups/restore", body, true),
+  alerts: () => call<Alerts>("GET", "/system/alerts"),
+  setAlerts: (body: { ntfyUrl: string; ntfyToken: string; webhookUrl: string; failedOperations: boolean; diskFreePercent: number }) => call<Alerts>("PUT", "/system/alerts", body),
+  testAlert: () => call<{ ok: boolean }>("POST", "/system/alerts/test"),
+  pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   removeOIDC: () => call<OIDCInfo>("DELETE", "/auth/oidc"),
   login: (secret: string) => call<{ signedIn: boolean }>("POST", "/auth/login", { secret }),
   logout: () => call<void>("POST", "/auth/logout"),

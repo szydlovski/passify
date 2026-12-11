@@ -415,3 +415,4 @@ a.chip:hover { color: #fff; }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent, #8ab4ff); cursor: pointer; font: inherit; text-decoration: underline; }
 .linkish:disabled { color: var(--muted); cursor: default; }
 .nav-item.update-item { color: var(--ok); }
+.bad-text { color: var(--bad); }
