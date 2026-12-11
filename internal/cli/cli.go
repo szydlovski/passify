@@ -58,6 +58,21 @@ Everyday:
   vars unset <project> <env> NAME…
   vars require <project> NAME "where the value comes from"
 
+Folders and stack files:
+  link [project]             link this folder to a project (--env, --service, --create)
+  up [folder]                deploy this folder: upload it, apply its passify.json
+                             (or one service guessed from it), follow the deploys
+                             (--project, --env, --plan, --no-wait)
+  run -- <command>           run a local command with a service's variables
+                             (--service name; the linked or only app by default)
+  env pull [file]            write a service's variables to .env (or -)
+  stack export [-o file]     write passify.json from what an environment runs
+  stack link <owner/repo>    make the environment follow the repo's passify.json
+  stack plan|apply [file]    show or apply the linked (or a local) stack file
+  templates                  templates to start from
+  new <template> <project> [NAME=value…]
+                             start a project from a template
+
 Everything else:
   op --list [words]          find an operation in the API catalog
   op <name> [key=value…]     run one (--body JSON or @file, --yes if destructive)
@@ -73,6 +88,10 @@ PASSIFY_TOKEN (an API token) work without login, e.g. in CI.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	a := &app{out: stdout, err: stderr, in: stdin, env: os.Getenv, hc: &http.Client{Timeout: 2 * time.Minute}, poll: time.Second, open: openBrowser}
 	if err := a.main(context.Background(), args); err != nil {
+		var ee *exitError
+		if errors.As(err, &ee) {
+			return ee.code
+		}
 		fmt.Fprintln(stderr, "passify:", err)
 		var ae *mcp.APIError
 		if errors.As(err, &ae) && ae.Status == 401 && a.cfg != nil {
@@ -140,6 +159,18 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdOps(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
+	case "link":
+		return a.cmdLink(ctx, c, rest)
+	case "up":
+		return a.cmdUp(ctx, c, rest)
+	case "env":
+		return a.cmdEnv(ctx, c, rest)
+	case "stack":
+		return a.cmdStack(ctx, c, rest)
+	case "templates":
+		return a.cmdTemplates(ctx, c)
+	case "new":
+		return a.cmdNew(ctx, c, rest)
 	case "op":
 		return a.cmdOp(ctx, c, rest)
 	case "run":
@@ -812,6 +843,25 @@ func (a *app) cmdAPI(ctx context.Context, c *mcp.Client, args []string) error {
 }
 
 func (a *app) cmdRun(ctx context.Context, c *mcp.Client, args []string) error {
+	// passify run [--service x] -- cmd … runs a local command with a
+	// service's variables; passify run script.js runs a script.
+	script := false
+	for i, arg := range args {
+		if arg == "--" {
+			fs := flag.NewFlagSet("run", flag.ContinueOnError)
+			svc := fs.String("service", "", "")
+			if _, err := parse(fs, args[:i]); err != nil {
+				return err
+			}
+			return a.cmdRunCommand(ctx, c, *svc, args[i+1:])
+		}
+		if arg == "-" || strings.HasSuffix(arg, ".js") {
+			script = true
+		}
+	}
+	if !script && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return a.cmdRunCommand(ctx, c, "", args)
+	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	timeout := fs.Int("timeout", 60, "")
 	destructive := fs.Bool("allow-destructive", false, "")
