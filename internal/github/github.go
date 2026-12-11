@@ -167,12 +167,12 @@ func (c *Client) Manifest(r ManifestRequest) (ManifestForm, error) {
 		name = "Passify " + secret.Token(4)
 	}
 	m := map[string]any{
-		"name":                name,
-		"url":                 origin.String(),
-		"redirect_url":        origin.String() + "/settings/github/callback",
-		"setup_url":           origin.String() + "/settings/github?installed=1",
-		"setup_on_update":     true,
-		"public":              false,
+		"name":            name,
+		"url":             origin.String(),
+		"redirect_url":    origin.String() + "/settings/github/callback",
+		"setup_url":       origin.String() + "/settings/github?installed=1",
+		"setup_on_update": true,
+		"public":          false,
 		"default_permissions": map[string]string{"contents": "read", "metadata": "read",
 			"pull_requests": PreviewPermissions["pull_requests"], "deployments": PreviewPermissions["deployments"]},
 	}

@@ -496,7 +496,7 @@ func (s *Server) dropPreview(ctx context.Context, p store.Project, env store.Env
 
 func (s *Server) previewLogURL(ctx context.Context, p store.Project, env string) string {
 	if h := s.eng.PanelHost(ctx); h != "" {
-		return "https://" + h + "/projects/" + p.Name + "?env=" + env
+		return "https://" + h + "/p/" + p.Name + "/" + env
 	}
 	return ""
 }
