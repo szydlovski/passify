@@ -144,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/projects/{ref}", s.getProject)
 	h("DELETE /api/v1/projects/{ref}", s.deleteProject)
 	h("POST /api/v1/projects/{ref}/environments", s.createEnvironment)
+	h("DELETE /api/v1/projects/{ref}/environments/{env}", s.deleteEnvironment)
 	h("GET /api/v1/projects/{ref}/activity", s.projectActivity)
 	h("GET /api/v1/projects/{ref}/environments/{env}/variables", s.getEnvVars)
 	h("PUT /api/v1/projects/{ref}/environments/{env}/variables", s.putEnvVars)
@@ -393,26 +394,6 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	w.WriteHeader(204)
-	return nil
-}
-
-func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) error {
-	p, err := s.st.Project(r.Context(), r.PathValue("ref"))
-	if err != nil {
-		return err
-	}
-	var body struct{ Name string }
-	if err := readJSON(r, &body); err != nil {
-		return err
-	}
-	if !spec.ValidName(body.Name) {
-		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid environment name %q", body.Name)
-	}
-	e, err := s.st.CreateEnvironment(r.Context(), p.ID, body.Name)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, 201, e)
 	return nil
 }
 

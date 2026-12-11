@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"passify/internal/proxy"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -278,4 +280,27 @@ func (e *Engine) loadedCerts(ctx context.Context, domain string) []proxy.PEMCert
 		return nil
 	}
 	return []proxy.PEMCert{{Cert: c.CertPEM, Key: c.KeyPEM, Names: []string{"*." + domain}}}
+}
+
+// RunIn runs a shell command in a service's live container (a preview's
+// seed command) and returns its output.
+func (e *Engine) RunIn(ctx context.Context, serviceID, command string) (string, error) {
+	name := e.Live(serviceID)
+	if name == "" {
+		return "", errNoLive
+	}
+	out, code, err := e.execRun(ctx, name, []string{"sh", "-c", command}, nil)
+	if err != nil {
+		return out, err
+	}
+	if code != 0 {
+		return out, fmt.Errorf("exited with code %d", code)
+	}
+	return out, nil
+}
+
+// RemoveEnvNetwork removes an environment's private network once its
+// services are gone.
+func (e *Engine) RemoveEnvNetwork(ctx context.Context, envID string) {
+	_, _ = e.docker.NetworkRemove(ctx, envNetwork(envID), client.NetworkRemoveOptions{})
 }

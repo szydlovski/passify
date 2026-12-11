@@ -107,9 +107,7 @@ func (s *Store) EnvVarHistory(ctx context.Context, envID string, limit int) ([]E
 
 // Environment looks one up by id.
 func (s *Store) Environment(ctx context.Context, id string) (Environment, error) {
-	var e Environment
-	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,created_at FROM environments WHERE id=?`, id).
-		Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt)
+	e, err := scanEnv(s.db.QueryRowContext(ctx, `SELECT `+envCols+` FROM environments WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrNotFound
 	}

@@ -85,6 +85,8 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		`ALTER TABLE operations ADD COLUMN target TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE operations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE oauth_grants ADD COLUMN audience TEXT NOT NULL DEFAULT 'mcp'`,
+		`ALTER TABLE environments ADD COLUMN base_env_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environments ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -137,6 +139,51 @@ type Environment struct {
 	ProjectID string `json:"projectId"`
 	Name      string `json:"name"`
 	CreatedAt string `json:"createdAt"`
+	// BaseEnvID is the environment this one was cloned from.
+	BaseEnvID string `json:"baseEnvironmentId,omitempty"`
+	// Preview is set on a pull request's preview environment.
+	Preview *Preview `json:"preview,omitempty"`
+}
+
+// Preview describes the pull request a preview environment follows.
+type Preview struct {
+	Repo   string `json:"repo"` // owner/name
+	Number int    `json:"number"`
+	Title  string `json:"title,omitempty"`
+	Branch string `json:"branch"`
+	SHA    string `json:"sha,omitempty"`
+	URL    string `json:"url,omitempty"` // the pull request on GitHub
+	Author string `json:"author,omitempty"`
+	// State: deploying, ready, failed, sleeping, waking, removing.
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	// MainURL is the address GitHub's "View deployment" opens.
+	MainURL      string `json:"mainUrl,omitempty"`
+	CommentID    int64  `json:"commentId,omitempty"`
+	DeploymentID int64  `json:"deploymentId,omitempty"`
+	CreatedAt    string `json:"createdAt"`
+	UpdatedAt    string `json:"updatedAt"`
+	ExpiresAt    string `json:"expiresAt,omitempty"`
+	// Built lists the services built from the pull request's branch; the
+	// rest run the base environment's images.
+	Built []string `json:"built,omitempty"`
+}
+
+const envCols = `id,project_id,name,created_at,base_env_id,preview`
+
+func scanEnv(r interface{ Scan(...any) error }) (Environment, error) {
+	var e Environment
+	var pv string
+	if err := r.Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt, &e.BaseEnvID, &pv); err != nil {
+		return e, err
+	}
+	if pv != "" {
+		e.Preview = &Preview{}
+		if err := json.Unmarshal([]byte(pv), e.Preview); err != nil {
+			return e, err
+		}
+	}
+	return e, nil
 }
 
 func (s *Store) CreateProject(ctx context.Context, name string) (Project, error) {
@@ -207,15 +254,15 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 }
 
 func (s *Store) Environments(ctx context.Context, projectID string) ([]Environment, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,created_at FROM environments WHERE project_id=? ORDER BY created_at`, projectID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+envCols+` FROM environments WHERE project_id=? ORDER BY created_at`, projectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Environment
 	for rows.Next() {
-		var e Environment
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.Name, &e.CreatedAt); err != nil {
+		e, err := scanEnv(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -224,13 +271,66 @@ func (s *Store) Environments(ctx context.Context, projectID string) ([]Environme
 }
 
 func (s *Store) CreateEnvironment(ctx context.Context, projectID, name string) (Environment, error) {
-	e := Environment{ID: NewID("env"), ProjectID: projectID, Name: name, CreatedAt: now()}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO environments(id,project_id,name,created_at) VALUES(?,?,?,?)`,
-		e.ID, e.ProjectID, e.Name, e.CreatedAt)
+	return s.CreateEnvironmentFrom(ctx, projectID, name, "", nil)
+}
+
+// CreateEnvironmentFrom adds an environment cloned from base, or a preview.
+func (s *Store) CreateEnvironmentFrom(ctx context.Context, projectID, name, baseID string, pv *Preview) (Environment, error) {
+	e := Environment{ID: NewID("env"), ProjectID: projectID, Name: name, CreatedAt: now(), BaseEnvID: baseID, Preview: pv}
+	raw := ""
+	if pv != nil {
+		b, _ := json.Marshal(pv)
+		raw = string(b)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO environments(id,project_id,name,created_at,base_env_id,preview) VALUES(?,?,?,?,?,?)`,
+		e.ID, e.ProjectID, e.Name, e.CreatedAt, baseID, raw)
 	if isUnique(err) {
 		return e, ErrConflict
 	}
 	return e, err
+}
+
+// SetPreview saves a preview environment's pull request state.
+func (s *Store) SetPreview(ctx context.Context, envID string, pv *Preview) error {
+	raw := ""
+	if pv != nil {
+		pv.UpdatedAt = now()
+		b, _ := json.Marshal(pv)
+		raw = string(b)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE environments SET preview=? WHERE id=?`, raw, envID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteEnvironment removes an environment with its services' records and
+// shared variables. Containers and volumes are the engine's to remove first.
+func (s *Store) DeleteEnvironment(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM environments WHERE id=?`, id)
+	return err
+}
+
+// Previews lists every preview environment, across projects.
+func (s *Store) Previews(ctx context.Context) ([]Environment, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+envCols+` FROM environments WHERE preview<>'' ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Environment
+	for rows.Next() {
+		e, err := scanEnv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // ---- services ----
