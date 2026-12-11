@@ -85,8 +85,15 @@ above, so what is left is running Passify for real, not engine features.
 6. **MCP server** (12 core tools + code mode), so agents drive deploys.
    Done: `cmd/passify-mcp` (stdio), see the README.
 
-Then, not blocking the move: HTTP health probes (come free with 1), Postgres
-backups to S3, remote servers.
+Done since: production hardening — panel on loopback by default (reached
+through its HTTPS domain or an SSH tunnel), forwarded headers trusted only
+from Passify's own proxies, server-side revocable sessions, provider sign-in
+limited to groups, encrypted nightly backups of `data/` and every Postgres
+database to S3 with a verified restore path, ntfy/webhook alerts (failed
+operations, failed backups, low disk) and daily image cleanup.
+
+Then, not blocking the move: HTTP health probes (come free with 1), backups
+of other named volumes, remote servers.
 
 ## Cutover
 

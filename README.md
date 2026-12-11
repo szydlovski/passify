@@ -22,7 +22,9 @@ container.
 | Variable | Default | |
 |---|---|---|
 | `PASSIFY_DATA` | `data` | state directory |
-| `PASSIFY_LISTEN` | `127.0.0.1:7171` | API address |
+| `PASSIFY_LISTEN` | `127.0.0.1:7171` | API and panel address. Keep loopback on any server the internet reaches |
+| `PASSIFY_PROXY_LISTEN` | Docker bridge gateway, same port | where the proxy container reaches the panel when `PASSIFY_LISTEN` is loopback; `off` disables it |
+| `PASSIFY_TRUSTED_PROXIES` | | extra addresses/CIDRs allowed to set `X-Forwarded-For`/`-Proto` (loopback and Passify's own Caddy and cloudflared always are) |
 | `PASSIFY_HTTP_PORT` / `PASSIFY_HTTPS_PORT` | `80` / `443` | public ports |
 | `PASSIFY_ACME_EMAIL` | | Let's Encrypt account email |
 | `PASSIFY_PASSWORD` | | panel password (or first line of `data/panel-password`); the API token always signs in too |
@@ -30,6 +32,62 @@ container.
 | `PASSIFY_GITHUB_TOKEN` | | fallback for private repos and ghcr.io; prefer connecting the GitHub App in Settings |
 | `PASSIFY_WEBHOOK_SECRET` | | manual webhooks; the GitHub App brings its own secret |
 | `PASSIFY_PROBE_DIRECT` | true in Docker | HTTP health probes by container IP |
+
+## Running it on a server
+
+`scripts/install.sh` sets Passify up on Ubuntu/Debian with systemd. The panel
+listens on `127.0.0.1:7171` only: it controls Docker, so it never goes on
+the internet over plain HTTP. Reach it one of two ways:
+
+- **SSH tunnel:** `ssh -L 7171:127.0.0.1:7171 you@server`, then open
+  http://localhost:7171.
+- **HTTPS domain:** set a panel domain in Settings. Caddy serves it with a
+  certificate and reaches passifyd on the Docker bridge address
+  (`PASSIFY_PROXY_LISTEN`), which only containers on the server can reach.
+  If a host firewall (ufw) blocks traffic from containers to the host, allow
+  the edge network to port 7171.
+
+Only loopback, Passify's Caddy and cloudflared containers, and
+`PASSIFY_TRUSTED_PROXIES` may say who the client is (`X-Forwarded-For`) or
+that it used HTTPS (`X-Forwarded-Proto`); from anyone else those headers are
+ignored. The sign-in backoff follows the real client address, so someone
+else's wrong passwords don't lock you out.
+
+**Sign-in.** Sessions are stored server-side: Settings → Signed-in browsers
+signs out one browser, the others, or everyone. Rotating `data/api-token`
+still signs everyone out. Sign-in with Pipeville ID needs the groups that may
+use the panel (or an explicit "anyone the provider lets in").
+
+**Backups** (Backups page). Every night (03:00 server time by default) Passify
+saves a consistent copy of its data directory (`passify.db`, `master.key`,
+`api-token`, …) and a `pg_dump` of every Postgres database, encrypts each
+with the key in `data/backup.key`, reads it back to check it, keeps the last
+3 runs in `data/backups/` and uploads them to S3-compatible storage (R2, B2,
+AWS, RustFS) for 14 days. **Copy the backup key off the server** (Backups →
+Show key): without it the backups can't be read.
+
+Restoring:
+
+```sh
+# a whole server, from the data archive
+sudo systemctl stop passify
+sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data
+sudo systemctl start passify
+# then deploy the services, and restore each database from the Backups page
+# (try it into a new database first)
+
+# any single file, for pg_restore or tar
+passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
+```
+
+Named volumes of non-Postgres services (ntfy, rustfs) are not in the backups
+yet.
+
+**Alerts** (Settings → Alerts) go to an ntfy topic and/or a JSON webhook:
+failed deploys, rollbacks and restarts, failed backups, and less than 10 %
+free disk on the data or Docker disk. **Image cleanup** runs daily (and from
+the Server page): it keeps the image each service runs plus its two newest,
+and removes the rest, dangling images and build cache unused for a week.
 
 ## API in one minute
 
