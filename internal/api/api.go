@@ -11,10 +11,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
+	"passify/internal/alert"
+	"passify/internal/backup"
 	"passify/internal/dns"
 	"passify/internal/engine"
 	"passify/internal/github"
@@ -37,31 +40,46 @@ type Server struct {
 	rel     releaseCache
 
 	dns      *dns.Manager
-	password string // panel password; the API token always works too
 	panel    fs.FS  // built panel to serve, if any
 	version  string
 	started  time.Time
 	limit    *limiter
 	oidc     oidcCache
 	withOIDC *oidcSettings // tests: provider settings without a store
+
+	sessions   sessionStore
+	trustProxy func(netip.Addr) bool
+	backups    *backup.Manager
+	alerts     *alert.Notifier
 }
 
 // Options are the panel-facing settings of the API server.
 type Options struct {
-	Password string
 	Panel    fs.FS
 	DNS      *dns.Manager
 	Version  string
+	// TrustedProxy says whether a peer (besides loopback) may set
+	// X-Forwarded-For and X-Forwarded-Proto: Passify's proxy containers and
+	// PASSIFY_TRUSTED_PROXIES.
+	TrustedProxy func(netip.Addr) bool
+	Backups      *backup.Manager
+	Alerts       *alert.Notifier
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
-	return &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
+	s := &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
 		limit: &limiter{fails: map[string]*failState{}}}
+	if st != nil {
+		s.sessions = st
+	}
+	return s
 }
 
 // With applies panel options.
 func (s *Server) With(o Options) *Server {
-	s.password, s.panel, s.dns, s.version, s.started = o.Password, o.Panel, o.DNS, o.Version, time.Now().UTC()
+	s.panel, s.dns, s.version, s.started = o.Panel, o.DNS, o.Version, time.Now().UTC()
+	s.trustProxy = o.TrustedProxy
+	s.backups, s.alerts = o.Backups, o.Alerts
 	return s
 }
 
@@ -77,6 +95,9 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/v1/auth/logout", s.wrap(s.logout))
 	m.Handle("GET /api/v1/auth/oidc/start", s.wrap(s.oidcStart))
 	m.Handle("GET /api/v1/auth/oidc/callback", s.wrap(s.oidcCallback))
+	h("GET /api/v1/auth/sessions", s.listSessions)
+	h("DELETE /api/v1/auth/sessions/{id}", s.revokeSession)
+	h("POST /api/v1/auth/sessions/revoke", s.revokeSessions)
 	h("GET /api/v1/auth/oidc", s.getOIDC)
 	h("PUT /api/v1/auth/oidc", s.putOIDC)
 	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
@@ -147,6 +168,21 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
 	h("GET /api/v1/system/release", s.getRelease)
 	h("PUT /api/v1/system/release-repo", s.setReleaseRepo)
+	h("GET /api/v1/system/alerts", s.getAlerts)
+	h("PUT /api/v1/system/alerts", s.putAlerts)
+	h("POST /api/v1/system/alerts/test", s.testAlert)
+	h("POST /api/v1/system/alerts/devices", s.subscribePush)
+	h("DELETE /api/v1/system/alerts/devices/{id}", s.unsubscribePush)
+	h("POST /api/v1/system/prune", s.pruneImages)
+	h("GET /api/v1/backups", s.getBackups)
+	h("PUT /api/v1/backups/system", s.putSystemBackups)
+	h("PUT /api/v1/backups/apps", s.putAppBackups)
+	h("PUT /api/v1/backups/apps/services/{id}", s.putBackupPolicy)
+	h("POST /api/v1/backups/test-s3", s.testBackupS3)
+	h("POST /api/v1/backups/run", s.runBackup)
+	h("GET /api/v1/backups/key", s.backupKey)
+	h("GET /api/v1/backups/{kind}/runs/{run}/files/{file}", s.downloadBackup)
+	h("POST /api/v1/backups/restore", s.restoreBackup)
 	h("GET /api/v1/events", s.events)
 	return m
 }

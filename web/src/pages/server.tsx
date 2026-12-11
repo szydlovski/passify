@@ -27,12 +27,31 @@ export function ServerPage() {
           <div><dt>CPUs</dt><dd>{s.cpus}</dd></div>
           <div><dt>Memory</dt><dd>{gb(s.memoryBytes)}</dd></div>
           <div><dt>Containers</dt><dd>{s.containersRunning} running of {s.containers}</dd></div>
-          <div><dt>Images</dt><dd>{s.images}</dd></div>
+          <div><dt>Images</dt><dd>{s.images} <CleanupButton /></dd></div>
         </dl>
       </div>
       <PassifyCard />
     </>
   );
+}
+
+// CleanupButton removes old built images and stale build cache now; it
+// also runs by itself once a day.
+function CleanupButton() {
+  const ask = useConfirm();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const run = () => ask({
+    title: "Clean up images?", confirmLabel: "Clean up", busyLabel: "Cleaning up",
+    body: <>Removes built images except the one each service runs and its two newest, images of deleted services, dangling images and build cache unused for a week. This also runs by itself every day.</>,
+    run: async () => {
+      const r = await api.pruneImages();
+      const gb = (r.spaceReclaimed / 1024 ** 3).toFixed(2);
+      toast({ title: `Freed ${gb} GB`, body: `${r.imagesRemoved.length} image${r.imagesRemoved.length === 1 ? "" : "s"} removed${r.errors?.length ? `; ${r.errors.length} couldn't be` : ""}.` });
+      qc.invalidateQueries({ queryKey: ["servers"] });
+    },
+  });
+  return <button type="button" className="btn sm" style={{ marginLeft: 8 }} onClick={run}>Clean up…</button>;
 }
 
 // ReleaseBlock: is there a newer Passify on GitHub, and install it.

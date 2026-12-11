@@ -1,0 +1,278 @@
+package backup
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+// A small S3 client: enough to put, list, get and delete backups on AWS S3,
+// Cloudflare R2, Backblaze B2, MinIO or RustFS. Requests are signed with
+// AWS Signature V4 and use path-style URLs (endpoint/bucket/key).
+
+// S3Config is where off-server copies go.
+type S3Config struct {
+	Endpoint        string `json:"endpoint"` // https://<account>.r2.cloudflarestorage.com, https://s3.eu-central-1.amazonaws.com
+	Region          string `json:"region"`   // "auto" for R2
+	Bucket          string `json:"bucket"`
+	Prefix          string `json:"prefix,omitempty"` // e.g. "passify/"
+	AccessKeyID     string `json:"accessKeyId"`
+	SecretAccessKey string `json:"secretAccessKey,omitempty"`
+}
+
+func (c S3Config) Validate() error {
+	u, err := url.Parse(c.Endpoint)
+	switch {
+	case err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http"):
+		return errors.New("the endpoint must be a URL like https://s3.eu-central-1.amazonaws.com")
+	case u.Scheme == "http" && !isLocalHost(u.Hostname()):
+		return errors.New("use an https:// endpoint: backups carry every secret")
+	case c.Bucket == "":
+		return errors.New("the bucket is missing")
+	case c.AccessKeyID == "" || c.SecretAccessKey == "":
+		return errors.New("the access key ID and secret are missing")
+	}
+	return nil
+}
+
+func isLocalHost(h string) bool {
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+type s3Client struct {
+	cfg  S3Config
+	http *http.Client
+	now  func() time.Time
+}
+
+func newS3(cfg S3Config) *s3Client {
+	if cfg.Region == "" {
+		cfg.Region = "us-east-1"
+	}
+	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
+	return &s3Client{cfg: cfg, http: &http.Client{Timeout: 6 * time.Hour}, now: time.Now}
+}
+
+// Object is one stored backup file.
+type Object struct {
+	Key          string    `json:"key"`
+	Size         int64     `json:"size"`
+	LastModified time.Time `json:"lastModified"`
+}
+
+// escapePath encodes a key for the URL and the canonical request alike.
+func escapePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i, s := range parts {
+		parts[i] = uriEncode(s, true)
+	}
+	return strings.Join(parts, "/")
+}
+
+// uriEncode is SigV4's encoding: everything but A-Z a-z 0-9 - _ . ~.
+func uriEncode(s string, encodeSlash bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9', c == '-', c == '_', c == '.', c == '~':
+			b.WriteByte(c)
+		case c == '/' && !encodeSlash:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+const emptySHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func (c *s3Client) request(ctx context.Context, method, key string, query url.Values, body io.Reader, size int64) (*http.Response, error) {
+	u, err := url.Parse(c.cfg.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	path := u.Path + "/" + uriEncode(c.cfg.Bucket, true)
+	if key != "" {
+		path += "/" + escapePath(key)
+	}
+	// Canonical query: sorted keys, SigV4-encoded.
+	keys := make([]string, 0, len(query))
+	for k := range query {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var qs []string
+	for _, k := range keys {
+		for _, v := range query[k] {
+			qs = append(qs, uriEncode(k, true)+"="+uriEncode(v, true))
+		}
+	}
+	rawQuery := strings.Join(qs, "&")
+	full := u.Scheme + "://" + u.Host + path
+	if rawQuery != "" {
+		full += "?" + rawQuery
+	}
+	req, err := http.NewRequestWithContext(ctx, method, full, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.ContentLength = size
+	}
+	payload := emptySHA
+	if body != nil {
+		// TLS protects the body in transit; signing its hash would mean
+		// reading a multi-gigabyte dump twice.
+		payload = "UNSIGNED-PAYLOAD"
+	}
+	c.sign(req, path, rawQuery, payload)
+	return c.http.Do(req)
+}
+
+func (c *s3Client) sign(req *http.Request, path, rawQuery, payload string) {
+	t := c.now().UTC()
+	amzDate := t.Format("20060102T150405Z")
+	day := t.Format("20060102")
+	req.Header.Set("x-amz-date", amzDate)
+	req.Header.Set("x-amz-content-sha256", payload)
+	host := req.URL.Host
+	signed := "host;x-amz-content-sha256;x-amz-date"
+	canonical := strings.Join([]string{
+		req.Method, path, rawQuery,
+		"host:" + host + "\nx-amz-content-sha256:" + payload + "\nx-amz-date:" + amzDate + "\n",
+		signed, payload,
+	}, "\n")
+	scope := day + "/" + c.cfg.Region + "/s3/aws4_request"
+	sum := sha256.Sum256([]byte(canonical))
+	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(sum[:])
+	k := hmacSHA256([]byte("AWS4"+c.cfg.SecretAccessKey), day)
+	k = hmacSHA256(k, c.cfg.Region)
+	k = hmacSHA256(k, "s3")
+	k = hmacSHA256(k, "aws4_request")
+	sig := hex.EncodeToString(hmacSHA256(k, toSign))
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+c.cfg.AccessKeyID+"/"+scope+
+		", SignedHeaders="+signed+", Signature="+sig)
+}
+
+func hmacSHA256(key []byte, s string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(s))
+	return m.Sum(nil)
+}
+
+func s3Error(res *http.Response) error {
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+	var e struct {
+		Code    string `xml:"Code"`
+		Message string `xml:"Message"`
+	}
+	if xml.Unmarshal(b, &e) == nil && e.Code != "" {
+		return fmt.Errorf("storage said %s: %s (HTTP %d)", e.Code, e.Message, res.StatusCode)
+	}
+	return fmt.Errorf("storage answered HTTP %d", res.StatusCode)
+}
+
+func (c *s3Client) key(name string) string { return c.cfg.Prefix + name }
+
+// Put uploads the file at path as name.
+func (c *s3Client) Put(ctx context.Context, name, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	res, err := c.request(ctx, "PUT", c.key(name), nil, f, st.Size())
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return s3Error(res)
+	}
+	return nil
+}
+
+// Get downloads name. Close the reader.
+func (c *s3Client) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	res, err := c.request(ctx, "GET", c.key(name), nil, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode/100 != 2 {
+		defer res.Body.Close()
+		return nil, s3Error(res)
+	}
+	return res.Body, nil
+}
+
+// Delete removes name.
+func (c *s3Client) Delete(ctx context.Context, name string) error {
+	res, err := c.request(ctx, "DELETE", c.key(name), nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 && res.StatusCode != 404 {
+		return s3Error(res)
+	}
+	return nil
+}
+
+// List returns every object under the prefix, names relative to it.
+func (c *s3Client) List(ctx context.Context) ([]Object, error) {
+	var out []Object
+	token := ""
+	for {
+		q := url.Values{"list-type": {"2"}, "prefix": {c.cfg.Prefix}}
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		res, err := c.request(ctx, "GET", "", q, nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode/100 != 2 {
+			err := s3Error(res)
+			res.Body.Close()
+			return nil, err
+		}
+		var page struct {
+			Contents []struct {
+				Key          string    `xml:"Key"`
+				Size         int64     `xml:"Size"`
+				LastModified time.Time `xml:"LastModified"`
+			} `xml:"Contents"`
+			IsTruncated bool   `xml:"IsTruncated"`
+			NextToken   string `xml:"NextContinuationToken"`
+		}
+		err = xml.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&page)
+		res.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("unreadable listing: %w", err)
+		}
+		for _, o := range page.Contents {
+			out = append(out, Object{Key: strings.TrimPrefix(o.Key, c.cfg.Prefix), Size: o.Size, LastModified: o.LastModified})
+		}
+		if !page.IsTruncated || page.NextToken == "" {
+			return out, nil
+		}
+		token = page.NextToken
+	}
+}

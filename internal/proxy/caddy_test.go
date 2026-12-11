@@ -47,3 +47,25 @@ func TestEdgeRouteSaysHTTPS(t *testing.T) {
 		t.Fatalf("edge route lacks X-Forwarded-Proto https: %s", b)
 	}
 }
+
+// Only the tunnel agent may tell Caddy the visitor's address; with no
+// tunnel, nobody can.
+func TestTrustedProxies(t *testing.T) {
+	c := New(Config{HTTPPort: 80, HTTPSPort: 443})
+	routes := []Route{{Host: "a.example", Upstream: "a:80", Edge: true}}
+	servers := func() map[string]any {
+		return c.Render(routes)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	}
+	if _, ok := servers()["http"].(map[string]any)["trusted_proxies"]; ok {
+		t.Fatal("trusted proxies without a tunnel")
+	}
+	c.SetTrustedProxies([]string{"172.18.0.3/32"})
+	tp, ok := servers()["http"].(map[string]any)["trusted_proxies"].(map[string]any)
+	if !ok || tp["source"] != "static" || len(tp["ranges"].([]string)) != 1 {
+		t.Fatalf("trusted proxies %v", tp)
+	}
+	c.SetTrustedProxies(nil)
+	if _, ok := servers()["http"].(map[string]any)["trusted_proxies"]; ok {
+		t.Fatal("trusted proxies kept after the tunnel went away")
+	}
+}

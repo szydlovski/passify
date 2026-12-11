@@ -63,6 +63,9 @@ type Config struct {
 	// Listen is passifyd's own address (PASSIFY_LISTEN), for the panel's
 	// optional domain.
 	Listen string
+	// ProxyListen is the extra address passifyd listens on for the proxy
+	// container (on the Docker bridge), when Listen is loopback only.
+	ProxyListen string
 }
 
 type Engine struct {
@@ -74,6 +77,8 @@ type Engine struct {
 
 	mu   sync.Mutex
 	live map[string]string // service id → container name serving traffic
+
+	proxies proxyIPs
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -303,6 +308,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	if err != nil {
 		return nil, err
 	}
+	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
 	if err := e.caddy.Load(ctx, routes); err != nil {
 		return nil, err
 	}

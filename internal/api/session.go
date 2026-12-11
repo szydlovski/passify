@@ -1,26 +1,30 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"passify/internal/store"
 )
 
-// Panel sign-in. People sign in with the panel password, the API token or an
-// OpenID Connect provider (Pipeville ID, see oidc.go) and get a signed session
-// cookie; agents keep sending the token as a Bearer. Password and token stay
-// as the way in when the provider itself is down.
+// Panel sign-in. People sign in with the API token or an OpenID Connect
+// provider (Pipeville ID, see oidc.go) and get a session cookie backed by a
+// row in the database, so it can be revoked; agents keep sending the token
+// as a Bearer. The token stays the way in when the provider itself is down.
 
 const (
 	sessionCookie = "passify_session"
@@ -35,6 +39,7 @@ type limiter struct {
 type failState struct {
 	n     int
 	until time.Time
+	last  time.Time
 }
 
 // wait says how long an address must wait before its next attempt.
@@ -54,92 +59,187 @@ func (l *limiter) record(ip string, ok bool) {
 		delete(l.fails, ip)
 		return
 	}
+	now := time.Now()
+	if len(l.fails) > 10000 {
+		// Someone is spraying addresses: forget the quiet ones.
+		for k, f := range l.fails {
+			if now.Sub(f.last) > 15*time.Minute {
+				delete(l.fails, k)
+			}
+		}
+	}
 	f := l.fails[ip]
 	if f == nil {
 		f = &failState{}
 		l.fails[ip] = f
 	}
 	f.n++
+	f.last = now
 	// Free tries for typos, then a growing pause up to a minute.
 	if f.n >= 5 {
 		d := time.Duration(1<<min(f.n-5, 6)) * time.Second
-		f.until = time.Now().Add(d)
+		f.until = now.Add(d)
 	}
 }
 
-func clientIP(r *http.Request) string {
+// ---------- who is connecting ----------
+
+// Requests reach passifyd straight from a browser (SSH tunnel, LAN) or
+// through Passify's own proxy (Caddy, and cloudflared behind it). Only those
+// proxies, loopback and PASSIFY_TRUSTED_PROXIES may say who the client is
+// (X-Forwarded-For) or that it used HTTPS (X-Forwarded-Proto); from anyone
+// else those headers are ignored.
+
+func peerAddr(r *http.Request) (netip.Addr, string) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, host
+	}
+	return ip.Unmap(), ip.Unmap().String()
 }
 
-// sessionKey derives the cookie signing key from the API token, so rotating
-// the token signs everyone out.
+// trusted reports whether a peer may set X-Forwarded-* headers.
+func (s *Server) trusted(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	return s.trustProxy != nil && s.trustProxy(ip)
+}
+
+// clientIP is the address of whoever is on the other end: the peer, or,
+// when the peer is a trusted proxy, the nearest untrusted address in
+// X-Forwarded-For (read right to left, since each proxy appends).
+func (s *Server) clientIP(r *http.Request) string {
+	ip, raw := peerAddr(r)
+	if !s.trusted(ip) {
+		return raw
+	}
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		for _, h := range strings.Split(v, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				hops = append(hops, h)
+			}
+		}
+	}
+	client := raw
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, err := netip.ParseAddr(hops[i])
+		if err != nil {
+			break // garbage: stop at the last address we could vouch for
+		}
+		client = hop.Unmap().String()
+		if !s.trusted(hop.Unmap()) {
+			break
+		}
+	}
+	return client
+}
+
+// isHTTPS reports whether the browser's connection used TLS: directly, or
+// as a trusted proxy says.
+func (s *Server) isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	ip, _ := peerAddr(r)
+	return s.trusted(ip) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// ---------- sessions ----------
+
+// sessionStore keeps panel sessions (store.Store in the daemon).
+type sessionStore interface {
+	CreateSession(ctx context.Context, secretHash string, se store.Session) (store.Session, error)
+	SessionByHash(ctx context.Context, secretHash string, now time.Time) (store.Session, error)
+	TouchSession(ctx context.Context, id string, at time.Time) error
+	Sessions(ctx context.Context, now time.Time) ([]store.Session, error)
+	DeleteSession(ctx context.Context, id string) error
+	DeleteSessions(ctx context.Context, keepID string) (int, error)
+}
+
+// sessionKey derives a signing key from the API token for short-lived
+// signed values (the OIDC flow cookie).
 func (s *Server) sessionKey() []byte {
 	m := hmac.New(sha256.New, []byte(s.token))
 	m.Write([]byte("passify session v1"))
 	return m.Sum(nil)
 }
 
-// signSession makes the cookie value: expiry, who signed in, and an HMAC of
-// both. who is a label for people ("password", "token" or the provider's
-// email), never trusted for anything but display.
-func (s *Server) signSession(exp time.Time, who string) string {
-	v := strconv.FormatInt(exp.Unix(), 10) + "." + base64.RawURLEncoding.EncodeToString([]byte(who))
-	m := hmac.New(sha256.New, s.sessionKey())
-	m.Write([]byte(v))
-	return v + "." + hex.EncodeToString(m.Sum(nil))
+// tokenFP fingerprints the API token, so sessions made under an older
+// token stop working when it is rotated.
+func (s *Server) tokenFP() string {
+	m := hmac.New(sha256.New, []byte(s.token))
+	m.Write([]byte("passify session fingerprint"))
+	return hex.EncodeToString(m.Sum(nil))[:16]
+}
+
+func hashSecret(v string) string {
+	h := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(h[:])
+}
+
+// current returns the session a request's cookie belongs to.
+func (s *Server) current(r *http.Request) (store.Session, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || s.sessions == nil || !strings.HasPrefix(c.Value, "pfs_") {
+		return store.Session{}, false
+	}
+	now := time.Now()
+	se, err := s.sessions.SessionByHash(r.Context(), hashSecret(c.Value), now)
+	if err != nil || subtle.ConstantTimeCompare([]byte(se.TokenFP), []byte(s.tokenFP())) != 1 {
+		return store.Session{}, false
+	}
+	if now.Sub(se.LastSeen) > 5*time.Minute {
+		_ = s.sessions.TouchSession(r.Context(), se.ID, now)
+	}
+	return se, true
 }
 
 // session returns who a valid session cookie belongs to.
 func (s *Server) session(r *http.Request) (string, bool) {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return "", false
-	}
-	i := strings.LastIndexByte(c.Value, '.')
-	if i < 0 {
-		return "", false
-	}
-	v, sig := c.Value[:i], c.Value[i+1:]
-	expS, whoS, ok := strings.Cut(v, ".")
-	if !ok {
-		return "", false
-	}
-	exp, err := strconv.ParseInt(expS, 10, 64)
-	if err != nil || time.Now().Unix() > exp {
-		return "", false
-	}
-	m := hmac.New(sha256.New, s.sessionKey())
-	m.Write([]byte(v))
-	if !hmac.Equal([]byte(hex.EncodeToString(m.Sum(nil))), []byte(sig)) {
-		return "", false
-	}
-	who, err := base64.RawURLEncoding.DecodeString(whoS)
-	if err != nil {
-		return "", false
-	}
-	return string(who), true
+	se, ok := s.current(r)
+	return se.Who, ok
 }
 
 func (s *Server) validSession(r *http.Request) bool {
-	_, ok := s.session(r)
+	_, ok := s.current(r)
 	return ok
 }
 
-// setSession signs the browser in for sessionTTL.
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request, who string) {
-	exp := time.Now().Add(sessionTTL)
+// setSession signs the browser in for sessionTTL. who is a label for
+// people (the provider's email, or the method), never trusted for more.
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who string) error {
+	if s.sessions == nil {
+		return errors.New("sessions are not available")
+	}
+	secret := "pfs_" + randomString(32)
+	now := time.Now()
+	ua := r.UserAgent()
+	if len(ua) > 200 {
+		ua = ua[:200]
+	}
+	se := store.Session{Who: who, Method: method, IP: s.clientIP(r), UserAgent: ua, TokenFP: s.tokenFP(),
+		CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(sessionTTL)}
+	if _, err := s.sessions.CreateSession(r.Context(), hashSecret(secret), se); err != nil {
+		return err
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: s.signSession(exp, who), Path: "/", Expires: exp,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+		Name: sessionCookie, Value: secret, Path: "/", Expires: se.ExpiresAt,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.isHTTPS(r),
 	})
+	return nil
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
 // sameOrigin refuses cookie-authenticated requests sent by another site.
@@ -161,18 +261,10 @@ func (s *Server) checkSecret(got string) (string, bool) {
 	if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1 {
 		return "token", true
 	}
-	if s.password != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.password)) == 1 {
-		return "password", true
-	}
 	return "", false
 }
 
-func (s *Server) methods() []string {
-	if s.password != "" {
-		return []string{"password", "token"}
-	}
-	return []string{"token"}
-}
+func (s *Server) methods() []string { return []string{"token"} }
 
 func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
 	who, ok := s.session(r)
@@ -191,7 +283,7 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if d := s.limit.wait(ip); d > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 		return errf(429, "too_many_attempts", "", "too many wrong attempts; try again in %d s", int(d.Seconds())+1)
@@ -205,21 +297,84 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	method, ok := s.checkSecret(strings.TrimSpace(req.Secret))
 	s.limit.record(ip, ok)
 	if !ok {
-		hint := "the API token is in data/api-token"
-		if s.password != "" {
-			hint = "use the panel password, or the API token from data/api-token"
-		}
-		return errf(401, "wrong_secret", hint, "that password or token is not right")
+		return errf(401, "wrong_secret", "the API token is in data/api-token on the server", "that token is not right")
 	}
-	s.setSession(w, r, method)
+	if err := s.setSession(w, r, method, method); err != nil {
+		return err
+	}
 	s.log.Info("panel sign-in", "method", method, "ip", ip)
 	writeJSON(w, 200, map[string]any{"signedIn": true})
 	return nil
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	if se, ok := s.current(r); ok && sameOrigin(r) {
+		_ = s.sessions.DeleteSession(r.Context(), se.ID)
+	}
+	clearSessionCookie(w)
 	w.WriteHeader(204)
+	return nil
+}
+
+type sessionView struct {
+	store.Session
+	Current bool `json:"current"`
+}
+
+// listSessions shows every signed-in browser:
+// GET /api/v1/auth/sessions
+func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) error {
+	cur, _ := s.current(r)
+	all, err := s.sessions.Sessions(r.Context(), time.Now())
+	if err != nil {
+		return err
+	}
+	fp := s.tokenFP()
+	out := []sessionView{}
+	for _, se := range all {
+		if se.TokenFP != fp {
+			continue // made under an older API token: already dead
+		}
+		out = append(out, sessionView{Session: se, Current: se.ID == cur.ID})
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+// revokeSession signs one browser out: DELETE /api/v1/auth/sessions/{id}
+func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) error {
+	if err := s.sessions.DeleteSession(r.Context(), r.PathValue("id")); err != nil {
+		return err
+	}
+	s.log.Info("panel session revoked", "session", r.PathValue("id"), "by", actor(r), "ip", s.clientIP(r))
+	w.WriteHeader(204)
+	return nil
+}
+
+// revokeSessions signs out every browser:
+// POST /api/v1/auth/sessions/revoke {"keepCurrent": true}
+func (s *Server) revokeSessions(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		KeepCurrent bool `json:"keepCurrent"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSON(r, &req); err != nil {
+			return err
+		}
+	}
+	keep := ""
+	if cur, ok := s.current(r); ok && req.KeepCurrent {
+		keep = cur.ID
+	}
+	n, err := s.sessions.DeleteSessions(r.Context(), keep)
+	if err != nil {
+		return err
+	}
+	if keep == "" {
+		clearSessionCookie(w)
+	}
+	s.log.Info("panel sessions revoked", "count", n, "keptCurrent", keep != "", "by", actor(r), "ip", s.clientIP(r))
+	writeJSON(w, 200, map[string]any{"revoked": n})
 	return nil
 }
 
@@ -243,8 +398,12 @@ func spa(panel fs.FS) http.Handler {
 			http.ServeFileFS(w, r, panel, "index.html")
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/assets/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case p == "sw.js" || p == "manifest.json":
+			// A new version of the panel must reach installed apps.
+			w.Header().Set("Cache-Control", "no-cache")
 		}
 		files.ServeHTTP(w, r)
 	})

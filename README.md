@@ -22,14 +22,87 @@ container.
 | Variable | Default | |
 |---|---|---|
 | `PASSIFY_DATA` | `data` | state directory |
-| `PASSIFY_LISTEN` | `127.0.0.1:7171` | API address |
+| `PASSIFY_LISTEN` | `127.0.0.1:7171` | API and panel address. Keep loopback on any server the internet reaches |
+| `PASSIFY_PROXY_LISTEN` | Docker bridge gateway, same port | where the proxy container reaches the panel when `PASSIFY_LISTEN` is loopback; `off` disables it |
+| `PASSIFY_TRUSTED_PROXIES` | | extra addresses/CIDRs allowed to set `X-Forwarded-For`/`-Proto` (loopback and Passify's own Caddy and cloudflared always are) |
 | `PASSIFY_HTTP_PORT` / `PASSIFY_HTTPS_PORT` | `80` / `443` | public ports |
 | `PASSIFY_ACME_EMAIL` | | Let's Encrypt account email |
-| `PASSIFY_PASSWORD` | | panel password (or first line of `data/panel-password`); the API token always signs in too |
 | `PASSIFY_PANEL` | `web/dist` if built | directory of the built panel the daemon serves |
 | `PASSIFY_GITHUB_TOKEN` | | fallback for private repos and ghcr.io; prefer connecting the GitHub App in Settings |
 | `PASSIFY_WEBHOOK_SECRET` | | manual webhooks; the GitHub App brings its own secret |
 | `PASSIFY_PROBE_DIRECT` | true in Docker | HTTP health probes by container IP |
+
+## Running it on a server
+
+`scripts/install.sh` sets Passify up on Ubuntu/Debian with systemd. The panel
+listens on `127.0.0.1:7171` only: it controls Docker, so it never goes on
+the internet over plain HTTP. Reach it one of two ways:
+
+- **SSH tunnel:** `ssh -L 7171:127.0.0.1:7171 you@server`, then open
+  http://localhost:7171.
+- **HTTPS domain:** set a panel domain in Settings. Caddy serves it with a
+  certificate and reaches passifyd on the Docker bridge address
+  (`PASSIFY_PROXY_LISTEN`), which only containers on the server can reach.
+  If a host firewall (ufw) blocks traffic from containers to the host, allow
+  the edge network to port 7171.
+
+Only loopback, Passify's Caddy and cloudflared containers, and
+`PASSIFY_TRUSTED_PROXIES` may say who the client is (`X-Forwarded-For`) or
+that it used HTTPS (`X-Forwarded-Proto`); from anyone else those headers are
+ignored. The sign-in backoff follows the real client address, so someone
+else's wrong tokens don't lock you out.
+
+**Sign-in.** There is one secret: the API token in `data/api-token` (keep it
+in your password manager), plus Pipeville ID or another OpenID Connect
+provider if you set one. Sessions are stored server-side: Settings → Signed-in browsers
+signs out one browser, the others, or everyone. Rotating `data/api-token`
+still signs everyone out. Sign-in with Pipeville ID needs the groups that may
+use the panel (or an explicit "anyone the provider lets in").
+
+**Backups** (Backups page) are two separate systems with the same pattern.
+Both encrypt each file with the key in `data/backup.key`, read it back to
+check it, and keep it on this server and/or in S3-compatible storage (R2, B2,
+AWS, RustFS). **Copy the backup key off the server** (Backups → Show key):
+without it the backups can't be read.
+
+- **Passify itself**, automatic: every night (03:00 server time by default)
+  a consistent copy of its data directory (`passify.db` via SQLite's
+  `VACUUM INTO`, `master.key`, `api-token`, …). The last 3 runs stay in
+  `data/backups/system/` as a best effort; add S3 storage so they survive
+  losing the server (14 days by default). No app data is in it.
+- **Client apps**, opt-in: nothing is backed up until you pick, per service,
+  which Postgres databases (`pg_dump`) and named volumes (a tar of the
+  volume) to keep and at what hour. Large volumes you don't need stay out.
+  They go to `data/backups/apps/`, S3, or both, with their own settings.
+
+Restoring:
+
+```sh
+# Passify on a new server, from its data archive (system/<run>/data.tar.gz.pfyb)
+sudo systemctl stop passify
+sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data
+sudo systemctl start passify
+# then deploy the services, and restore their databases and volumes from the
+# Backups page (try a database into a new one first; stop a service before
+# restoring its volume)
+
+# any single file, for pg_restore or tar
+passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
+```
+
+**Notifications** (Settings → Notifications). The panel is a PWA: in each
+browser where you press "Turn on notifications" (on iPhone, add Passify to
+the Home Screen first) alerts arrive as Web Push notifications, encrypted
+for that browser and signed with the server's own VAPID key, so no account
+with a notification service is needed. Push needs the panel on HTTPS (its
+domain) or `localhost` (the SSH tunnel). Alerts can also go by email, through
+an SMTP server or Resend, and to a JSON webhook. They cover failed deploys,
+rollbacks and restarts, failed backups, and less than 10 % free disk on the
+data or Docker disk. "Send a test notification" sends one to every device,
+email and webhook and shows how each went, so you can check your phone from
+your computer. **Image cleanup** runs daily (and from
+the Server page): it keeps the image each service runs plus its two newest,
+and removes the rest, dangling images and build cache unused for a week.
 
 ## API in one minute
 

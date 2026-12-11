@@ -2,11 +2,6 @@ import { Link } from "react-router";
 import { Crumbs, Empty } from "../ui";
 
 const copy: Record<string, { title: string; crumb: string; body: string }> = {
-  backups: {
-    title: "Backups are next",
-    crumb: "Backups",
-    body: "Scheduled Postgres dumps to S3, with restores you can test. None of today's Dokploy services use backups, so this comes after the move.",
-  },
   agents: {
     title: "Agent access is next",
     crumb: "Agents",

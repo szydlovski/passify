@@ -42,8 +42,16 @@ type oidcSettings struct {
 	Issuer       string   `json:"issuer"`
 	ClientID     string   `json:"clientId"`
 	ClientSecret string   `json:"clientSecret"`
-	Groups       []string `json:"groups,omitempty"` // empty: anyone the provider lets through
+	Groups       []string `json:"groups,omitempty"`
+	// AllowAnyone lets in everyone the provider lets through when Groups
+	// is empty. It must be chosen on purpose: without it and without
+	// groups, nobody signs in through the provider.
+	AllowAnyone bool `json:"allowAnyone,omitempty"`
 }
+
+// errNoGroups is why a provider with neither groups nor allowAnyone signs
+// nobody in.
+const errNoGroups = "no groups are set for sign-in with %s, so it lets nobody in; set the groups that may use this panel in Settings (or allow anyone %s lets through)"
 
 type oidcDiscovery struct {
 	Issuer           string   `json:"issuer"`
@@ -150,7 +158,7 @@ func (s *Server) publicOrigin(r *http.Request) string {
 		}
 	}
 	scheme := "http"
-	if isHTTPS(r) {
+	if s.isHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -213,7 +221,7 @@ func pkceChallenge(verifier string) string {
 
 // signinFailed sends the browser back to the sign-in screen with a reason.
 func (s *Server) signinFailed(w http.ResponseWriter, r *http.Request, msg string) {
-	s.log.Warn("provider sign-in failed", "reason", msg, "ip", clientIP(r))
+	s.log.Warn("provider sign-in failed", "reason", msg, "ip", s.clientIP(r))
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: oidcPath, MaxAge: -1, HttpOnly: true})
 	http.Redirect(w, r, "/?signin_error="+url.QueryEscape(msg), http.StatusSeeOther)
 }
@@ -221,7 +229,7 @@ func (s *Server) signinFailed(w http.ResponseWriter, r *http.Request, msg string
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	c, err := s.oidcConfig(r.Context())
 	if err != nil || c == nil {
-		s.signinFailed(w, r, "sign-in with an identity provider is not set up; use the password or API token")
+		s.signinFailed(w, r, "sign-in with an identity provider is not set up; use the API token")
 		return nil
 	}
 	// The flow's cookie must be set on the host the provider returns to.
@@ -232,14 +240,14 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	}
 	d, err := s.discover(r.Context(), c.Issuer)
 	if err != nil {
-		s.signinFailed(w, r, c.Name+" is not answering: "+err.Error()+". Use the password or API token for now.")
+		s.signinFailed(w, r, c.Name+" is not answering: "+err.Error()+". Use the API token for now.")
 		return nil
 	}
 	f := oidcFlow{State: randomString(24), Nonce: randomString(24), Verifier: randomString(48),
 		Redirect: s.redirectURI(r), Exp: time.Now().Add(oidcFlowTTL).Unix()}
 	// Lax, not Strict: the provider's redirect back is a cross-site navigation.
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: s.sealFlow(f), Path: oidcPath,
-		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r)})
+		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.isHTTPS(r)})
 
 	scope := []string{"openid", "email", "profile"}
 	if len(c.Groups) > 0 || slices.Contains(d.Scopes, "groups") {
@@ -312,6 +320,9 @@ func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idC
 	case cl.Sub == "":
 		return cl, errors.New("the ID token names nobody")
 	}
+	if len(c.Groups) == 0 && !c.AllowAnyone {
+		return cl, fmt.Errorf(errNoGroups, c.Name, c.Name)
+	}
 	if len(c.Groups) > 0 && !slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(c.Groups, g) }) {
 		who := cl.Email
 		if who == "" {
@@ -376,8 +387,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		who = cl.Sub
 	}
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: oidcPath, MaxAge: -1, HttpOnly: true})
-	s.setSession(w, r, who)
-	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", clientIP(r))
+	if err := s.setSession(w, r, "oidc", who); err != nil {
+		s.signinFailed(w, r, "can't save the session: "+err.Error())
+		return nil
+	}
+	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", s.clientIP(r))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 	return nil
 }
@@ -445,8 +459,11 @@ type oidcView struct {
 	ClientID    string   `json:"clientId,omitempty"`
 	HasSecret   bool     `json:"hasSecret"`
 	Groups      []string `json:"groups"`
+	AllowAnyone bool     `json:"allowAnyone"`
 	RedirectURI string   `json:"redirectUri"`
 	SignedInAs  string   `json:"signedInAs,omitempty"`
+	// Warning says why the setup is risky or doesn't work as it stands.
+	Warning string `json:"warning,omitempty"`
 }
 
 func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
@@ -456,6 +473,13 @@ func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
 		v.Configured, v.Name, v.Issuer, v.ClientID, v.HasSecret = true, c.Name, c.Issuer, c.ClientID, c.ClientSecret != ""
 		if c.Groups != nil {
 			v.Groups = c.Groups
+		}
+		v.AllowAnyone = c.AllowAnyone && len(c.Groups) == 0
+		switch {
+		case len(c.Groups) == 0 && !c.AllowAnyone:
+			v.Warning = fmt.Sprintf(errNoGroups, c.Name, c.Name)
+		case v.AllowAnyone:
+			v.Warning = "anyone " + c.Name + " lets into this app can sign in and control this server; limit it to a group"
 		}
 	}
 	return v
@@ -489,6 +513,12 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	req.Groups = groups
+	if len(groups) > 0 {
+		req.AllowAnyone = false
+	} else if !req.AllowAnyone {
+		return errf(400, "groups_required", "name the groups that may use this panel (e.g. admin), or set allowAnyone to let in everyone the provider lets through",
+			"choose who may sign in with %s", req.Name)
+	}
 	if err := validIssuer(req.Issuer); err != nil {
 		return errf(400, "bad_issuer", "for Pipeville ID use https://id.pipeville.dev", "%s", err)
 	}

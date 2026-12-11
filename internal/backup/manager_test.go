@@ -1,0 +1,411 @@
+package backup
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"passify/internal/secret"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+// fakeEngine stands in for the engine: dumps are fixed bytes per database,
+// volumes a small tar.gz.
+type fakeEngine struct {
+	mu       sync.Mutex
+	restored map[string][]byte
+	fail     string // database whose dump fails
+}
+
+func (f *fakeEngine) DumpPostgres(_ context.Context, _, admin, db string, w io.Writer) error {
+	if db == f.fail {
+		return errors.New("pg_dump: connection refused")
+	}
+	_, err := io.WriteString(w, "PGDMP "+admin+"/"+db+strings.Repeat(".", 3<<20))
+	return err
+}
+
+func (f *fakeEngine) VerifyDump(_ context.Context, _ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(b, []byte("PGDMP ")) {
+		return errors.New("not a dump")
+	}
+	return nil
+}
+
+func (f *fakeEngine) keep(name string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.restored == nil {
+		f.restored = map[string][]byte{}
+	}
+	f.restored[name] = b
+	return err
+}
+
+func (f *fakeEngine) RestorePostgres(_ context.Context, _, _, db string, _ bool, r io.Reader, _ io.Writer) error {
+	return f.keep(db, r)
+}
+
+func (f *fakeEngine) DumpVolume(_ context.Context, _, name string, w io.Writer) error {
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	body := []byte("file in " + name)
+	tw.WriteHeader(&tar.Header{Name: "./hello.txt", Mode: 0o644, Size: int64(len(body))})
+	tw.Write(body)
+	tw.Close()
+	return gz.Close()
+}
+
+func (f *fakeEngine) RestoreVolume(_ context.Context, _, name string, r io.Reader) error {
+	return f.keep("vol:"+name, r)
+}
+
+type env struct {
+	dir string
+	st  *store.Store
+	box *secret.Box
+	m   *Manager
+	eng *fakeEngine
+	db  string // the Postgres service
+	app string // an app with a named volume
+}
+
+func setup(t *testing.T) env {
+	t.Helper()
+	dir := t.TempDir()
+	box, err := secret.Open(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "passify.db"), box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	os.WriteFile(filepath.Join(dir, "api-token"), []byte("pfy_tok\n"), 0o600)
+	os.MkdirAll(filepath.Join(dir, "files", "svc_1", "r1"), 0o755)
+	os.WriteFile(filepath.Join(dir, "files", "svc_1", "r1", "00-app.conf"), []byte("conf"), 0o444)
+	os.MkdirAll(filepath.Join(dir, "src", "svc_1", "op_1"), 0o755)
+	os.WriteFile(filepath.Join(dir, "src", "svc_1", "op_1", "big"), []byte("checkout"), 0o644)
+
+	ctx := context.Background()
+	p, err := st.CreateProject(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs, _ := st.Environments(ctx, p.ID)
+	sp := &spec.Service{Kind: spec.KindPostgres, Postgres: &spec.Postgres{Version: "17", Password: "pw",
+		Databases: []spec.Database{{Name: "extra", Password: "x"}}}}
+	sp.Normalize("db")
+	svc, err := st.CreateService(ctx, envs[0].ID, "db", "test", sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDeployed(ctx, svc.ID, 1, "postgres:17"); err != nil {
+		t.Fatal(err)
+	}
+	asp := &spec.Service{Kind: spec.KindApp, Image: "nginx", Volumes: []spec.Volume{{Name: "uploads", Target: "/srv"}, {Source: "/etc/x", Target: "/x"}}}
+	asp.Normalize("web")
+	app, err := st.CreateService(ctx, envs[0].ID, "web", "test", asp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDeployed(ctx, app.ID, 1, "nginx"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting(ctx, "secret-thing", []byte("sealed value")); err != nil {
+		t.Fatal(err)
+	}
+	eng := &fakeEngine{}
+	m, err := New(st, eng, dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env{dir: dir, st: st, box: box, m: m, eng: eng, db: svc.ID, app: app.ID}
+}
+
+var testS3 = func(url string) *S3Config {
+	return &S3Config{Endpoint: url, Bucket: "b", Prefix: "passify", AccessKeyID: "key", SecretAccessKey: "s"}
+}
+
+// The whole path for Passify itself: back up, lose the server, restore the
+// data directory from the off-server copy with nothing but the backup key,
+// and read the sealed secrets again. No app data is in it.
+func TestSystemBackupAndRestore(t *testing.T) {
+	e := setup(t)
+	f, srv := newFakeS3(t)
+	ctx := context.Background()
+	cfg := DefaultSystemConfig()
+	cfg.S3 = testS3(srv.URL)
+	if _, err := e.m.SetSystemConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.m.RunNow(ctx, System, "test", nil)
+	if err != nil {
+		t.Fatalf("run: %v %+v", err, run)
+	}
+	if len(run.Items) != 1 || !run.Items[0].Verified || !run.Items[0].Uploaded || run.Items[0].Error != "" {
+		t.Fatalf("items %+v", run.Items)
+	}
+	if keys := f.keys(); strings.Join(keys, ",") != "passify/system/"+run.ID+"/data.tar.gz.pfyb" {
+		t.Fatalf("uploaded %v", keys)
+	}
+	if bytes.Contains(f.objects[f.keys()[0]], []byte("pfy_tok")) {
+		t.Fatal("not encrypted")
+	}
+	if len(e.eng.restored) != 0 {
+		t.Fatal("touched app data")
+	}
+
+	// The server is gone: only the bucket and the backup key are left.
+	os.RemoveAll(e.m.runDir(System, run.ID))
+	key, err := LoadKey(filepath.Join(e.dir, KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *testS3(srv.URL)
+	c.Prefix = "passify/"
+	rc, err := newS3(c).Get(ctx, "system/"+run.ID+"/data.tar.gz.pfyb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := Decrypt(rc, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newDir := filepath.Join(t.TempDir(), "data")
+	if err := RestoreDataArchive(plain, newDir, false, func(p string) error { return store.CheckFile(ctx, p) }); err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	for _, p := range []string{"api-token", "master.key", "files/svc_1/r1/00-app.conf"} {
+		if _, err := os.Stat(filepath.Join(newDir, p)); err != nil {
+			t.Errorf("%s not restored", p)
+		}
+	}
+	for _, p := range []string{"src", KeyFile, "backups"} {
+		if _, err := os.Stat(filepath.Join(newDir, p)); err == nil {
+			t.Errorf("%s should not be in the backup", p)
+		}
+	}
+	box, err := secret.Open(filepath.Join(newDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := store.Open(filepath.Join(newDir, "passify.db"), box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if v, err := st2.Setting(ctx, "secret-thing"); err != nil || string(v) != "sealed value" {
+		t.Fatalf("sealed setting after restore: %q %v", v, err)
+	}
+	if ps, _ := st2.Projects(ctx); len(ps) != 1 || ps[0].Name != "acme" {
+		t.Fatalf("projects after restore: %+v", ps)
+	}
+	// The run is still readable through Open, from S3.
+	rc2, err := e.m.Open(ctx, System, run.ID, "data.tar.gz.pfyb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, rc2)
+	rc2.Close()
+
+	// Restoring over a live data directory needs -force.
+	if err := RestoreDataArchive(strings.NewReader(""), e.dir, false, nil); err == nil {
+		t.Fatal("restored over a non-empty data dir")
+	}
+}
+
+// App backups do nothing until a policy names what to keep, then save
+// exactly that, in their own namespace.
+func TestAppBackupsAreOptIn(t *testing.T) {
+	e := setup(t)
+	f, srv := newFakeS3(t)
+	ctx := context.Background()
+	if _, err := e.m.RunNow(ctx, Apps, "test", nil); err == nil || !strings.Contains(err.Error(), "nothing to back up") {
+		t.Fatalf("ran with no policies: %v", err)
+	}
+	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false, S3: nil}); err == nil {
+		t.Fatal("accepted a destination that keeps nothing")
+	}
+	if _, err := e.m.SetAppDestination(ctx, Destination{Local: false, S3: testS3(srv.URL)}); err != nil {
+		t.Fatal(err)
+	}
+	// Only what the service has can be chosen; Postgres' raw volume can't.
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.db, Enabled: true, Databases: []string{"nope"}}); err == nil {
+		t.Fatal("accepted an unknown database")
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.db, Enabled: true, Volumes: []string{"data"}}); err == nil {
+		t.Fatal("accepted Postgres' data volume")
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.db, Enabled: true, Hour: 2, Databases: []string{"extra"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: true, Hour: 4, Volumes: []string{"uploads"}}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.m.RunNow(ctx, Apps, "test", nil)
+	if err != nil {
+		t.Fatalf("run: %v %+v", err, run)
+	}
+	var names []string
+	for _, it := range run.Items {
+		if !it.Verified || !it.Uploaded {
+			t.Fatalf("item %+v", it)
+		}
+		names = append(names, it.Name)
+	}
+	want := "pg-acme.production.db-extra.dump.pfyb,vol-acme.production.web-uploads.tar.gz.pfyb"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("items %v", names)
+	}
+	if keys := f.keys(); len(keys) != 2 || !strings.HasPrefix(keys[0], "passify/apps/"+run.ID+"/") {
+		t.Fatalf("uploaded %v", keys)
+	}
+	if run.Local {
+		t.Fatal("kept a local copy with local off")
+	}
+	if _, err := os.Stat(e.m.runDir(Apps, run.ID)); err == nil {
+		t.Fatal("staging left on the server")
+	}
+	// Both come back through Open (from S3).
+	for _, n := range names {
+		rc, err := e.m.Open(ctx, Apps, run.ID, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(n, "pg-") {
+			err = e.eng.RestorePostgres(ctx, "", "postgres", "extra", false, rc, io.Discard)
+		} else {
+			err = e.eng.RestoreVolume(ctx, "", "uploads", rc)
+		}
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.HasPrefix(e.eng.restored["extra"], []byte("PGDMP postgres/extra")) {
+		t.Fatal("dump did not round-trip")
+	}
+	if verifyTarGz(bytes.NewReader(e.eng.restored["vol:uploads"])) != nil {
+		t.Fatal("volume did not round-trip")
+	}
+	// Passify's own system never saw them.
+	if runs, _ := e.m.Runs(ctx, System); len(runs) != 0 {
+		t.Fatalf("system history %+v", runs)
+	}
+	// Only one service, by request.
+	run, err = e.m.RunNow(ctx, Apps, "test", []string{e.app})
+	if err != nil || len(run.Items) != 1 || run.Items[0].Volume != "uploads" {
+		t.Fatalf("only: %v %+v", err, run.Items)
+	}
+	// Naming nothing removes the policy.
+	cfg, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app})
+	if err != nil || len(cfg.Policies) != 1 {
+		t.Fatalf("remove policy: %v %+v", err, cfg.Policies)
+	}
+}
+
+func TestFailedDumpFailsRunButKeepsTheRest(t *testing.T) {
+	e := setup(t)
+	e.eng.fail = "extra"
+	ctx := context.Background()
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.db, Enabled: true, Databases: []string{"db", "extra"}}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.m.RunNow(ctx, Apps, "test", nil)
+	if err == nil || run.State != "failed" || !strings.Contains(run.Error, "connection refused") {
+		t.Fatalf("run %+v err %v", run, err)
+	}
+	ok := 0
+	for _, it := range run.Items {
+		if it.Verified {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("want one dump kept, got %+v", run.Items)
+	}
+	if _, err := os.Stat(filepath.Join(e.m.runDir(Apps, run.ID), "pg-acme.production.db-extra.dump.pfyb")); err == nil {
+		t.Fatal("half-written dump left behind")
+	}
+	runs, _ := e.m.Runs(ctx, Apps)
+	if len(runs) != 1 || runs[0].State != "failed" || !runs[0].Local {
+		t.Fatalf("history %+v", runs)
+	}
+}
+
+func TestLocalRetentionAndOpenGuards(t *testing.T) {
+	e := setup(t)
+	for _, id := range []string{"20261201-030000", "20261202-030000", "20261203-030000", "20261204-030000"} {
+		os.MkdirAll(e.m.runDir(System, id), 0o700)
+	}
+	os.MkdirAll(e.m.runDir(Apps, "20261130-030000"), 0o700)
+	e.m.pruneLocal(System, 2, "20261201-030000")
+	for id, keep := range map[string]bool{"20261201-030000": true, "20261202-030000": false, "20261203-030000": true, "20261204-030000": true} {
+		_, err := os.Stat(e.m.runDir(System, id))
+		if (err == nil) != keep {
+			t.Errorf("%s kept=%v", id, err == nil)
+		}
+	}
+	if _, err := os.Stat(e.m.runDir(Apps, "20261130-030000")); err != nil {
+		t.Error("pruning Passify's backups removed an app backup")
+	}
+	for _, bad := range [][2]string{{"../x", "data.tar.gz.pfyb"}, {"20261203-030000", "../../master.key"}, {"20261203-030000", "master.key"}} {
+		if _, err := e.m.Open(context.Background(), System, bad[0], bad[1]); err == nil {
+			t.Errorf("opened %v", bad)
+		}
+	}
+	if _, err := e.m.Open(context.Background(), Kind("../"), "20261203-030000", "x.pfyb"); err == nil {
+		t.Error("opened an unknown kind")
+	}
+}
+
+func TestDue(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	if !e.m.systemDue(ctx, day(3)) || e.m.systemDue(ctx, day(4)) {
+		t.Fatal("default hour 3")
+	}
+	e.m.saveRun(ctx, Run{ID: "20261210-030000", Kind: System, Trigger: "schedule", StartedAt: day(3)})
+	if e.m.systemDue(ctx, day(3)) {
+		t.Fatal("ran twice in one night")
+	}
+	e.m.SetSystemConfig(ctx, SystemConfig{Enabled: false, Hour: 3})
+	if e.m.systemDue(ctx, day(3).AddDate(0, 0, 1)) {
+		t.Fatal("disabled backups ran")
+	}
+
+	if due := e.m.appsDue(ctx, day(2)); len(due) != 0 {
+		t.Fatalf("apps due with no policies: %v", due)
+	}
+	e.m.SetPolicy(ctx, Policy{ServiceID: e.db, Enabled: true, Hour: 2, Databases: []string{"db"}})
+	e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: false, Hour: 2, Volumes: []string{"uploads"}})
+	if due := e.m.appsDue(ctx, day(2)); len(due) != 1 || due[0] != e.db {
+		t.Fatalf("due %v", due)
+	}
+	e.m.saveRun(ctx, Run{ID: "20261210-020000", Kind: Apps, Trigger: "schedule", StartedAt: day(2),
+		Items: []Item{{ServiceID: e.db}}})
+	if due := e.m.appsDue(ctx, day(2)); len(due) != 0 {
+		t.Fatalf("ran twice: %v", due)
+	}
+}
+
+func day(h int) time.Time { return time.Date(2026, 12, 10, h, 30, 0, 0, time.Local) }

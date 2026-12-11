@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type GitHubInfo, type OIDCInfo, type ZoneRecord } from "../api";
+import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
 import { Crumbs, describeError, Dialog, Icon, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
+import { NotificationsSection } from "../notifications";
 
 export function Settings() {
   const [params, setParams] = useSearchParams();
@@ -28,6 +29,8 @@ export function Settings() {
       <div style={{ maxWidth: 760, display: "flex", flexDirection: "column", gap: 16 }}>
         {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
         <SignInCard />
+        <SessionsCard />
+        <NotificationsSection />
         <DNSCard />
         <TunnelCard />
         <PanelDomainCard />
@@ -376,10 +379,12 @@ function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
         <div><dt>Issuer</dt><dd className="mono">{info.issuer}</dd></div>
         <div><dt>Client ID</dt><dd className="mono">{info.clientId}</dd></div>
         <div><dt>Who may sign in</dt>
-          <dd>{info.groups.length ? <>Members of {info.groups.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>)}</> : <>Anyone {info.name} lets into this app</>}</dd></div>
+          <dd>{info.groups.length ? <>Members of {info.groups.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>)}</>
+            : info.allowAnyone ? <>Anyone {info.name} lets into this app</> : <>Nobody: no groups are set</>}</dd></div>
         <div><dt>You</dt>
           <dd>{viaProvider ? <>Signed in as <b>{info.signedInAs}</b></> : <>Signed in with the {info.signedInAs ?? "API token"} · <a href="/api/v1/auth/oidc/start">try {info.name}</a></>}</dd></div>
       </dl>
+      {info.warning && <div className="error-box">{info.warning.charAt(0).toUpperCase() + info.warning.slice(1)}.</div>}
       <CopyField label="Redirect URI" value={info.redirectUri} hint={`Registered for this app in ${info.name}.`} />
       <div style={{ display: "flex", gap: 8 }}>
         <button type="button" className="btn" onClick={onEdit}>Edit</button>
@@ -397,10 +402,12 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
   const [clientId, setClientId] = useState(info.clientId ?? "");
   const [secret, setSecret] = useState("");
   const [groups, setGroups] = useState(info.groups.join(", "));
+  const [anyone, setAnyone] = useState(info.allowAnyone);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ title: string; body?: string } | null>(null);
   const keepSecret = info.hasSecret && clientId === info.clientId && issuer === info.issuer;
-  const ready = issuer.trim() && clientId.trim() && (secret.trim() || keepSecret);
+  const groupList = groups.split(",").map((g) => g.trim()).filter(Boolean);
+  const ready = issuer.trim() && clientId.trim() && (secret.trim() || keepSecret) && (groupList.length > 0 || anyone);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -408,7 +415,7 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
     setSaving(true);
     setError(null);
     try {
-      const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groups.split(",").map((g) => g.trim()).filter(Boolean) });
+      const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groupList, allowAnyone: groupList.length === 0 && anyone });
       qc.setQueryData(["oidc"], out);
       qc.invalidateQueries({ queryKey: ["session"] });
       toast({ title: `Sign-in with ${out.name} saved`, body: "Sign out to try it; the password and token still work." });
@@ -437,9 +444,13 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
           <input className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)}
             placeholder={keepSecret ? "unchanged" : ""} /></label>
       </div>
-      <label className="field"><span>Only these groups <span className="faint">(optional)</span></span>
+      <label className="field"><span>Groups that may sign in</span>
         <input className="input mono" value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="admin" />
-        <small>Comma-separated. Empty lets in everyone the provider lets into this app.</small></label>
+        <small>Comma-separated. Whoever signs in here controls this server, so name the group of people who should.</small></label>
+      {groupList.length === 0 && (
+        <label className="check"><input type="checkbox" checked={anyone} onChange={(e) => setAnyone(e.target.checked)} />
+          Let in anyone {name || "the provider"} lets into this app, without a group</label>
+      )}
       {error && <div className="error-box"><b>{error.title}</b>{error.body && <div style={{ marginTop: 4 }}>{error.body}</div>}</div>}
       <div style={{ display: "flex", gap: 8 }}>
         <button type="submit" className="btn primary" disabled={!ready || saving}>
@@ -448,6 +459,74 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
         {canCancel && <button type="button" className="btn" onClick={onDone} disabled={saving}>Cancel</button>}
       </div>
     </form>
+  );
+}
+
+// ---------- sessions ----------
+
+function device(ua: string) {
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /curl|Go-http/.test(ua) ? "Script" : "Browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Mac OS X/.test(ua) ? "macOS" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
+// SessionsCard lists signed-in browsers and signs them out.
+function SessionsCard() {
+  const q = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const ask = useConfirm();
+  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  const others = q.data.filter((x) => !x.current);
+  const revoke = async (x: PanelSession) => {
+    await api.revokeSession(x.id).catch((e) => toast({ title: describeError(e).title, bad: true }));
+    qc.invalidateQueries({ queryKey: ["sessions"] });
+  };
+  const everywhere = async (keepCurrent: boolean) => {
+    const ok = await ask({
+      title: keepCurrent ? "Sign out every other browser?" : "Sign out everywhere?", danger: true,
+      confirmLabel: "Sign out", busyLabel: "Signing out",
+      body: keepCurrent
+        ? <>Every other browser has to sign in again. Agents using the API token are not affected; rotate <span className="mono">data/api-token</span> for that.</>
+        : <>Every browser, this one included, has to sign in again. Agents using the API token are not affected.</>,
+      run: async () => {
+        const r = await api.revokeSessions(keepCurrent);
+        toast({ title: `${r.revoked} session${r.revoked === 1 ? "" : "s"} signed out` });
+      },
+    });
+    if (!ok) return;
+    if (keepCurrent) qc.invalidateQueries({ queryKey: ["sessions"] });
+    else qc.invalidateQueries({ queryKey: ["session"] });
+  };
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title">Signed-in browsers</div>
+          <div className="muted" style={{ fontSize: 13 }}>Sessions last 30 days. Sign out one you don't recognise, or all of them.</div>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="t">
+          <thead><tr><th>Who</th><th>Device</th><th>From</th><th>Last seen</th><th /></tr></thead>
+          <tbody>
+            {q.data.map((x) => (
+              <tr key={x.id}>
+                <td>{x.method === "oidc" ? x.who : x.method === "token" ? "API token" : "Password"}</td>
+                <td className="muted" title={x.userAgent}>{device(x.userAgent)}</td>
+                <td className="mono muted" style={{ fontSize: 12 }}>{x.ip}</td>
+                <td className="muted" title={x.lastSeen}>{x.current ? "this browser" : ago(x.lastSeen)}</td>
+                <td style={{ textAlign: "right" }}>{!x.current && <button type="button" className="btn sm" onClick={() => revoke(x)}>Sign out</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn" disabled={others.length === 0} onClick={() => everywhere(true)}>Sign out other browsers…</button>
+        <button type="button" className="btn danger" onClick={() => everywhere(false)}>Sign out everywhere…</button>
+      </div>
+    </div>
   );
 }
 
@@ -472,7 +551,7 @@ function PanelDomainCard() {
       confirmLabel: next ? "Save" : "Remove", busyLabel: "Saving", danger: !next,
       body: next
         ? <>The proxy routes <span className="mono">{next}</span> to this panel, and its DNS record (or tunnel route) is made like a service's.
-          Anyone who reaches it still has to sign in, so set <span className="mono">PASSIFY_PASSWORD</span> or keep the API token safe.</>
+          Anyone who reaches it still has to sign in, so keep the API token safe.</>
         : <>The panel stays reachable at its own address ({location.host}); the record for {cur} is removed.</>,
       run: async () => {
         qc.setQueryData(["system"], await api.setPanelDomain(next));

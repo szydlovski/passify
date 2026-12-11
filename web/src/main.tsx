@@ -6,6 +6,7 @@ import "./styles.css";
 import { Shell } from "./shell";
 import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
+import { registerServiceWorker } from "./notifications";
 import { setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
@@ -13,6 +14,7 @@ import { ProjectPage } from "./pages/project";
 import { ServicePage } from "./pages/service";
 import { Deployments } from "./pages/deployments";
 import { Domains } from "./pages/domains";
+import { Backups } from "./pages/backups";
 import { Databases } from "./pages/databases";
 import { Later } from "./pages/later";
 import { ServerPage } from "./pages/server";
@@ -41,7 +43,7 @@ const router = createBrowserRouter([
       { path: "/deployments", element: <Deployments /> },
       { path: "/domains", element: <Domains /> },
       { path: "/databases", element: <Databases /> },
-      { path: "/backups", element: <Later view="backups" /> },
+      { path: "/backups", element: <Backups /> },
       { path: "/agents", element: <Later view="agents" /> },
       { path: "/servers/:id", element: <ServerPage /> },
       { path: "/settings", element: <Settings /> },
@@ -51,6 +53,8 @@ const router = createBrowserRouter([
     ] }],
   },
 ]);
+
+registerServiceWorker();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
