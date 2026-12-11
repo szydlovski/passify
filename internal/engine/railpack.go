@@ -164,11 +164,12 @@ func (e *Engine) railpackPrepare(ctx context.Context, rep *ops.Reporter, appDir,
 }
 
 // railpackBuild builds the plan with Railpack's BuildKit frontend.
-func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, work, tag, cacheKey string, env, lbls map[string]string) error {
+// hashed is the part of env whose changes rebuild layers.
+func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, work, tag, cacheKey string, env, hashed, lbls map[string]string) error {
 	args := []string{"build", "--progress", "plain",
 		"--build-arg", "BUILDKIT_SYNTAX=" + RailpackImage,
 		"--build-arg", "cache-key=" + cacheKey,
-		"--build-arg", "secrets-hash=" + secretsHash(env),
+		"--build-arg", "secrets-hash=" + secretsHash(hashed),
 		"-f", filepath.Join(work, "plan.json"), "-t", tag}
 	if NoCache(ctx) {
 		args = append(args, "--no-cache")
@@ -185,7 +186,60 @@ func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, w
 	args = append(args, appDir)
 	w := rep.Writer()
 	defer w.Flush()
-	return run(ctx, w, appDir, penv, "docker", args...)
+	if err := run(ctx, w, appDir, penv, "docker", args...); err != nil {
+		return err
+	}
+	// Railpack's frontend ignores --label: stamp them in a one-line build.
+	stamp := []string{"build", "--progress", "quiet", "-t", tag}
+	for _, k := range sortedKeys(lbls) {
+		stamp = append(stamp, "--label", k+"="+lbls[k])
+	}
+	stamp = append(stamp, "-")
+	return runStdin(ctx, w, "FROM "+tag+"\n", "docker", stamp...)
+}
+
+// runStdin runs a command with input on stdin, output to w.
+func runStdin(ctx context.Context, w io.Writer, input, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(input)
+	cmd.Stdout, cmd.Stderr = w, w
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	return cmd.Run()
+}
+
+// hashedEnv is what invalidates an app's Railpack layers: build args,
+// build secrets, Railpack's own settings and variables frameworks inline
+// into the bundle. Other runtime variables reach the build too, but
+// changing them only restarts the app on its cached build.
+func hashedEnv(sp *spec.Service, env map[string]string) map[string]string {
+	if sp.Kind == spec.KindStatic {
+		return env // a site is all build output
+	}
+	out := map[string]string{}
+	keep := map[string]bool{}
+	if sp.Build != nil {
+		for k := range sp.Build.Args {
+			keep[k] = true
+		}
+		for k := range sp.Build.Secrets {
+			keep[k] = true
+		}
+	}
+	for k, v := range env {
+		if keep[k] || inlinedVar(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func inlinedVar(k string) bool {
+	for _, p := range []string{"RAILPACK_", "NIXPACKS_", "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "NODE_VERSION", "PYTHON_VERSION", "GO_VERSION", "BUN_VERSION"} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // secretsHash changes when any build variable does, so layers that read
@@ -221,5 +275,5 @@ func (e *Engine) buildApp(ctx context.Context, rep *ops.Reporter, dir, tag strin
 	for k, v := range lbls {
 		l[k] = v
 	}
-	return e.railpackBuild(ctx, rep, appDir, work, tag, cacheKey, env, l)
+	return e.railpackBuild(ctx, rep, appDir, work, tag, cacheKey, env, hashedEnv(sp, env), l)
 }

@@ -216,7 +216,7 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 		rep.Logf("plain files: nothing to build, publishing %s", "."+rel+"/")
 		return meta, copyTree(from, out)
 	}
-	if err := e.railpackBuild(ctx, rep, appDir, work, tag, s.ID, env, lbls); err != nil {
+	if err := e.railpackBuild(ctx, rep, appDir, work, tag, s.ID, env, env, lbls); err != nil {
 		return meta, err
 	}
 	defer removeImage()

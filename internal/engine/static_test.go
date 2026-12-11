@@ -192,3 +192,15 @@ func TestReuseSteps(t *testing.T) {
 		t.Fatalf("static %v", got)
 	}
 }
+
+func TestHashedEnv(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "x", "VITE_API": "y", "RAILPACK_NODE_VERSION": "22", "TOKEN": "s"}
+	app := &spec.Service{Kind: spec.KindApp, Build: &spec.Build{Secrets: map[string]string{"TOKEN": "s"}}}
+	h := hashedEnv(app, env)
+	if _, ok := h["DATABASE_URL"]; ok || h["VITE_API"] != "y" || h["RAILPACK_NODE_VERSION"] != "22" || h["TOKEN"] != "s" {
+		t.Fatalf("app hash covers %v", h)
+	}
+	if len(hashedEnv(&spec.Service{Kind: spec.KindStatic}, env)) != 4 {
+		t.Fatal("a site rebuilds on any variable")
+	}
+}

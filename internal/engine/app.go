@@ -96,7 +96,8 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	}
 
 	// Railpack images listen on $PORT, like on Railway.
-	if _, ok := sp.Env["PORT"]; !ok && len(sp.Domains) > 0 && e.builtBy(ctx, image) == spec.BuilderRailpack {
+	if _, ok := sp.Env["PORT"]; !ok && len(sp.Domains) > 0 &&
+		(e.builtBy(ctx, image) == spec.BuilderRailpack || (sp.Git != nil && sp.Build != nil && sp.Build.Builder == spec.BuilderRailpack)) {
 		if sp.Env == nil {
 			sp.Env = map[string]string{}
 		}
