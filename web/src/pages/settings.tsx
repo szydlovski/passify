@@ -6,6 +6,7 @@ import { Crumbs, describeError, Dialog, Icon, SectionLayout, useConfirm, useToas
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
 import { StorageCard } from "../storage";
+import { LogHistoryCard } from "../logHistory";
 
 const sections = [
   { id: "integrations", label: "Integrations", icon: "plug" },
@@ -44,6 +45,7 @@ export function Settings() {
       <DNSCard />
       <TunnelCard />
       <StorageCard />
+      <LogHistoryCard />
     </>,
     "sign-in": <>
       <SignInCard />

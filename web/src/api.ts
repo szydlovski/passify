@@ -191,6 +191,8 @@ export interface BackupRun {
 export type S3View = Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
 export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; storage?: { id: string; name: string } }
 export interface ComposeDB { service: string; engine: Engine; version: string; databases: string[]; volumes?: string[]; adopted: boolean; problem?: string }
+export interface LogsIntegration { configured: boolean; store?: "victorialogs" | "loki"; url?: string; retention?: string; user?: string; hasPassword?: boolean; project: string; services: Service[] }
+export interface HistoryLine { time: string; stream?: string; container?: string; part?: string; message: string }
 export type StorageInput = S3Config & { name: string };
 export type StorageLocation = S3View & { id: string; name: string; usedBy: BackupKind[] };
 export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[] }
@@ -272,6 +274,11 @@ export const api = {
     call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
   composeDatabases: (id: string) => call<{ databases: ComposeDB[] }>("GET", `/services/${id}/databases`),
   adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
+  logsIntegration: () => call<LogsIntegration>("GET", "/logs"),
+  setupLogs: (body: { store: string; url?: string; retention?: string; user?: string; password?: string }) => call<{ operations: Operation[] }>("POST", "/logs", body),
+  removeLogs: () => call<void>("DELETE", "/logs"),
+  logHistory: (id: string, q: string, since: string) =>
+    call<{ lines: HistoryLine[] }>("GET", `/services/${id}/logs/history?` + new URLSearchParams({ q, since, limit: "1000" }).toString()),
   storage: () => call<{ locations: StorageLocation[] }>("GET", "/storage"),
   saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),
   testStorage: (body: StorageInput & { id?: string }) => call<{ ok: boolean }>("POST", "/storage/test", body),

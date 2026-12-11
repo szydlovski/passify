@@ -97,6 +97,15 @@ sudo systemctl start passify
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
 
+**Log history** (Settings → Integrations → Log history). The Logs tab
+streams recent output from Docker (`json-file`, 10 MB × 3 per container).
+For history across restarts and deploys, one click deploys
+[Vector](https://vector.dev) and [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)
+as services of a `logs` project (or Vector alone, shipping to your own
+VictoriaLogs or Loki). Vector reads the Docker logs of every Passify
+container, and each service's Logs tab gets a History view that searches
+them. Passify itself stores no logs.
+
 **Notifications** (Settings → Notifications). The panel is a PWA: in each
 browser where you press "Turn on notifications" (on iPhone, add Passify to
 the Home Screen first) alerts arrive as Web Push notifications, encrypted

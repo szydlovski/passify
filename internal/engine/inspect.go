@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -357,4 +358,21 @@ func (e *Engine) Usage(ctx context.Context) (map[string]ServiceUsage, []string, 
 	}
 	wg.Wait()
 	return out, restarting, nil
+}
+
+// ServiceAddr is the http:// address of a service's live container on the
+// edge network, which passifyd reaches directly.
+func (e *Engine) ServiceAddr(ctx context.Context, serviceID string, port int) (string, error) {
+	name := e.Live(serviceID)
+	if name == "" {
+		return "", errNoLive
+	}
+	in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", err
+	}
+	if ep := in.Container.NetworkSettings.Networks[EdgeNetwork]; ep != nil && ep.IPAddress.IsValid() {
+		return fmt.Sprintf("http://%s:%d", ep.IPAddress, port), nil
+	}
+	return "", errors.New("the container has no address on the edge network")
 }

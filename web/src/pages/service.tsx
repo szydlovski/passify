@@ -505,6 +505,60 @@ function parseLine(l: string): LogLine {
 }
 
 function LogsTab({ s }: { s: Service }) {
+  const integ = useQuery({ queryKey: ["logs-integration"], queryFn: api.logsIntegration, staleTime: 60_000 });
+  const [mode, setMode] = useState<"live" | "history">("live");
+  const switcher = integ.data?.configured ? (
+    <div className="seg sm" role="tablist" aria-label="Logs">
+      <button type="button" className={mode === "live" ? "on" : ""} onClick={() => setMode("live")}>Live</button>
+      <button type="button" className={mode === "history" ? "on" : ""} onClick={() => setMode("history")}>History</button>
+    </div>
+  ) : null;
+  return mode === "history" && switcher ? <LogHistory s={s} switcher={switcher} /> : <LiveLogs s={s} switcher={switcher} />;
+}
+
+// LogHistory searches the log store set up under Integrations.
+function LogHistory({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
+  const [since, setSince] = useState("24h");
+  const [input, setInput] = useState("");
+  const [q, setQ] = useState("");
+  const res = useQuery({ queryKey: ["log-history", s.id, q, since], queryFn: () => api.logHistory(s.id, q, since) });
+  const lines = res.data?.lines ?? [];
+  const parts = [...new Set(lines.map((l) => l.part).filter(Boolean))] as string[];
+  return (
+    <div className="terminal">
+      <div className="terminal-head">
+        <span style={{ display: "flex", gap: 10, alignItems: "center" }}>{switcher}
+          {res.error ? <span style={{ color: "var(--bad)" }}>● {describeError(res.error).title}</span> : res.isFetching ? <span className="muted"><span className="spinner" /> Searching…</span> : <span className="muted">{lines.length} line{lines.length === 1 ? "" : "s"}{lines.length >= 1000 ? " (newest 1000)" : ""}</span>}
+        </span>
+        <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="seg sm" role="tablist" aria-label="Range">
+            {["1h", "24h", "7d", "30d"].map((x) => <button key={x} type="button" className={since === x ? "on" : ""} onClick={() => setSince(x)}>{x}</button>)}
+          </div>
+          <form onSubmit={(e) => { e.preventDefault(); setQ(input.trim()); }}>
+            <input className="input sm" placeholder="Search, then Enter" value={input} onChange={(e) => setInput(e.target.value)} style={{ width: 200 }} aria-label="Search log history" />
+          </form>
+          <button type="button" className="btn sm" onClick={() => res.refetch()}>Refresh</button>
+        </span>
+      </div>
+      <div className="terminal-body log-body" style={{ maxHeight: "calc(100vh - 330px)", minHeight: 360 }}>
+        {[...lines].reverse().map((l, i) => {
+          const level = levelOf(l.message);
+          return (
+            <div key={i} className={"log-line " + level}>
+              <span className="ts" title={l.time}>{new Date(l.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })} </span>
+              {l.part && <span className={"src c" + (parts.indexOf(l.part) % 4)}>{l.part} </span>}
+              {level && <span className={"lvl " + level}>{level === "error" ? "ERR" : level === "warn" ? "WRN" : level === "debug" ? "DBG" : "INF"}</span>}
+              <span className="msg">{l.message}</span>
+            </div>
+          );
+        })}
+        {!res.isFetching && !res.error && lines.length === 0 && <div className="faint">{q ? "No lines match." : "Nothing stored for this range yet. History starts when log history was set up."}</div>}
+      </div>
+    </div>
+  );
+}
+
+function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
@@ -543,7 +597,7 @@ function LogsTab({ s }: { s: Service }) {
   return (
     <div className="terminal">
       <div className="terminal-head">
-        <span>{err ? <span style={{ color: "var(--bad)" }}>● {err}</span> : paused ? "Paused" : <><span style={{ color: "var(--ok)" }}>●</span> Streaming · {s.status.container ?? s.name}</>}</span>
+        <span style={{ display: "flex", gap: 10, alignItems: "center" }}>{switcher}{err ? <span style={{ color: "var(--bad)" }}>● {err}</span> : paused ? "Paused" : <><span style={{ color: "var(--ok)" }}>●</span> Streaming · {s.status.container ?? s.name}</>}</span>
         <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <div className="seg sm" role="tablist" aria-label="Level">
             <button type="button" className={min === "all" ? "on" : ""} onClick={() => setMin("all")}>All</button>
