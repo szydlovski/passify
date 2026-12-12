@@ -20,7 +20,8 @@ const PAGES: Omit<Hit, "key" | "kind">[] = [
   { title: "Settings · Backups", to: "/settings/backups", words: "storage s3 schedule key encryption recovery restore" },
   { title: "Settings · Integrations", to: "/settings/integrations", words: "github app logs history" },
   { title: "Settings · Alerts", to: "/settings/alerts", words: "email smtp webhook notifications" },
-  { title: "Settings · Servers & updates", to: "/settings/servers", words: "update version auto agents add server" },
+  { title: "Update Passify", to: "/update", words: "update upgrade version release new auto automatic install" },
+  { title: "Settings · Servers & updates", to: "/settings/servers", words: "update version agents add server" },
 ];
 
 export function useSearchShortcut(open: () => void) {

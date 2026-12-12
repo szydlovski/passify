@@ -770,3 +770,19 @@ img.brand-mark { object-fit: cover; }
 .search-btn span { flex: 1; text-align: left; }
 .search-btn:hover { color: var(--text); }
 @media (max-width: 760px) { .palette-overlay { padding-top: 0; } .dialog.palette { border-radius: 0; min-height: 100%; } .palette-sub { display: none; } }
+
+/* Update screen (/update) and its link in Settings → Servers & updates. */
+.update-hero { gap: calc(12px * var(--d)); }
+.update-hero.available { border-color: var(--accent); }
+.update-hero-title { font-size: 18px; font-weight: 600; color: var(--text-strong); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.update-notes { border-top: 1px solid var(--line); padding-top: calc(12px * var(--d)); display: flex; flex-direction: column; gap: 8px; }
+.update-notes-body { font-size: 13px; line-height: 1.6; color: var(--text-2); max-height: 420px; overflow: auto; }
+.update-notes-body p, .update-notes-body ul { margin: 0 0 8px; }
+.update-notes-body ul { padding-left: 20px; }
+.update-notes-h { font-weight: 600; color: var(--text); margin: 10px 0 4px; }
+.update-notes-h:first-child { margin-top: 0; }
+.update-link { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: calc(10px * var(--d)) calc(14px * var(--d)); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; color: var(--text-2); text-decoration: none; }
+.update-link:hover { border-color: var(--text-2); }
+.update-link.available { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.update-link-go { font-weight: 600; white-space: nowrap; color: var(--accent); }
+.update-link.available .update-link-go { color: var(--warn-text); }

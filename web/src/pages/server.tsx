@@ -1,10 +1,9 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { ago, Crumbs, describeError, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
-import type { MeshSettings, ServerInfo, SystemInfo } from "../api";
-import { startUpdating } from "../updating";
+import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
 
 export function ServerPage() {
@@ -43,7 +42,7 @@ export function ServerPage() {
       {(s.remote || (servers.data?.length ?? 0) > 1) && <MeshCard s={s} />}
       <ServerHistory id={s.id} />
       {!s.remote && (
-        <div className="muted" style={{ fontSize: 13 }}>Version, updates and other servers: <Link to="/settings/servers">Settings → Servers & updates</Link>.</div>
+        <div className="muted" style={{ fontSize: 13 }}><Link to="/update">Update Passify</Link> · version and other servers: <Link to="/settings/servers">Settings → Servers & updates</Link>.</div>
       )}
     </>
   );
@@ -80,142 +79,28 @@ function CleanupButton() {
   return <button type="button" className="btn sm" style={{ marginLeft: 8 }} onClick={run}>Clean up…</button>;
 }
 
-// ReleaseBlock: is there a newer Passify on GitHub, and install it.
-function ReleaseBlock() {
-  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000 });
-  const ask = useConfirm();
-  const qc = useQueryClient();
-  const [checking, setChecking] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [repo, setRepo] = useState("");
-  const r = rel.data;
-  const check = async () => {
-    setChecking(true);
-    try { qc.setQueryData(["release"], await api.release(true)); } finally { setChecking(false); }
-  };
-  const install = async () => {
-    if (!r?.latest) return;
-    const since = qc.getQueryData<SystemInfo>(["system"])?.startedAt ?? (await api.system()).startedAt;
-    const ok = await ask({
-      title: `Update Passify to ${r.latest}?`, confirmLabel: "Update and restart", busyLabel: "Downloading",
-      body: <>Downloads {r.asset} from the <a href={r.url} target="_blank" rel="noreferrer">{r.latest} release</a>, checks its checksum and that it runs, then restarts Passify.
-        Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
-      run: async () => { await api.installRelease(r.latest!); },
-    });
-    if (ok) startUpdating(since);
-  };
-  const saveRepo = async () => {
-    qc.setQueryData(["release"], await api.setReleaseRepo(repo.trim()));
-    setEditing(false);
-  };
-  if (rel.isLoading) return <div className="muted" style={{ fontSize: 13 }}><span className="spinner" /> Checking GitHub for a newer Passify…</div>;
-  if (!r) return null;
-  const source = editing ? (
-    <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-      <input className="input mono" style={{ height: 28, width: 220 }} value={repo} placeholder="owner/name (empty: default)" onChange={(e) => setRepo(e.target.value)} />
-      <button type="button" className="btn sm" onClick={saveRepo}>Save</button>
-      <button type="button" className="btn sm" onClick={() => setEditing(false)}>Cancel</button>
-    </span>
-  ) : (
-    <>from <a href={`https://github.com/${r.repo}/releases`} target="_blank" rel="noreferrer" className="mono">{r.repo}</a>{" "}
-      <button type="button" className="linkish" onClick={() => { setRepo(r.repo); setEditing(true); }}>change</button></>
-  );
-  return (
-    <div className={"notice" + (r.available ? "" : " quiet")} style={{ margin: "0 0 12px" }}>
-      {r.error ? (
-        <>
-          <div className="notice-title">Can't check for updates</div>
-          <div style={{ fontSize: 13 }}>{r.error}</div>
-        </>
-      ) : r.available ? (
-        <>
-          <div className="notice-title">Passify {r.latest} is available</div>
-          <div style={{ fontSize: 13 }}>
-            {r.devBuild ? <>This is a development build (<span className="mono">{r.current}</span>); the {r.latest} release replaces it.</> : <>You're on {r.current}.</>}
-            {r.publishedAt && <> Released {ago(r.publishedAt)}.</>} <a href={r.url} target="_blank" rel="noreferrer">Release notes</a>
-          </div>
-          <div><button type="button" className="btn primary sm" onClick={install}>Update to {r.latest}</button></div>
-        </>
-      ) : (
-        <div style={{ fontSize: 13 }}><b>Up to date.</b> {r.current} is the latest release.</div>
-      )}
-      <div className="muted" style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        Releases {source} · checked {ago(r.checkedAt)}
-        <button type="button" className="linkish" disabled={checking} onClick={check}>{checking ? "checking…" : "check now"}</button>
-      </div>
-    </div>
-  );
-}
-
-// AutoUpdateRow: install new releases by themselves, once a day in a
-// chosen hour, behind the restore-drill gate.
-function AutoUpdateRow() {
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["auto-update"], queryFn: api.autoUpdate });
-  const [err, setErr] = useState("");
-  const v = q.data;
-  if (!v) return null;
-  const save = async (next: { enabled: boolean; hour: number }) => {
-    setErr("");
-    try { qc.setQueryData(["auto-update"], await api.setAutoUpdate(next)); } catch (e) { setErr(describeError(e).title); }
-  };
-  const st = v.status;
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, margin: "0 0 12px" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 13 }}>
-        <label className="check"><input type="checkbox" checked={v.enabled} onChange={(e) => save({ enabled: e.target.checked, hour: v.hour })} /> Install new releases automatically</label>
-        <span className="muted">daily at</span>
-        <select className="select sm" style={{ width: "auto" }} value={v.hour} aria-label="Update hour" onChange={(e) => save({ enabled: v.enabled, hour: +e.target.value })}>
-          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
-        </select>
-      </div>
-      <div className="muted" style={{ fontSize: 12 }}>
-        Only when nothing is running, the last <Link to="/backups">restore drill</Link> passed and a fresh backup of Passify succeeds first. A version that doesn't start is rolled back.
-        {!v.gate.ok && <> <b style={{ color: "var(--warn)" }}>On hold now:</b> {v.gate.why}.</>}
-      </div>
-      {st.state && st.at && (
-        <div className="muted" style={{ fontSize: 12 }}>
-          Last check {ago(st.at)}: <span className={"pill " + (st.state === "current" ? "ok" : st.state === "waiting" ? "warn" : st.state === "failed" ? "bad" : "info")}>{st.state}</span> {st.message}
-        </div>
-      )}
-      {err && <div className="error-box">{err}</div>}
-    </div>
-  );
-}
-
-// PassifyCard shows which Passify runs here and installs a new one.
+// PassifyCard shows which Passify runs here and links to the update
+// screen, which holds everything about updating it.
 function PassifyCard() {
-  const sys = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: (q) => (q.state.data?.lastUpdate?.state === "restarting" ? 2000 : false) });
+  const sys = useQuery({ queryKey: ["system"], queryFn: api.system });
   const tunnel = useQuery({ queryKey: ["tunnel"], queryFn: api.tunnel });
-  const ask = useConfirm();
-  const input = useRef<HTMLInputElement>(null);
+  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false, enabled: !!sys.data?.canUpdate });
   const i = sys.data;
   if (!i) return null;
-  const u = i.lastUpdate;
-
-  const pick = async (f: File) => {
-    const ok = await ask({
-      title: "Install this Passify?", confirmLabel: "Install and restart", busyLabel: "Uploading",
-      body: <>Uploads <span className="mono">{f.name}</span> ({(f.size / 1024 / 1024).toFixed(1)} MB), checks it runs, swaps it in and restarts Passify.
-        Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
-      run: async () => { await api.updatePassify(f); },
-    });
-    if (ok) startUpdating(i.startedAt);
-  };
-
+  const r = rel.data;
   return (
     <div className="card card-pad">
-      <div className="card-head">
-        <div className="card-title">Passify</div>
-        {i.canUpdate && (
-          <>
-            <input ref={input} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) pick(f); }} />
-            <button type="button" className="btn sm" title="Install a passifyd binary built with scripts/release.sh" onClick={() => input.current?.click()}>Install from file…</button>
-          </>
-        )}
-      </div>
-      {i.canUpdate && <ReleaseBlock />}
-      {i.canUpdate && <AutoUpdateRow />}
+      <div className="card-head"><div className="card-title">Passify</div></div>
+      <Link to="/update" className={"update-link" + (r?.available ? " available" : "")}>
+        <span>
+          {!i.canUpdate ? <>Updates: {i.why ?? "not available here"}</>
+            : r?.available ? <><b>Passify {r.latest} is available.</b> You're on {r.current}.</>
+            : r?.error ? <>Can't check for updates right now.</>
+            : r ? <>Up to date: {r.current} is the latest release.</>
+            : <>Checking for updates…</>}
+        </span>
+        <span className="update-link-go">{r?.available ? "Update" : "Updates"} →</span>
+      </Link>
       <dl className="kv">
         <div><dt>Version</dt><dd className="mono">{i.version}</dd></div>
         <div><dt>Running since</dt><dd>{ago(i.startedAt)}</dd></div>
@@ -224,12 +109,7 @@ function PassifyCard() {
         <div><dt>Cloudflare Tunnel</dt><dd>{tunnel.data?.enabled
           ? <>{tunnel.data.status ?? "unknown"} · <span className="muted">passify-cloudflared</span></>
           : <Link to="/settings/network">off</Link>}</dd></div>
-        {u && <div><dt>Last update</dt><dd>
-          <span className="mono">{u.from} → {u.to}</span> <span className={"pill " + (u.state === "done" ? "ok" : u.state === "restarting" ? "warn" : "bad")}>{u.state.replace("_", " ")}</span>
-          <div className="muted" style={{ fontSize: 12 }}>{u.actor} · {ago(u.at)}{u.message ? ` · ${u.message}` : ""}</div>
-        </dd></div>}
       </dl>
-      {!i.canUpdate && i.why && <div className="muted" style={{ fontSize: 12 }}>Updates: {i.why}.</div>}
     </div>
   );
 }

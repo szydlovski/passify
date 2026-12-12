@@ -16,6 +16,7 @@ import { ServicePage } from "./pages/service";
 import { Deployments } from "./pages/deployments";
 import { Backups } from "./pages/backups";
 import { Later } from "./pages/later";
+import { UpdatePage } from "./pages/update";
 import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
@@ -61,6 +62,7 @@ const router = createBrowserRouter([
       { path: "/agents", element: <Moved to="/settings/access" /> },
       { path: "/databases", element: <Moved to="/projects" /> },
       { path: "/servers/:id", element: <ServerPage /> },
+      { path: "/update", element: <UpdatePage /> },
       { path: "/settings", element: <Settings /> },
       { path: "/settings/:section", element: <Settings /> },
       { path: "/settings/github/callback", element: <GitHubCallback /> },

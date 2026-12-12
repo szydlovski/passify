@@ -125,7 +125,7 @@ export function Shell() {
 
         <nav className="nav" style={{ marginTop: "auto" }} aria-label="Settings">
           {release.data?.available && (
-            <NavLink to="/settings/servers" className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
+            <NavLink to="/update" className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
               <Icon name="download" />
               <span>Update to {release.data.latest}</span>
             </NavLink>
