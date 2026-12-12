@@ -28,6 +28,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"passify/internal/agent"
+	"passify/internal/dns"
 	"passify/internal/mesh"
 	"passify/internal/store"
 )
@@ -167,9 +168,11 @@ func (f *Fleet) Ensure(ctx context.Context) error {
 func (f *Fleet) mainNode(ctx context.Context, servers []store.RemoteServer) mesh.Node {
 	ms := f.Settings(ctx)
 	_, v6 := mesh.PublicAddrs()
+	lan := mesh.LANAddrs()
 	n := mesh.Node{Index: 0, ListenPort: port(ms.ListenPort), ServiceAddrs: f.state[""].Addrs}
 	for _, s := range servers {
-		if p, ok := peerOf(s, len(v6) > 0 && !ms.NoIPv6); ok {
+		_, mi := info(s)
+		if p, ok := peerOf(s, len(v6) > 0 && !ms.NoIPv6, behindMainNAT(mi), lan); ok {
 			n.Peers = append(n.Peers, p)
 		}
 	}
@@ -189,11 +192,17 @@ func info(s store.RemoteServer) (agent.Info, *mesh.Info) {
 	return in, in.Mesh
 }
 
-// endpoints says how to reach a server over IPv4 and IPv6.
-func endpoints(ms store.MeshSettings, mi *mesh.Info) (v4, v6 string) {
+// endpoints says how to reach a server over IPv4 and IPv6. sameNAT: the
+// sender is behind the same NAT as the server (their public address is
+// the same), so it goes to the server's LAN address nearest to its own
+// (near): a router rarely loops its public address back inside.
+func endpoints(ms store.MeshSettings, mi *mesh.Info, sameNAT bool, near []string) (v4, v6 string) {
 	p := port(ms.ListenPort)
 	v4, v6 = ms.Endpoint4, ms.Endpoint6
 	if mi != nil {
+		if v4 == "" && sameNAT {
+			v4 = mesh.JoinHostPort(mesh.NearestLAN(mi.LAN4, near), p)
+		}
 		if v4 == "" && len(mi.IPv4) > 0 {
 			v4 = mesh.JoinHostPort(mi.IPv4[0], p)
 		}
@@ -221,14 +230,61 @@ func pick(v4, v6 string, fromV6 bool) string {
 	return v4
 }
 
+// behindMainNAT: the agent's reports come from the main server's own
+// public address, so both sit behind one NAT. Either the agent reaches
+// the main server at that very address, or (through a proxy or tunnel
+// such as Cloudflare's) it matches where the main server goes out from.
+func behindMainNAT(mi *mesh.Info) bool {
+	if mi == nil || mi.Seen == "" {
+		return false
+	}
+	return mi.Seen == mi.ServerAddr || mi.Seen == egress4()
+}
+
+// The main server's public IPv4 as the internet sees it, looked up in
+// the background and kept for half an hour.
+var egress struct {
+	sync.Mutex
+	addr    string
+	checked time.Time
+	busy    bool
+}
+
+// detectEgress4 is dns.DetectIPv4; tests replace it.
+var detectEgress4 = dns.DetectIPv4
+
+func egress4() string {
+	egress.Lock()
+	defer egress.Unlock()
+	if !egress.busy && time.Since(egress.checked) > 30*time.Minute {
+		egress.busy = true
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			a, err := detectEgress4(ctx)
+			egress.Lock()
+			defer egress.Unlock()
+			egress.busy = false
+			egress.checked = time.Now()
+			if err == nil {
+				egress.addr = a
+			} else {
+				egress.checked = time.Now().Add(-25 * time.Minute) // try again in 5 minutes
+			}
+		}()
+	}
+	return egress.addr
+}
+
 // peerOf is a remote server as a peer, seen from a server that has
-// IPv6 (fromV6) or not.
-func peerOf(s store.RemoteServer, fromV6 bool) (mesh.Peer, bool) {
+// IPv6 (fromV6) or not, is behind the same NAT (sameNAT) or not, and has
+// the LAN addresses near.
+func peerOf(s store.RemoteServer, fromV6, sameNAT bool, near []string) (mesh.Peer, bool) {
 	_, mi := info(s)
 	if mi == nil || mi.PublicKey == "" {
 		return mesh.Peer{}, false
 	}
-	v4, v6 := endpoints(s.Mesh, mi)
+	v4, v6 := endpoints(s.Mesh, mi, sameNAT, near)
 	return mesh.Peer{Name: s.Name, PublicKey: mi.PublicKey, Endpoint: pick(v4, v6, fromV6),
 		AllowedIPs: []string{mesh.NodePrefix(s.MeshIndex).String()}}, true
 }
@@ -237,7 +293,7 @@ func peerOf(s store.RemoteServer, fromV6 bool) (mesh.Peer, bool) {
 func (f *Fleet) MainEndpoints(ctx context.Context) (v4, v6 string) {
 	ms := f.Settings(ctx)
 	a4, a6 := mesh.PublicAddrs()
-	return endpoints(ms, &mesh.Info{IPv4: a4, IPv6: a6})
+	return endpoints(ms, &mesh.Info{IPv4: a4, IPv6: a6}, false, nil)
 }
 
 // Report records an agent's report and returns its configuration, or nil
@@ -280,6 +336,12 @@ func (f *Fleet) Report(ctx context.Context, s store.RemoteServer, seen string) (
 	fromV6 := len(mi.IPv6) > 0 && !s.Mesh.NoIPv6
 	node := mesh.Node{Index: s.MeshIndex, ListenPort: port(s.Mesh.ListenPort)}
 	m4, m6 := f.MainEndpoints(ctx)
+	if ms := f.Settings(ctx); ms.Endpoint4 == "" && behindMainNAT(mi) {
+		// Same NAT: the main server's LAN address, not the shared public one.
+		if ep := mesh.JoinHostPort(mesh.NearestLAN(mesh.LANAddrs(), mi.LAN4), port(ms.ListenPort)); ep != "" {
+			m4 = ep
+		}
+	}
 	if m4 == "" && m6 == "" && mi.ServerAddr != "" {
 		// Nothing configured or public: try where the agent reaches the
 		// panel (wrong behind a proxy such as Cloudflare's; set it then).
@@ -300,7 +362,8 @@ func (f *Fleet) Report(ctx context.Context, s store.RemoteServer, seen string) (
 		if o.ID == s.ID {
 			continue
 		}
-		if p, ok := peerOf(o, fromV6); ok {
+		_, omi := info(o)
+		if p, ok := peerOf(o, fromV6, omi != nil && omi.Seen != "" && omi.Seen == mi.Seen, mi.LAN4); ok {
 			node.Peers = append(node.Peers, p)
 		}
 	}
@@ -536,7 +599,7 @@ func (f *Fleet) Status(ctx context.Context) Status {
 // Endpoints of a remote server, for the panel.
 func Endpoints(s store.RemoteServer) (v4, v6 string) {
 	_, mi := info(s)
-	return endpoints(s.Mesh, mi)
+	return endpoints(s.Mesh, mi, behindMainNAT(mi), mesh.LANAddrs())
 }
 
 // Close stops the main server's relays and registry front; a kernel

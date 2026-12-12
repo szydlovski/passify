@@ -94,6 +94,7 @@ func (a *Agent) meshInfo() *mesh.Info {
 	}
 	in.PublicKey = a.m.key.PublicKey().String()
 	in.IPv4, in.IPv6 = mesh.PublicAddrs()
+	in.LAN4 = mesh.LANAddrs()
 	in.ServerAddr = a.m.serverAddr
 	if a.m.node != nil {
 		in.ListenPort = a.m.node.ListenPort

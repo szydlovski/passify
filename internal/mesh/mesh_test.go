@@ -43,3 +43,20 @@ func TestAuthorized(t *testing.T) {
 		t.Error("key check")
 	}
 }
+
+func TestNearestLAN(t *testing.T) {
+	cases := []struct {
+		cands, near []string
+		want        string
+	}{
+		{[]string{"10.8.0.4", "172.27.1.10"}, []string{"172.27.12.203"}, "172.27.1.10"},
+		{[]string{"192.168.1.5", "192.168.7.5"}, []string{"192.168.7.1"}, "192.168.7.5"},
+		{[]string{"10.0.0.2"}, nil, "10.0.0.2"},
+		{nil, []string{"10.0.0.1"}, ""},
+	}
+	for _, c := range cases {
+		if got := NearestLAN(c.cands, c.near); got != c.want {
+			t.Errorf("NearestLAN(%v, %v) = %q, want %q", c.cands, c.near, got, c.want)
+		}
+	}
+}
