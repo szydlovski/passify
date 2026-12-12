@@ -38,8 +38,16 @@ jobs:
           go vet ./...
           "$(go env GOPATH)/bin/staticcheck" ./...
 
+      # -race needs a C compiler (cgo); without one on the runner the
+      # tests still run, with a warning. apt install gcc on balto fixes it.
       - name: Test (race detector)
-        run: go test -race ./...
+        run: |
+          if [ "$(go env CGO_ENABLED)" = 1 ]; then
+            go test -race ./...
+          else
+            echo "::warning::No C compiler on this runner: tests run without the race detector"
+            go test ./...
+          fi
 
       - name: End-to-end against Docker
         run: PASSIFY_E2E_DOCKER=1 go test -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
