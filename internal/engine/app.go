@@ -118,6 +118,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			rep.Logf("using %s, built for an earlier revision", image)
 		}
 		if x.Remote() || strings.HasPrefix(image, mesh.Registry+"/") {
+			if x.Remote() {
+				rep.Step("Ship image")
+			}
 			if image, err = x.ship(ctx, rep, image); err != nil {
 				return err
 			}
