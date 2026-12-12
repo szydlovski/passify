@@ -156,7 +156,8 @@ func (e *Engine) platformRoutes(ctx context.Context, svcs []store.Service, route
 		}
 		alias := r
 		alias.Host = PlatformHost(owner, s.Environment, s.Project, domain)
-		alias.Generated, alias.TLS, alias.Edge = true, true, false
+		alias.Edge = e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, alias.Host)
+		alias.Generated, alias.TLS = true, !alias.Edge
 		free := true
 		for _, p := range pathsOrRoot(r.Paths) {
 			if taken[alias.Host+p] {
@@ -189,6 +190,46 @@ func pathsOrRoot(ps []string) []string {
 }
 
 func isLocalHost(h string) bool { return h == "localhost" || strings.HasSuffix(h, ".localhost") }
+
+// routedDomains is what a service routes: its domains, or for a static
+// site with none its platform address, so every site can be opened.
+func routedDomains(s store.Service) []spec.Domain {
+	if s.Spec == nil {
+		return nil
+	}
+	if len(s.Spec.Domains) == 0 && s.Kind == spec.KindStatic {
+		return []spec.Domain{{Port: 80}}
+	}
+	return s.Spec.Domains
+}
+
+// dropShadowed removes generated routes whose host and path a custom
+// domain of some service also claims: the custom domain wins, since
+// someone typed it.
+func dropShadowed(routes []proxy.Route) []proxy.Route {
+	custom := map[string]bool{}
+	for _, r := range routes {
+		if !r.Generated {
+			for _, p := range pathsOrRoot(r.Paths) {
+				custom[r.Host+p] = true
+			}
+		}
+	}
+	out := routes[:0]
+	for _, r := range routes {
+		if r.Generated {
+			clash := false
+			for _, p := range pathsOrRoot(r.Paths) {
+				clash = clash || custom[r.Host+p]
+			}
+			if clash {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
 
 // domainHost is the host a spec domain routes: its own, or the service's
 // platform URL ("" without a platform domain).

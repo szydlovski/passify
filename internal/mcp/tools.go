@@ -263,6 +263,9 @@ func summary(v map[string]any) map[string]any {
 			out["domains"] = hosts
 		}
 	}
+	if us, ok := v["urls"].([]any); ok && len(us) > 0 {
+		out["urls"] = us // custom and generated addresses it answers on
+	}
 	return out
 }
 
@@ -567,7 +570,9 @@ func (t *tools) domains(ctx context.Context, _ *sdk.CallToolRequest, in domainsI
 		return jsonResult(Redact(dns))
 	}
 	var svc struct {
-		ID   string `json:"id"`
+		ID   string   `json:"id"`
+		Kind string   `json:"kind"`
+		URLs []string `json:"urls"`
 		Spec struct {
 			Domains []any `json:"domains"`
 		} `json:"spec"`
@@ -584,7 +589,10 @@ func (t *tools) domains(ctx context.Context, _ *sdk.CallToolRequest, in domainsI
 		}
 	}
 	out := map[string]any{"domains": svc.Spec.Domains, "dns": hosts, "address": dns["address"]}
-	if len(svc.Spec.Domains) == 0 {
+	if len(svc.URLs) > 0 {
+		out["urls"] = svc.URLs
+	}
+	if len(svc.Spec.Domains) == 0 && svc.Kind != "static" {
 		out["note"] = "this service has no domains; add some to spec.domains with update_spec"
 	}
 	return jsonResult(Redact(out))

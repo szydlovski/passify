@@ -152,10 +152,14 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 // publicURL is where a service answers from outside: its first domain
 // with its first path, https unless the domain turns it off.
 func (e *Engine) publicURL(ctx context.Context, s store.Service, sp *spec.Service) (string, error) {
-	if len(sp.Domains) == 0 {
+	ds := sp.Domains
+	if len(ds) == 0 && sp.Kind == spec.KindStatic {
+		ds = []spec.Domain{{Port: 80}} // a site with no domain answers at its platform address
+	}
+	if len(ds) == 0 {
 		return "", fmt.Errorf("%s has no domain", s.Name)
 	}
-	d := sp.Domains[0]
+	d := ds[0]
 	host := domainHost(d, s, e.PlatformDomain(ctx))
 	if host == "" {
 		return "", fmt.Errorf("%s answers only at its platform address, and no platform domain is set", s.Name)

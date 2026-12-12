@@ -63,3 +63,23 @@ func TestPlatformRoutesKeepPathSharing(t *testing.T) {
 		t.Errorf("want 5 routes, got %d", len(out))
 	}
 }
+
+func TestRoutedDomainsAndShadowing(t *testing.T) {
+	site := store.Service{ID: "s1", Name: "site", Kind: spec.KindStatic, Spec: &spec.Service{Kind: spec.KindStatic}}
+	if ds := routedDomains(site); len(ds) != 1 || !ds[0].Platform() {
+		t.Fatalf("a static site with no domains gets its platform address: %+v", ds)
+	}
+	worker := store.Service{ID: "s2", Name: "worker", Kind: spec.KindApp, Spec: &spec.Service{Kind: spec.KindApp, Image: "x"}}
+	if ds := routedDomains(worker); len(ds) != 0 {
+		t.Fatalf("a worker stays unrouted: %+v", ds)
+	}
+	routes := []proxy.Route{
+		{Host: "web-production-shop.x.dev", ServiceID: "s1", Generated: true},
+		{Host: "web-production-shop.x.dev", ServiceID: "s3"},
+		{Host: "api-production-shop.x.dev", ServiceID: "s4", Generated: true},
+	}
+	out := dropShadowed(routes)
+	if len(out) != 2 || out[0].ServiceID != "s3" || out[1].ServiceID != "s4" {
+		t.Fatalf("custom domain wins over a generated host: %+v", out)
+	}
+}

@@ -100,7 +100,7 @@ export interface Previews {
 export interface CertStatus { state: "none" | "issuing" | "ok" | "error"; message?: string; at: string; notAfter?: string; issuer?: string }
 export interface Platform {
   domain: string; example?: string; certificate: CertStatus; dns?: DNSHost; covered: boolean; issuing: boolean;
-  hosts: { host: string; serviceId: string }[];
+  hosts: { host: string; serviceId: string; shadowed?: boolean }[];
 }
 export interface CloneResult { environment: Environment; services: { id: string; name: string }[]; hosts: Record<string, string>; dropped?: string[] }
 export interface Project { id: string; name: string; createdAt: string; environments: Environment[] }

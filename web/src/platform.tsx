@@ -29,9 +29,9 @@ export function PlatformDomainCard() {
       title: d ? `Use ${d} as the platform domain?` : "Remove the platform domain?",
       confirmLabel: d ? "Save" : "Remove", busyLabel: "Saving", danger: !d,
       body: d
-        ? <>Every service with a domain also answers at <span className="mono">&lt;service&gt;-&lt;environment&gt;-&lt;project&gt;.{d}</span>, and previews get their addresses there.
+        ? <>Every service with a domain, and every static site, answers at <span className="mono">&lt;service&gt;-&lt;environment&gt;-&lt;project&gt;.{d}</span>, and previews get their addresses there.
           {v.covered || dns?.connections.some((c) => c.zones.some((z) => d === z || d.endsWith("." + z)))
-            ? <> Passify creates the record <span className="mono">*.{d}</span> (DNS only, not proxied) and gets a wildcard certificate through a Cloudflare DNS challenge.</>
+            ? <> Passify creates the record <span className="mono">*.{d}</span> (through the Cloudflare Tunnel when it's on, else DNS only) and gets a wildcard certificate through a Cloudflare DNS challenge. Custom domains under it keep their own records.</>
             : <> Point <span className="mono">*.{d}</span> at this server yourself; the wildcard certificate needs the zone connected in Cloudflare.</>}</>
         : <>Generated addresses stop working, and previews lose theirs. Custom domains are not affected.</>,
       run: async () => { qc.setQueryData(["platform"], await api.setPlatform(d)); after(); },
@@ -72,13 +72,14 @@ export function PlatformDomainCard() {
         <div className="muted" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
           <span>
             DNS: <span className="mono">*.{cur}</span>{" "}
-            {v.dns ? (v.dns.state === "ok" || v.dns.state === "created" || v.dns.state === "updated" ? "points here" : v.dns.message) : v.covered ? "is created on the next sync" : "is yours to point at this server"}
+            {v.dns ? (v.dns.state === "ok" || v.dns.state === "created" || v.dns.state === "updated" ? (v.dns.message.includes(";") ? v.dns.message : "points here") : v.dns.message) : v.covered ? "is created on the next sync" : "is yours to point at this server"}
           </span>
           <span style={c.state === "error" ? { color: "var(--bad)" } : undefined}>
             {certText}{" "}
             {!v.issuing && c.state !== "issuing" && v.covered && <button type="button" className="btn sm" disabled={renewing} onClick={renew}>{c.state === "ok" ? "Renew now" : "Try again"}</button>}
           </span>
           {v.hosts.length > 0 && <span>{v.hosts.length} generated {v.hosts.length === 1 ? "address" : "addresses"} in use.</span>}
+          {v.hosts.some((h) => h.shadowed) && <span style={{ color: "var(--warn)" }}>Shadowed by records Passify didn't make: <span className="mono">{v.hosts.filter((h) => h.shadowed).map((h) => h.host).join(", ")}</span>. Rename the service or remove those records.</span>}
         </div>
       )}
     </div>

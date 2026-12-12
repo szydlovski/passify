@@ -83,9 +83,12 @@ type Want struct {
 	Host      string
 	ServiceID string
 	Proxied   bool
-	// Direct points the name at this server's address even when the
-	// zone's traffic goes through the tunnel (the platform wildcard).
-	Direct bool
+	// Wildcard marks the platform domain's *.<domain> record. It goes
+	// through the tunnel like any host when the tunnel serves the zone.
+	Wildcard bool
+	// Generated are the hosts the wildcard should answer for; one that
+	// already has its own record elsewhere is reported as shadowed.
+	Generated []string
 }
 
 type HostStatus struct {
@@ -94,10 +97,13 @@ type HostStatus struct {
 	Zone       string `json:"zone,omitempty"`
 	Connection string `json:"connection,omitempty"`
 	// State: ok, created, updated, conflict, no_zone, local, no_address, error.
-	State     string    `json:"state"`
-	Message   string    `json:"message"`
-	Proxied   bool      `json:"proxied"`
-	Tunnel    bool      `json:"tunnel,omitempty"` // reached through the Cloudflare Tunnel
+	State   string `json:"state"`
+	Message string `json:"message"`
+	Proxied bool   `json:"proxied"`
+	Tunnel  bool   `json:"tunnel,omitempty"` // reached through the Cloudflare Tunnel
+	// Shadowed (wildcard only): generated hosts that a record Passify
+	// didn't make already answers, so the wildcard never reaches them.
+	Shadowed  []string  `json:"shadowed,omitempty"`
 	CheckedAt time.Time `json:"checkedAt"`
 }
 
@@ -490,7 +496,8 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 		w.Host = strings.ToLower(strings.TrimSuffix(w.Host, "."))
 		if prev, ok := byHost[w.Host]; ok {
 			w.Proxied = w.Proxied || prev.Proxied
-			w.Direct = w.Direct || prev.Direct
+			w.Wildcard = w.Wildcard || prev.Wildcard
+			w.Generated = append(prev.Generated, w.Generated...)
 			if prev.ServiceID < w.ServiceID {
 				w.ServiceID = prev.ServiceID
 			}
@@ -538,7 +545,7 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 			}
 			st.Zone, st.Connection = ref.zone.Name, ref.conn.Name
 			touched[ref.zone.ID] = ref
-			viaTunnel := tun != nil && tun.ConnectionID == ref.conn.ID && !w.Direct
+			viaTunnel := tun != nil && tun.ConnectionID == ref.conn.ID
 			if !viaTunnel && addr.IPv4 == "" && addr.IPv6 == "" {
 				st.State, st.Message = "no_address", "set this server's public IP in Settings, or turn on the Cloudflare Tunnel"
 				break
@@ -567,6 +574,16 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 				st.Message = "points at this server"
 				if viaTunnel {
 					st.Message = "points at this server's Cloudflare Tunnel"
+				}
+			}
+			if w.Wildcard && state != "conflict" {
+				if viaTunnel && strings.TrimPrefix(h, "*.") != ref.zone.Name {
+					st.Message += "; proxied through Cloudflare, whose free certificate covers only *." + ref.zone.Name +
+						": HTTPS on these hosts needs an Advanced Certificate for " + h + ", or use " + ref.zone.Name + " as the platform domain"
+				}
+				st.Shadowed = m.shadowed(ctx, p, ref.zone.ID, w.Generated, byHost, tag)
+				if len(st.Shadowed) > 0 {
+					st.Message += "; other records already answer " + strings.Join(st.Shadowed, ", ") + ", so those generated hosts don't reach Passify"
 				}
 			}
 		}
@@ -608,6 +625,36 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 	m.lastKey, m.lastFull = key, time.Now()
 	m.mu.Unlock()
 	return changes, nil
+}
+
+// shadowed lists the generated hosts that have their own record which
+// Passify didn't make: a wildcard never overrides an existing name.
+func (m *Manager) shadowed(ctx context.Context, p provider, zoneID string, hosts []string, wanted map[string]Want, tag string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, h := range hosts {
+		h = strings.ToLower(h)
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		if _, ok := wanted[h]; ok {
+			continue // a custom domain routes it; the routes drop the generated one
+		}
+		recs, err := p.RecordsNamed(ctx, zoneID, h)
+		if err != nil {
+			m.log.Warn("dns: check generated host", "host", h, "err", err)
+			continue
+		}
+		for _, r := range recs {
+			if !strings.Contains(r.Comment, tag) {
+				out = append(out, h)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // reconcileHost makes one name's A/AAAA records point at addr. It returns

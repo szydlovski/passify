@@ -27,6 +27,9 @@ type platformView struct {
 type platformHostView struct {
 	Host      string `json:"host"`
 	ServiceID string `json:"serviceId"`
+	// Shadowed: a record Passify didn't make answers this name, so the
+	// wildcard never reaches it.
+	Shadowed bool `json:"shadowed,omitempty"`
 }
 
 func (s *Server) platformState(ctx context.Context) (platformView, error) {
@@ -59,11 +62,17 @@ func (s *Server) platformState(ctx context.Context) (platformView, error) {
 	if err != nil {
 		return v, err
 	}
+	shadowed := map[string]bool{}
+	if v.DNS != nil {
+		for _, h := range v.DNS.Shadowed {
+			shadowed[h] = true
+		}
+	}
 	seen := map[string]bool{}
 	for _, r := range routes {
 		if r.Generated && !seen[r.Host] {
 			seen[r.Host] = true
-			v.Hosts = append(v.Hosts, platformHostView{Host: r.Host, ServiceID: r.ServiceID})
+			v.Hosts = append(v.Hosts, platformHostView{Host: r.Host, ServiceID: r.ServiceID, Shadowed: shadowed[r.Host]})
 		}
 	}
 	return v, nil

@@ -39,7 +39,11 @@ Set one in **Settings → Domains**, say `apps.example.com`, and every routed se
 <service>-<environment>-<project>.apps.example.com
 ```
 
-with no DNS work per service. Passify keeps one `*.apps.example.com` record (DNS only, not proxied) in the connected Cloudflare zone and gets one wildcard certificate from Let's Encrypt through a DNS challenge, renewed 30 days before it expires.
+with no DNS work per service. A static site with no domains answers there too. Passify keeps one `*.apps.example.com` record in the connected Cloudflare zone and gets one wildcard certificate from Let's Encrypt through a DNS challenge, renewed 30 days before it expires.
+
+- Without the Cloudflare Tunnel the record is DNS only and points at this server; Passify serves HTTPS with its wildcard certificate.
+- With the tunnel on for that zone the record is a proxied CNAME to the tunnel and Cloudflare serves HTTPS. Cloudflare's free certificate covers only one level (`*.example.com`), so either use the zone itself as the platform domain or add an Advanced Certificate for `*.apps.example.com`.
+- Custom domains under the platform domain keep their own records. If a record Passify didn't make already uses a generated name, the wildcard never reaches it; **Settings → Domains** lists those as shadowed.
 
 A service can use only its platform address: **Domains → Add platform address**, or a domain with an empty `host`. [Environment copies and previews](/docs/previews/) get their addresses here.
 

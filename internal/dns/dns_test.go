@@ -241,7 +241,7 @@ func TestWildcardAndTXT(t *testing.T) {
 	if err := m.SetAddress(ctx, Address{IPv4: "198.51.100.7"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Direct: true}}, true); err != nil {
+	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Wildcard: true}}, true); err != nil {
 		t.Fatal(err)
 	}
 	if rs := cf.find("z1", "*.apps.pipeville.dev", "A"); len(rs) != 1 || rs[0].Proxied || rs[0].Content != "198.51.100.7" {
@@ -252,7 +252,7 @@ func TestWildcardAndTXT(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A sync meanwhile must leave the challenge alone.
-	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Direct: true}}, true); err != nil {
+	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Wildcard: true}}, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(cf.find("z1", "_acme-challenge.apps.pipeville.dev", "TXT")) != 1 {
@@ -261,5 +261,53 @@ func TestWildcardAndTXT(t *testing.T) {
 	done(ctx)
 	if len(cf.find("z1", "_acme-challenge.apps.pipeville.dev", "TXT")) != 0 {
 		t.Fatal("challenge record not removed")
+	}
+}
+
+// With the tunnel on, the platform wildcard is a proxied CNAME to it like
+// any other host, custom hosts under the platform domain keep their own
+// records, and a generated host that a hand-made record already answers
+// is reported as shadowed.
+func TestWildcardThroughTunnel(t *testing.T) {
+	m, cf := newManager(t)
+	ctx := context.Background()
+	c, err := m.AddConnection(ctx, "cloudflare", "cf", "cf-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.putJSON(ctx, keyTunnel, Tunnel{ConnectionID: c.ID, ID: "tun1"}); err != nil {
+		t.Fatal(err)
+	}
+	wants := []Want{
+		{Host: "*.pipeville.dev", ServiceID: "platform", Wildcard: true,
+			Generated: []string{"web-production-shop.pipeville.dev", "id.pipeville.dev", "site.pipeville.dev"}},
+		{Host: "site.pipeville.dev", ServiceID: "s1", Proxied: true},
+	}
+	if _, err := m.Sync(ctx, wants, true); err != nil {
+		t.Fatal(err)
+	}
+	if rs := cf.find("z1", "*.pipeville.dev", "CNAME"); len(rs) != 1 || !rs[0].Proxied || rs[0].Content != "tun1.cfargotunnel.com" {
+		t.Fatalf("wildcard record: %+v", rs)
+	}
+	if rs := cf.find("z1", "site.pipeville.dev", "CNAME"); len(rs) != 1 || rs[0].Content != "tun1.cfargotunnel.com" {
+		t.Fatalf("custom host under the platform domain: %+v", rs)
+	}
+	st := status(m, "*.pipeville.dev")
+	if !st.Tunnel || st.State != "created" || len(st.Shadowed) != 1 || st.Shadowed[0] != "id.pipeville.dev" {
+		t.Fatalf("wildcard status: %+v", st)
+	}
+	if strings.Contains(st.Message, "Advanced Certificate") {
+		t.Fatalf("zone apex wildcard needs no extra certificate: %s", st.Message)
+	}
+
+	// One level deeper: Cloudflare's free certificate doesn't cover it.
+	if _, err := m.Sync(ctx, []Want{{Host: "*.apps.pipeville.dev", ServiceID: "platform", Wildcard: true}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(m, "*.apps.pipeville.dev"); !strings.Contains(st.Message, "Advanced Certificate") {
+		t.Fatalf("deep wildcard: %+v", st)
+	}
+	if len(cf.find("z1", "*.pipeville.dev", "CNAME")) != 0 || len(cf.find("z1", "site.pipeville.dev", "CNAME")) != 0 {
+		t.Fatal("records nothing wants any more stay")
 	}
 }

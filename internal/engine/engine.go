@@ -404,17 +404,32 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 	var out []dns.Want
 	for _, s := range svcs {
 		for _, d := range s.Spec.Domains {
-			// One wildcard record covers every host under the platform domain.
-			if d.Platform() || UnderPlatform(d.Host, platform) {
+			// The wildcard covers generated hosts only. A custom host keeps
+			// its own record even under the platform domain: an explicit
+			// record is what Cloudflare resolves first, and it may need the
+			// tunnel or proxying the wildcard doesn't have.
+			if d.Platform() {
 				continue
 			}
 			out = append(out, dns.Want{Host: d.Host, ServiceID: s.ID, Proxied: d.Proxied})
 		}
 	}
 	if platform != "" {
-		// DNS only: Cloudflare's free certificate covers no second-level
-		// wildcard, so Caddy serves HTTPS with Passify's own wildcard.
-		out = append(out, dns.Want{Host: "*." + platform, ServiceID: PlatformServiceID, Direct: true})
+		// Through the tunnel when it serves the zone (a proxied CNAME, so
+		// Cloudflare's certificate must cover the wildcard), else DNS-only
+		// records at this server, where Caddy serves Passify's own wildcard.
+		w := dns.Want{Host: "*." + platform, ServiceID: PlatformServiceID, Wildcard: true}
+		if routes, err := e.Routes(ctx); err == nil {
+			seen := map[string]bool{}
+			for _, r := range routes {
+				if r.Generated && !seen[r.Host] {
+					seen[r.Host] = true
+					w.Generated = append(w.Generated, r.Host)
+				}
+			}
+			sort.Strings(w.Generated)
+		}
+		out = append(out, w)
 	}
 	if h := e.PanelHost(ctx); h != "" {
 		out = append(out, dns.Want{Host: h, ServiceID: PanelServiceID, Proxied: true})
@@ -433,7 +448,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	var routes []proxy.Route
 	for _, s := range svcs {
 		stopped := s.Desired != "running"
-		for _, d := range s.Spec.Domains {
+		for _, d := range routedDomains(s) {
 			host := domainHost(d, s, platform)
 			if host == "" {
 				continue
@@ -457,10 +472,9 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			} else {
 				continue
 			}
-			generated := UnderPlatform(host, platform)
+			generated := d.Platform()
 			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
-			// The platform domain never goes through the tunnel.
-			edge := !generated && e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
+			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
 			tls := (d.TLS() || generated) && !edge
 			routes = append(routes, proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
@@ -468,6 +482,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			})
 		}
 	}
+	routes = dropShadowed(routes)
 	routes = e.platformRoutes(ctx, svcs, routes, platform)
 	if e.routeHook != nil {
 		routes = e.routeHook(ctx, routes)
