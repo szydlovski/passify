@@ -53,18 +53,20 @@ type Server struct {
 	oidc     oidcCache
 	withOIDC *oidcSettings // tests: provider settings without a store
 
-	sessions   sessionStore
-	trustProxy func(netip.Addr) bool
-	backups    *backup.Manager
-	alerts     *alert.Notifier
-	codes      codeStore
-	metrics    *metrics.Collector
-	traffic    *traffic.Collector
-	mcp        func(api http.Handler) http.Handler
-	wildcard   *wildcard.Issuer
-	previews   *previewState
-	fleet      *fleet.Fleet
-	slots      slotStore
+	sessions      sessionStore
+	trustProxy    func(netip.Addr) bool
+	backups       *backup.Manager
+	alerts        *alert.Notifier
+	codes         codeStore
+	metrics       *metrics.Collector
+	traffic       *traffic.Collector
+	mcp           func(api http.Handler) http.Handler
+	wildcard      *wildcard.Issuer
+	previews      *previewState
+	fleet         *fleet.Fleet
+	slots         slotStore
+	registrations regLimit
+	deliveries    deliverySeen
 }
 
 // Options are the panel-facing settings of the API server.
@@ -144,8 +146,9 @@ func (s *Server) Handler() http.Handler {
 	open("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
 	open("POST /oauth/register", s.oauthRegister)
 	open("POST /oauth/token", s.oauthToken)
-	open("POST /api/v1/agent/report", s.agentReport)
-	open("GET /api/v1/agent/binary", s.agentBinary)
+	// Agents are programs, not browsers: no CORS.
+	m.Handle("POST /api/v1/agent/report", s.wrap(s.agentReport))
+	m.Handle("GET /api/v1/agent/binary", s.wrap(s.agentBinary))
 	m.Handle("GET /install.sh", s.wrap(s.installScript))
 	open("POST /oauth/revoke", s.oauthRevoke)
 	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
@@ -357,8 +360,15 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 		case errors.Is(err, store.ErrStale):
 			ae = errf(409, "stale_revision", "fetch the service again and reapply your edit", "%s", err.Error())
 		default:
-			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-			ae = errf(500, "internal", "", "%s", err.Error())
+			ref := randomString(6)
+			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err, "ref", ref)
+			if _, signedIn := identityOf(r.Context()); signedIn {
+				ae = errf(500, "internal", "", "%s", err.Error())
+			} else {
+				// Someone not signed in never sees internals (paths,
+				// queries, addresses); the log has them under ref.
+				ae = errf(500, "internal", "the server log has the details under ref "+ref, "internal error")
+			}
 		}
 		writeJSON(w, ae.Status, map[string]any{"error": ae})
 	})

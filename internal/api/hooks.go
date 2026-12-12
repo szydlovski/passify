@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"passify/internal/store"
 )
@@ -27,6 +29,12 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !validSignature(body, r.Header.Get("X-Hub-Signature-256"), keys...) {
 		return errf(401, "bad_signature", "the webhook secret in GitHub must match the GitHub App's or PASSIFY_WEBHOOK_SECRET", "signature mismatch")
+	}
+	// A captured delivery replayed (the signature covers only the body)
+	// does nothing a second time.
+	if id := r.Header.Get("X-GitHub-Delivery"); id != "" && s.deliveries.seenBefore(id, time.Now()) {
+		writeJSON(w, 200, map[string]any{"duplicate": id})
+		return nil
 	}
 	switch r.Header.Get("X-GitHub-Event") {
 	case "ping":
@@ -174,5 +182,34 @@ func validSignature(body []byte, got string, keys ...string) bool {
 			return true
 		}
 	}
+	return false
+}
+
+// deliverySeen remembers recent webhook delivery ids.
+type deliverySeen struct {
+	mu  sync.Mutex
+	ids map[string]time.Time
+}
+
+const deliveryWindow = 10 * time.Minute
+
+// seenBefore records id and reports whether it came within the window.
+func (d *deliverySeen) seenBefore(id string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ids == nil {
+		d.ids = map[string]time.Time{}
+	}
+	if t, ok := d.ids[id]; ok && now.Sub(t) < deliveryWindow {
+		return true
+	}
+	if len(d.ids) > 5000 {
+		for k, t := range d.ids {
+			if now.Sub(t) >= deliveryWindow {
+				delete(d.ids, k)
+			}
+		}
+	}
+	d.ids[id] = now
 	return false
 }

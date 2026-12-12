@@ -155,7 +155,8 @@ type Control struct {
 	Apply func(addrs []string, relays []Relay) error
 	Log   *slog.Logger
 
-	docker http.Handler
+	dockerOnce sync.Once
+	docker     http.Handler
 }
 
 // DockerSocket is the Docker socket the control API passes calls to.
@@ -196,9 +197,7 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	default:
-		if c.docker == nil {
-			c.docker = DockerProxy(DockerSocket())
-		}
+		c.dockerOnce.Do(func() { c.docker = DockerProxy(DockerSocket()) })
 		c.docker.ServeHTTP(w, r)
 	}
 }
@@ -207,22 +206,21 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // attach) to the Docker socket.
 func DockerProxy(socket string) http.Handler {
 	target, _ := url.Parse("http://docker")
-	p := httputil.NewSingleHostReverseProxy(target)
-	p.FlushInterval = -1
-	p.Transport = &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
+	return &httputil.ReverseProxy{
+		FlushInterval: -1,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socket)
+			},
+			MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second,
 		},
-		MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Host = "docker"
+		},
 	}
-	inner := p.Director
-	p.Director = func(r *http.Request) {
-		inner(r)
-		r.Header.Del("Authorization")
-		r.Host = "docker"
-	}
-	return p
 }
 
 // Probe GETs url with a 3 s timeout.
@@ -253,11 +251,11 @@ func RegistryFront(valid func(key string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !valid(key) {
-			http.Error(w, "unauthorized", 401)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "pull only", 405)
+			http.Error(w, "pull only", http.StatusMethodNotAllowed)
 			return
 		}
 		r.Header.Del("Authorization")
@@ -269,14 +267,12 @@ func RegistryFront(valid func(key string) bool) http.Handler {
 // the main server's registry over the mesh, with the control key.
 func RegistryForward(upstream string, key func() string) http.Handler {
 	target, _ := url.Parse("http://" + upstream)
-	p := httputil.NewSingleHostReverseProxy(target)
-	p.FlushInterval = -1
-	inner := p.Director
-	p.Director = func(r *http.Request) {
-		host := r.Host
-		inner(r)
-		r.Host = host // keep 127.0.0.1:7175, so the registry's links point back here
-		r.Header.Set("Authorization", "Bearer "+key())
+	return &httputil.ReverseProxy{
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host // keep 127.0.0.1:7175, so the registry's links point back here
+			pr.Out.Header.Set("Authorization", "Bearer "+key())
+		},
 	}
-	return p
 }

@@ -231,6 +231,10 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) error {
 	if len([]rune(name)) > 60 {
 		name = string([]rune(name)[:60])
 	}
+	if !s.registrations.allow(s.clientIP(r), time.Now()) {
+		writeOAuthError(w, oauthError{429, "temporarily_unavailable", "too many apps registered from this address; try again in an hour"})
+		return nil
+	}
 	if n, err := s.st.PendingOAuthClients(r.Context()); err == nil && n >= maxPendingApps {
 		writeOAuthError(w, oauthError{429, "temporarily_unavailable", "too many apps are waiting for approval; try again tomorrow"})
 		return nil
@@ -534,4 +538,36 @@ func (s *Server) mcpAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 	})
+}
+
+// regLimit caps app registrations per address, so one client can't fill
+// the pending-apps quota (maxPendingApps) and lock everyone else out.
+type regLimit struct {
+	mu   sync.Mutex
+	seen map[string][]time.Time
+}
+
+const regPerHour = 20
+
+func (l *regLimit) allow(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen == nil {
+		l.seen = map[string][]time.Time{}
+	}
+	if len(l.seen) > 10000 {
+		l.seen = map[string][]time.Time{} // sprayed addresses: start over
+	}
+	var recent []time.Time
+	for _, t := range l.seen[ip] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= regPerHour {
+		l.seen[ip] = recent
+		return false
+	}
+	l.seen[ip] = append(recent, now)
+	return true
 }
