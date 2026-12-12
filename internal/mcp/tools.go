@@ -18,7 +18,7 @@ import (
 const Version = "1.1.0"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, static sites from Git, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
-Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way (or build.builder none: the files published as they are, as the panel's Drop page does) and its files are served by the proxy, no container; rollback to a build still on the server is instant. A static site with no domains answers at its generated platform address (see urls in overview).
+Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way (or build.builder none: the files published as they are, as the panel's Drop page does) and its files are served by the proxy, no container; rollback to a build still on the server is instant. Automatic addresses: when the instance has a platform domain (overview shows it), every routed domain also answers at <service>-<environment>-<project>.<platform domain>; a domain entry with no host ({port}, compose also {port, target}) gets only that automatic address, and a static site with no domains at all gets it by itself. Apps, workers, databases, buckets and compose stacks with no domains get no address. Without a platform domain there are no automatic addresses. The urls in overview and get_service list what a service answers at.
 Workers are apps without domains. Apps can also have preDeploy (a sh -c command run once per deploy in the new image before it gets traffic, e.g. migrations), cron ([{name, schedule:"*/15 * * * *" or @daily, command, timeout?}] run in one-off containers of the deployed image), ports ([{port, public?, public6?}] raw TCP published on the server; public 0 lets Passify pick one) and limits ({cpus:0.5, memory:512} MiB). Cron and port changes apply without a restart. server ("name" from servers.list; empty = the main server) runs any service (app, worker, database, bucket, static site, compose stack) on another server joined over the WireGuard mesh; the main server still builds images and serves every domain, and services in one environment reach each other by name across servers. Changing server starts the service fresh there and nothing is copied: volumes, database data and bucket files stay on the old server, and the update_spec plan lists them under warnings; show those to the person before applying (to keep data: back up, move, restore).
 A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garage); other services use ${{files.endpoint}}, .bucket, .accessKeyId, .secretAccessKey, .region; a domain on port 3900 exposes the S3 API, on 3902 the files publicly.
 Start with overview: it says which Passify version runs here; features newer than that version are missing, so don't rely on them.
@@ -34,10 +34,17 @@ Several services can share a host on different paths (SPA on "/", API on "/api")
 Everything else (environments, DNS providers, the tunnel, alerts, GitHub, updates, restores…) is reachable with find_operations then call_operation. For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.`
 
 // NewServer builds the MCP server around an API client.
-func NewServer(c *Client) *sdk.Server {
+func NewServer(c *Client) *sdk.Server { return newServer(c, 30*time.Minute) }
+
+// RemoteMaxWait is how long one tool call over HTTP waits for an
+// operation: hosted MCP clients give up on a call after about a minute,
+// so a wait returns before that with progress and asks to be called again.
+const RemoteMaxWait = 45 * time.Second
+
+func newServer(c *Client, maxWait time.Duration) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "passify", Title: "Passify", Version: Version},
 		&sdk.ServerOptions{Instructions: instructions})
-	t := &tools{c: c, poll: time.Second}
+	t := &tools{c: c, poll: time.Second, maxWait: maxWait}
 	t.register(s)
 	return s
 }
@@ -45,6 +52,8 @@ func NewServer(c *Client) *sdk.Server {
 type tools struct {
 	c    *Client
 	poll time.Duration // how often wait loops poll an operation
+	// maxWait caps one call's wait (timeoutSeconds can't go past it).
+	maxWait time.Duration
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -64,7 +73,7 @@ type serviceRef struct {
 
 type waitOpts struct {
 	Wait           bool `json:"wait,omitempty" jsonschema:"block until the operation finishes and return its final state and log tail"`
-	TimeoutSeconds int  `json:"timeoutSeconds,omitempty" jsonschema:"how long to wait, default 600, max 1800"`
+	TimeoutSeconds int  `json:"timeoutSeconds,omitempty" jsonschema:"how long this call waits, default 600, max 1800; over the hosted (HTTP) MCP one call waits at most 45 s, then returns progress and you call get_operation with wait=true again"`
 }
 
 type getServiceIn struct {
@@ -269,6 +278,18 @@ func summary(v map[string]any) map[string]any {
 	return out
 }
 
+// progress says which step an operation is on: "step 3 of 6: Build image".
+func progress(op map[string]any) string {
+	steps, _ := op["steps"].([]any)
+	for i, x := range steps {
+		st, _ := x.(map[string]any)
+		if str(st, "state") == "running" {
+			return fmt.Sprintf("step %d of %d: %s", i+1, len(steps), str(st, "name"))
+		}
+	}
+	return ""
+}
+
 func terminal(state string) bool { return state != "queued" && state != "running" && state != "" }
 
 // follow returns the operation as started, or, with wait, polls it until it
@@ -285,8 +306,12 @@ func (t *tools) follow(ctx context.Context, op map[string]any, w waitOpts, logTa
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	if timeout > 30*time.Minute {
-		timeout = 30 * time.Minute
+	limit := t.maxWait
+	if limit <= 0 {
+		limit = 30 * time.Minute
+	}
+	if timeout > limit {
+		timeout = limit
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -294,8 +319,16 @@ func (t *tools) follow(ctx context.Context, op map[string]any, w waitOpts, logTa
 	for !terminal(str(cur, "state")) {
 		select {
 		case <-ctx.Done():
+			// Not an error: the operation goes on. Say where it is.
 			cur["waitTimedOut"] = true
-			cur["next"] = "still " + str(cur, "state") + "; call get_operation with wait=true again"
+			if p := progress(cur); p != "" {
+				cur["progress"] = p
+			}
+			cur["next"] = fmt.Sprintf("still %s after waiting %s (the operation goes on); call get_operation with operation=%q and wait=true again to keep following it",
+				str(cur, "state"), timeout.Round(time.Second), id)
+			if logTail == 0 {
+				logTail = 15
+			}
 			return cur, t.addLogs(context.Background(), cur, logTail)
 		case <-time.After(t.poll):
 		}

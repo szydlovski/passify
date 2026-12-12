@@ -18,6 +18,8 @@ A static site is built like an app, then only the files are kept and Caddy serve
 }
 ```
 
+A site needs no domain: with a platform domain set, a static site without domains answers at `<service>-<environment>-<project>.<platform domain>` (see [Platform domain](/docs/domains/#platform-domain)).
+
 Railpack finds Vite, Astro, Create React App, Angular or plain HTML and knows where their output goes, so most sites need no `static` block at all.
 
 | Field | |
