@@ -266,6 +266,16 @@ func run(log *slog.Logger) error {
 		_ = alerts.Send(ctx, alert.Alert{Kind: "backup_failed", Severity: "critical",
 			Title: map[backup.Kind]string{backup.System: "Passify backup ", backup.Apps: "App backup "}[r.Kind] + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
 	}
+	backups.OnDrill = func(d backup.Drill) {
+		if d.State != "failed" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = alerts.Send(ctx, alert.Alert{Kind: "drill_failed", Severity: "critical",
+			Title: "Restore drill " + d.ID + " failed", Message: d.Error + " A backup that doesn't restore protects nothing.", Link: panelLink("/backups")}, "", 0)
+	}
+	go eng.RemoveDrillLeftovers(ctx)
 	go backups.Loop(ctx)
 	diskPaths := func(ctx context.Context) []string {
 		paths := []string{dataDir}

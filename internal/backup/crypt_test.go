@@ -48,7 +48,8 @@ func TestEncryptRoundTrip(t *testing.T) {
 		if err != nil || !bytes.Equal(got, plain) {
 			t.Fatalf("size %d: %v", size, err)
 		}
-		if size > 0 && bytes.Contains(ct, plain[:min(size, 64)]) {
+		// (A short plaintext turns up in random ciphertext by chance.)
+		if size >= 16 && bytes.Contains(ct, plain[:min(size, 64)]) {
 			t.Fatalf("size %d: plaintext visible", size)
 		}
 	}

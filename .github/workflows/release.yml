@@ -34,6 +34,14 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # Release gate: real Postgres, MariaDB and MongoDB dumps and a volume
+      # archive must restore in throwaway containers, exactly as a server's
+      # restore drill does, or nothing is published.
+      - name: Restore drill
+        env:
+          PASSIFY_E2E_DOCKER: "1"
+        run: go test -count=1 -run '^TestDrill' -v ./internal/engine/
+
       - name: Build the panel
         working-directory: web
         run: |

@@ -166,9 +166,12 @@ type Manager struct {
 	key     Key
 	// OnFinish is called after every run (alerts).
 	OnFinish func(Run)
+	// OnDrill is called after every restore drill (alerts).
+	OnDrill func(Drill)
 
-	mu      sync.Mutex
-	running map[Kind]string
+	mu       sync.Mutex
+	running  map[Kind]string
+	drilling string
 
 	storeMu   sync.Mutex // storage location changes
 	migrateMu sync.Mutex
@@ -890,6 +893,11 @@ func (m *Manager) Loop(ctx context.Context) {
 			if due := m.appsDue(ctx, now); len(due) > 0 {
 				if _, err := m.Start(Apps, "schedule", due); err != nil && !errors.Is(err, ErrBusy) {
 					m.log.Error("scheduled app backup", "err", err)
+				}
+			}
+			if m.drillDue(ctx, now) {
+				if _, err := m.StartDrill("schedule"); err != nil && !errors.Is(err, ErrDrillBusy) {
+					m.log.Error("scheduled restore drill", "err", err)
 				}
 			}
 		}

@@ -280,6 +280,9 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/backups/key", s.backupKey)
 	h("GET /api/v1/backups/{kind}/runs/{run}/files/{file}", s.downloadBackup)
 	h("POST /api/v1/backups/restore", s.restoreBackup)
+	h("GET /api/v1/backups/drills", s.getDrills)
+	h("PUT /api/v1/backups/drills", s.putDrills)
+	h("POST /api/v1/backups/drills/run", s.runDrill)
 	h("GET /api/v1/events", s.events)
 	if s.mcp != nil {
 		internal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
