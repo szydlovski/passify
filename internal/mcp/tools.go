@@ -24,6 +24,7 @@ A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garag
 Start with overview: it says which Passify version runs here; features newer than that version are missing, so don't rely on them.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
+To deploy files from your own machine or sandbox (a built site, a folder not in Git), use deploy with upload=true and send the folder with the tar|curl command it returns; never base64 files into a tool call.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.
 Shared values live in project variables per environment (the variables tool) and are referenced as ${{env.NAME}}; ${{db.url}} (postgres://, mysql://, mongodb:// or redis://), ${{db.<database>.url}} and ${{svc.host}} point at other services of the same environment.
@@ -90,7 +91,10 @@ type updateSpecIn struct {
 
 type deployIn struct {
 	serviceRef
-	Rebuild bool `json:"rebuild,omitempty" jsonschema:"rebuild the image without the Docker build cache"`
+	Rebuild bool    `json:"rebuild,omitempty" jsonschema:"rebuild the image without the Docker build cache"`
+	Upload  bool    `json:"upload,omitempty" jsonschema:"deploy a folder from your shell instead: returns a single-use upload URL (15 min) and the tar|curl command to send it; nothing is deployed until the upload arrives"`
+	Context *string `json:"context,omitempty" jsonschema:"with upload: the folder inside the archive to build (default: its top)"`
+	Output  *string `json:"output,omitempty" jsonschema:"with upload, static sites: the folder inside the build context that holds the site; '.' when you upload finished files (e.g. a built dist/)"`
 	waitOpts
 }
 
@@ -134,7 +138,8 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "Change a service's spec. Always shows the plan (diff and effect: none, routes, restart, rebuild…) first; nothing is saved unless apply=true. With apply=true and deploy=true the new revision is rolled out.",
 		Annotations: safeWrite}, t.updateSpec)
 	sdk.AddTool(s, &sdk.Tool{Name: "deploy", Title: "Deploy service",
-		Description: "Deploy a service's current spec revision (pull or build, then replace containers). rebuild=true builds without cache. Refused while an input it references has no value. Returns the operation; wait=true follows it to the end.",
+		Description: "Deploy a service's current spec revision (pull or build, then replace containers). rebuild=true builds without cache. Refused while an input it references has no value. Returns the operation; wait=true follows it to the end. " +
+			"upload=true deploys a local folder instead, without its bytes passing through this conversation: it returns a single-use URL; from your shell run tar czf - -C <folder> . | curl -fsS -T - '<url>', which answers with the deploy operation to follow with get_operation. The upload becomes the service's source (Git pushes stop redeploying it). For a built static site upload the output folder with output='.'.",
 		Annotations: safeWrite}, t.deploy)
 	sdk.AddTool(s, &sdk.Tool{Name: "service_action", Title: "Restart, stop, start or roll back",
 		Description: "restart, stop or start a deployed service's containers (stop takes it offline until started; no data is lost), or rollback: re-apply an earlier revision as a new one and deploy it.",
@@ -447,6 +452,23 @@ func (t *tools) startOp(ctx context.Context, path string, q url.Values, body any
 func (t *tools) deploy(ctx context.Context, _ *sdk.CallToolRequest, in deployIn) (*sdk.CallToolResult, any, error) {
 	if err := need("service", in.Service); err != nil {
 		return nil, nil, err
+	}
+	if in.Upload {
+		body := map[string]any{}
+		if in.Context != nil {
+			body["context"] = *in.Context
+		}
+		if in.Output != nil {
+			body["output"] = *in.Output
+		}
+		v, err := t.get(ctx, "POST", "/services/"+esc(in.Service)+"/upload-url", nil, body)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(v)
+	}
+	if in.Context != nil || in.Output != nil {
+		return nil, nil, fmt.Errorf("context and output go with upload=true")
 	}
 	q := url.Values{}
 	if in.Rebuild {

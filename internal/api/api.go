@@ -64,6 +64,7 @@ type Server struct {
 	wildcard   *wildcard.Issuer
 	previews   *previewState
 	fleet      *fleet.Fleet
+	slots      slotStore
 }
 
 // Options are the panel-facing settings of the API server.
@@ -191,6 +192,9 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/v1/projects/{ref}/environments/{env}/stack/apply", s.applyStackHandler)
 	h("GET /api/v1/projects/{ref}/environments/{env}/stack/export", s.exportStack)
 	h("POST /api/v1/uploads", s.createUpload)
+	h("POST /api/v1/services/{id}/upload-url", s.createUploadURL)
+	m.Handle("PUT /api/v1/uploads/{token}", s.wrap(s.receiveUpload))  // the single-use token is the permission
+	m.Handle("POST /api/v1/uploads/{token}", s.wrap(s.receiveUpload)) // (curl -T sends PUT; -X POST --data-binary works too)
 	h("GET /api/v1/templates", s.listTemplates)
 	h("POST /api/v1/templates", s.saveTemplate)
 	h("DELETE /api/v1/templates/{id}", s.deleteTemplate)

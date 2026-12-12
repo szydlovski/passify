@@ -27,7 +27,7 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 | `get_service` | A service's spec and state |
 | `create_service` | A new service |
 | `update_spec` | Always plans first; `apply=true` saves, `deploy=true` rolls out |
-| `deploy` | Deploy a service |
+| `deploy` | Deploy a service; `upload=true` deploys a local folder instead (see below) |
 | `service_action` | Restart, stop, start, rollback |
 | `get_operation` | An operation; `wait=true` follows it to the end |
 | `service_logs` | Recent logs |
@@ -40,6 +40,16 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 | `run_script` | A short JavaScript program that calls operations itself (`api.call(name, args, body)`, `api.wait(op)`), sandboxed with a time limit |
 
 Destructive operations need `confirm=true` (or `allowDestructive` for a script).
+
+## Deploying files from the agent's machine
+
+An agent with a shell (Claude Code, a sandbox) can deploy a folder that isn't in Git, such as a built site, without sending its bytes through the conversation. `deploy` with `upload=true` returns a single-use URL that works for 15 minutes and only for that service, plus the command to use it:
+
+```sh
+tar czf - -C dist . | curl -fsS -T - 'https://passify.example.com/api/v1/uploads/up_…'
+```
+
+The upload answers with the deploy operation, which the agent follows with `get_operation`. The archive becomes the service's source, so Git pushes stop redeploying it. It is the build context unless `context` names a folder inside it. For a static site whose files are already built, pass `output="."`: the files are published as they are, without a build. The URL carries no API token, so it can't do anything else. The API behind it is `POST /api/v1/services/{id}/upload-url`.
 
 ## Local, over stdio
 
