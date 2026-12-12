@@ -1041,6 +1041,9 @@ func (s *Server) lastSeen(host string) time.Time {
 
 // Seen records a request to a preview host (from the proxy's access log).
 func (s *Server) Seen(host string) {
+	if s.previews == nil {
+		return
+	}
 	s.previews.mu.Lock()
 	s.previews.seen[host] = time.Now()
 	s.previews.mu.Unlock()
@@ -1087,7 +1090,6 @@ func (s *Server) PreviewLoop(ctx context.Context) {
 	if s.previews == nil {
 		return
 	}
-	go s.eng.FollowAccessLogs(ctx, s.Seen)
 	boot := time.Now()
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()

@@ -880,3 +880,7 @@ func CheckFile(ctx context.Context, path string) error {
 	}
 	return nil
 }
+
+// DB is the database handle, for packages that keep tables of their own
+// (traffic analytics).
+func (s *Store) DB() *sql.DB { return s.db }

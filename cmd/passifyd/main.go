@@ -35,6 +35,7 @@ import (
 	"passify/internal/secret"
 	"passify/internal/store"
 	"passify/internal/tcpfwd"
+	"passify/internal/traffic"
 	"passify/internal/wildcard"
 	"passify/web"
 )
@@ -341,6 +342,23 @@ func run(log *slog.Logger) error {
 		issuer.Propagation = time.Second
 	}
 	go issuer.Run(ctx)
+	// Traffic analytics from the proxy's access log.
+	trafficC, err := traffic.New(st.DB(), func() traffic.Resolver {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		routes, err := eng.Routes(ctx)
+		if err != nil {
+			return nil
+		}
+		return traffic.NewResolver(routes)
+	}, log)
+	if err != nil {
+		log.Error("traffic analytics", "err", err)
+		os.Exit(1)
+	}
+	trafficC.SetEnabled(api.TrafficEnabled(ctx, st))
+	trafficEvents := make(chan traffic.Event, 4096)
+	go trafficC.Run(ctx, trafficEvents)
 	apiSrv := api.New(st, eng, runner, hub, gh, log, token, os.Getenv("PASSIFY_WEBHOOK_SECRET")).With(api.Options{
 		Panel:    panel(),
 		DNS:      dnsm,
@@ -349,6 +367,7 @@ func run(log *slog.Logger) error {
 		Alerts:   alerts,
 		MCP:      mcp.HTTPHandler,
 		Metrics:  collector,
+		Traffic:  trafficC,
 		Wildcard: issuer,
 		Fleet:    fl,
 		TrustedProxy: func(ip netip.Addr) bool {
@@ -362,6 +381,16 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	// Boot loaded the routes before the API's hook (previews, access logs
+	// for analytics) was in place.
+	go func() { _ = eng.SyncRoutes(ctx) }()
+	go eng.FollowAccessLogs(ctx, func(ev traffic.Event) {
+		apiSrv.Seen(ev.Host) // previews: idle detection
+		select {
+		case trafficEvents <- ev:
+		default: // a burst beyond the buffer goes uncounted rather than slowing the reader
+		}
+	})
 	eng.CleanOneOffs(ctx)
 	go apiSrv.CronLoop(ctx)
 	srv := &http.Server{

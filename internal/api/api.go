@@ -30,6 +30,7 @@ import (
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
+	"passify/internal/traffic"
 	"passify/internal/wildcard"
 )
 
@@ -58,6 +59,7 @@ type Server struct {
 	alerts     *alert.Notifier
 	codes      codeStore
 	metrics    *metrics.Collector
+	traffic    *traffic.Collector
 	mcp        func(api http.Handler) http.Handler
 	wildcard   *wildcard.Issuer
 	previews   *previewState
@@ -80,6 +82,8 @@ type Options struct {
 	MCP func(api http.Handler) http.Handler
 	// Metrics keeps the server's history; nil serves none.
 	Metrics *metrics.Collector
+	// Traffic counts requests per service; nil: no analytics.
+	Traffic *traffic.Collector
 	// Wildcard gets the platform domain's certificate; nil manages none.
 	Wildcard *wildcard.Issuer
 	// Fleet runs services on other servers; nil: one server only.
@@ -93,7 +97,7 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 		s.sessions = st
 	}
 	if eng != nil {
-		eng.SetRouteHook(s.previewRoutes)
+		eng.SetRouteHook(s.routeHook)
 	}
 	return s
 }
@@ -105,6 +109,7 @@ func (s *Server) With(o Options) *Server {
 	s.backups, s.alerts = o.Backups, o.Alerts
 	s.mcp = o.MCP
 	s.metrics = o.Metrics
+	s.traffic = o.Traffic
 	s.wildcard = o.Wildcard
 	s.fleet = o.Fleet
 	return s
@@ -227,6 +232,10 @@ func (s *Server) Handler() http.Handler {
 	h("DELETE /api/v1/services/{id}", s.deleteService)
 	h("GET /api/v1/services/{id}/logs", s.serviceLogs)
 	h("GET /api/v1/services/{id}/stats", s.serviceStats)
+	h("GET /api/v1/services/{id}/traffic", s.serviceTraffic)
+	h("GET /api/v1/projects/{ref}/traffic", s.projectTraffic)
+	h("GET /api/v1/system/traffic", s.getTrafficSettings)
+	h("PUT /api/v1/system/traffic", s.putTrafficSettings)
 	h("GET /api/v1/services/{id}/volumes", s.serviceVolumes)
 	h("GET /api/v1/services/{id}/containers", s.serviceContainers)
 	h("GET /api/v1/services/{id}/terminal", s.terminal)
@@ -1160,6 +1169,9 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err := s.st.DeleteService(ctx, v.ID); err != nil {
 			return err
+		}
+		if s.traffic != nil {
+			_ = s.traffic.Forget(ctx, v.ID)
 		}
 		return s.eng.SyncRoutes(ctx)
 	})
