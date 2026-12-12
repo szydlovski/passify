@@ -341,10 +341,14 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 
 // ensureProject creates a project and environment when they don't exist yet.
 func (t *tools) ensureProject(ctx context.Context, project, env string) error {
-	var p struct {
-		Environments []struct{ Name string } `json:"environments"`
+	// GET /projects/{ref} answers {"project": {…, "environments": […]}, …}.
+	var got struct {
+		Project struct {
+			Environments []struct{ Name string } `json:"environments"`
+		} `json:"project"`
 	}
-	if err := t.c.JSON(ctx, "GET", "/projects/"+esc(project), nil, nil, &p); err != nil {
+	p := &got.Project
+	if err := t.c.JSON(ctx, "GET", "/projects/"+esc(project), nil, nil, &got); err != nil {
 		if ae, ok := err.(*APIError); !ok || ae.Status != 404 {
 			return err
 		}
