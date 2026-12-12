@@ -277,7 +277,8 @@ func TestInputsAndPatchedVariables(t *testing.T) {
 	if h, _ := st.EnvVarHistory(ctx, envID, 10); len(h) != 2 || len(h[1].Previous) != 0 {
 		t.Fatalf("full history = %+v", h)
 	}
-	if st.Fingerprint("x") != st.Fingerprint("x") || st.Fingerprint("x") == st.Fingerprint("y") || strings.Contains(st.Fingerprint("secret"), "secret") {
+	x1, x2, y := st.Fingerprint("x"), st.Fingerprint("x"), st.Fingerprint("y")
+	if x1 != x2 || x1 == y || strings.Contains(st.Fingerprint("secret"), "secret") {
 		t.Fatal("fingerprints don't compare values without showing them")
 	}
 }
