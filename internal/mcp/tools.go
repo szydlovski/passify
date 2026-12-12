@@ -24,6 +24,7 @@ A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garag
 Start with overview: it says which Passify version runs here; features newer than that version are missing, so don't rely on them.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
+Updating Passify itself (system.update) restarts it: ask the person in the conversation first, naming the version, and call it only after they say yes.
 To deploy files from your own machine or sandbox (a built site, a folder not in Git), use deploy with upload=true and send the folder with the tar|curl command it returns; never base64 files into a tool call.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
 Secret values (env vars, build secrets/args, passwords, secret file contents, tokens) are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value.

@@ -109,11 +109,6 @@ func (s *Server) getRelease(w http.ResponseWriter, r *http.Request) error {
 // setReleaseRepo: PUT /api/v1/system/release-repo {"repo": "owner/name"};
 // "" goes back to the default.
 func (s *Server) setReleaseRepo(w http.ResponseWriter, r *http.Request) error {
-	// Where releases come from decides what an approved update installs,
-	// so only a person in the panel changes it.
-	if !byPerson(r) {
-		return errf(403, "people_only", "ask a person to change it on the panel's Update page", "only a person signed in to the panel can change where releases come from")
-	}
 	var req struct {
 		Repo string `json:"repo"`
 	}

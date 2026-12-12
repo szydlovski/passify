@@ -138,72 +138,6 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 	if !info.CanUpdate {
 		return errf(409, "cannot_update", "", "%s", info.Why)
 	}
-	var req updateSource
-	isJSON := strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
-	if isJSON {
-		if err := readJSON(r, &req); err != nil {
-			return err
-		}
-		if req.Release == "" && !strings.HasPrefix(req.URL, "https://") && !strings.HasPrefix(req.URL, "http://") {
-			return errf(400, "invalid", "", "url must be http(s)")
-		}
-	}
-	// Only a person signed in to the panel installs an update straight
-	// away. Anyone else (an assistant over MCP, a script with the API
-	// token) asks, and a person approves it in the panel.
-	if !byPerson(r) {
-		if !isJSON {
-			return errf(403, "needs_approval", "ask for a release instead: {\"release\":\"v1.2.3\"}", "only a person in the panel can install a binary they upload")
-		}
-		pending := s.updates.ask(req, actor(r))
-		base := s.publicBase(r)
-		writeJSON(w, 202, map[string]any{
-			"state":     "awaiting_approval",
-			"request":   pending,
-			"approveAt": base + "/update",
-			"message":   "Nothing is installed yet. A person has to approve this update in the Passify panel (" + base + "/update); ask them to.",
-		})
-		return nil
-	}
-	if !isJSON {
-		return s.install(w, r, r.Body, "upload", "")
-	}
-	return s.installFrom(w, r, req)
-}
-
-// byPerson reports a request from someone signed in to the panel, as
-// opposed to a token or an app such as an assistant.
-func byPerson(r *http.Request) bool {
-	id, ok := identityOf(r.Context())
-	return ok && id.Kind == "session"
-}
-
-// installFrom installs a release or a URL.
-func (s *Server) installFrom(w http.ResponseWriter, r *http.Request, req updateSource) error {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
-	if req.Release != "" {
-		rc, url, sum, err := s.releaseSource(ctx, req.Release)
-		if err != nil {
-			return errf(502, "release", "", "%s", err)
-		}
-		defer rc.Close()
-		return s.install(w, r, rc, url, sum)
-	}
-	dl, _ := http.NewRequestWithContext(ctx, "GET", req.URL, nil)
-	resp, err := http.DefaultClient.Do(dl)
-	if err != nil {
-		return errf(502, "download", "", "download: %s", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return errf(502, "download", "", "download: %s", resp.Status)
-	}
-	return s.install(w, r, resp.Body, req.URL, strings.ToLower(req.SHA256))
-}
-
-// install swaps in the binary from body and restarts.
-func (s *Server) install(w http.ResponseWriter, r *http.Request, body io.Reader, src, wantSum string) error {
 	if n := s.runner.Running(); n > 0 {
 		return errf(409, "busy", "wait for running operations to finish", "%d %s still running", n, map[bool]string{true: "operation is", false: "operations are"}[n == 1])
 	}
@@ -212,6 +146,42 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request, body io.Reader,
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	src := "upload"
+	var body io.Reader = r.Body
+	wantSum := ""
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var req struct{ URL, SHA256, Release string }
+		if err := readJSON(r, &req); err != nil {
+			return err
+		}
+		if req.Release != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+			defer cancel()
+			rc, url, sum, err := s.releaseSource(ctx, req.Release)
+			if err != nil {
+				return errf(502, "release", "", "%s", err)
+			}
+			defer rc.Close()
+			body, src, wantSum = rc, url, sum
+			goto write
+		}
+		if !strings.HasPrefix(req.URL, "https://") && !strings.HasPrefix(req.URL, "http://") {
+			return errf(400, "invalid", "", "url must be http(s)")
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		dl, _ := http.NewRequestWithContext(ctx, "GET", req.URL, nil)
+		resp, err := http.DefaultClient.Do(dl)
+		if err != nil {
+			return errf(502, "download", "", "download: %s", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return errf(502, "download", "", "download: %s", resp.Status)
+		}
+		body, src, wantSum = resp.Body, req.URL, strings.ToLower(req.SHA256)
+	}
+write:
 	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r))
 	if err != nil {
 		return err

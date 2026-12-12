@@ -26,7 +26,6 @@ export function Shell() {
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const release = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false });
-  const asked = useQuery({ queryKey: ["update-request"], queryFn: api.updateRequest, refetchInterval: 30_000, retry: false });
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, refetchInterval: 30_000 });
 
   const svcs = services.data ?? [];
@@ -125,12 +124,7 @@ export function Shell() {
         </nav>
 
         <nav className="nav" style={{ marginTop: "auto" }} aria-label="Settings">
-          {asked.data?.request ? (
-            <NavLink to="/update" className="nav-item update-item" title={`${asked.data.request.actor} asks to update Passify`}>
-              <Icon name="download" />
-              <span>Approve update?</span>
-            </NavLink>
-          ) : release.data?.available && (
+          {release.data?.available && (
             <NavLink to="/update" className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
               <Icon name="download" />
               <span>Update to {release.data.latest}</span>

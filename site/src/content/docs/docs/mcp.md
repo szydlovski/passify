@@ -39,11 +39,7 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 | `call_operation` | Call any API operation |
 | `run_script` | A short JavaScript program that calls operations itself (`api.call(name, args, body)`, `api.wait(op)`), sandboxed with a time limit |
 
-Destructive operations need `confirm=true` (or `allowDestructive` for a script).
-
-## Updates need you
-
-An assistant can ask Passify to update itself but can't install the update. The request shows up as **Approve update?** in the panel's sidebar and on the Update page, where you approve or decline it. It expires after an hour. The same applies to anything using the API token. Only a person signed in to the panel can turn on automatic updates or change where releases come from.
+Destructive operations need `confirm=true` (or `allowDestructive` for a script). Updating Passify is one of them: the assistant asks you in the conversation first and calls it only after you say yes.
 
 ## Deploying files from the agent's machine
 
