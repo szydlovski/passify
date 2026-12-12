@@ -23,7 +23,7 @@ race:
 # Against a real Docker: restore drills, the proxy's private admin socket,
 # edge-network isolation.
 e2e:
-	PASSIFY_E2E_DOCKER=1 $(GO) test -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/
+	PASSIFY_E2E_DOCKER=1 $(GO) test -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
 
 cover:
 	$(GO) test -coverprofile=cover.out ./...
