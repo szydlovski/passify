@@ -980,8 +980,9 @@ function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
       {!redis && <div className="card card-pad">
         <div className="card-head">
           <div>
-            <div className="card-title">Databases</div>
-            <div className="muted" style={{ fontSize: 13 }}>Each gets its own owner and generated password. Passify creates missing ones on every deploy and never drops one: removing it here only stops managing it.</div>
+            <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>Databases
+              <Help>Passify creates missing ones on every deploy and never drops one: removing it here only stops managing it.</Help></div>
+            <div className="muted" style={{ fontSize: 13 }}>Each gets its own owner and generated password.</div>
           </div>
           <button type="button" className="btn sm" onClick={() => e.set((d) => ({ ...d, database: { ...d.database!, databases: [...(d.database?.databases ?? []), { name: "" }] } }))}>
             <Icon name="plus" size={13} /> Add database</button>

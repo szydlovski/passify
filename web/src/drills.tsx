@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Drill, type DrillCheck } from "./api";
-import { ago, describeError, Dialog, useToast } from "./ui";
+import { ago, describeError, Dialog, Help, useToast } from "./ui";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -137,7 +137,8 @@ function ScheduleDialog({ value, onClose }: { value: { enabled: boolean; weekday
             </select>
           </label>
         </div>
-        <div className="muted" style={{ fontSize: 13 }}>Pick a time after the night's backups. A failed drill sends a critical alert, and automatic updates wait until a drill passes.</div>
+        <div className="muted" style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>Pick a time after the night's backups.
+          <Help>A failed drill sends a critical alert, and automatic updates wait until a drill passes.</Help></div>
       </div>
     </Dialog>
   );

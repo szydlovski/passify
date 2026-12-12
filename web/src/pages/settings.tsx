@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
-import { Crumbs, describeError, Dialog, Icon, SectionLayout, useConfirm, useToast } from "../ui";
+import { Crumbs, describeError, Dialog, Help, Icon, SectionLayout, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
 import { BackupSettings } from "./backups";
@@ -648,11 +648,12 @@ function TrafficSettingsCard() {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Traffic analytics</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Requests, errors, latency, bandwidth, visitors and top paths per service, counted from the proxy's access log on this server.
-            No visitor addresses are stored. Minutes are kept 48 hours, hours 90 days.
+          <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            Traffic analytics
+            <Help>Requests, errors, latency, bandwidth, visitors and top paths per service, counted from the proxy's access log on this server.
+              No visitor addresses are stored. Minutes are kept 48 hours, hours 90 days.</Help>
           </div>
+          <div className="muted" style={{ fontSize: 13 }}>Per-service traffic, counted on this server.</div>
         </div>
         <label className="check"><input type="checkbox" checked={q.data.enabled} onChange={(e) => set(e.target.checked)} /> On</label>
       </div>
@@ -687,11 +688,12 @@ function PortsSettingsCard() {
   const ports = q.data.ports;
   return (
     <div className="card card-pad" id="ports">
-      <div className="card-title">TCP ports</div>
-      <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-        Services can publish raw TCP ports (a database, a game server) on a service's Domains & ports tab. Passify picks IPv4 ports from these ranges.
-        On a NAT server, list the ports your provider forwards, with the outside number when it differs. IPv6 has every port, so a service can keep its usual port there.
+      <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        TCP ports
+        <Help>Services can publish raw TCP ports (a database, a game server) in their Settings → Domains. Passify picks IPv4 ports from these ranges.
+          On a NAT server, list the ports your provider forwards, with the outside number when it differs. IPv6 has every port, so a service can keep its usual port there.</Help>
       </div>
+      <div className="muted" style={{ fontSize: 13 }}>IPv4 ranges Passify picks published ports from.</div>
       {cur.map((r, i) => (
         <div key={i} className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
           <label className="field" style={{ flex: "1 1 100px" }}><span>From</span>
@@ -789,8 +791,9 @@ function AddressCard() {
         </button>
       </div>
       {/^(localhost|127\.)/.test(window.location.hostname) && (
-        <div className="muted" style={{ fontSize: 12 }}>
-          This Passify runs on your computer. An address set here makes real domains point at it, which only helps if the internet can reach this machine.
+        <div className="muted" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+          This Passify runs on your computer.
+          <Help>An address set here makes real domains point at it, which only helps if the internet can reach this machine.</Help>
         </div>
       )}
     </div>
@@ -839,13 +842,14 @@ function DNSCard() {
   return (
     <div className="card card-pad">
       <div className="card-head">
-        <div className="card-title">DNS providers</div>
+        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          DNS providers
+          <Help>When a deployed service has a domain in a connected zone, Passify creates its record and keeps it pointing here.
+            Passify only changes records it made. Existing records stay untouched until you choose to take one over.</Help>
+        </div>
         {!adding && <button type="button" className="btn sm" onClick={() => setAdding(true)}>Add Cloudflare</button>}
       </div>
-      <div style={{ fontSize: 14, lineHeight: 1.6, color: "var(--text-2)" }}>
-        When a deployed service has a domain in a connected zone, Passify creates its record and keeps it pointing here.
-        Passify only changes records it made. Existing records stay untouched until you choose to take one over.
-      </div>
+      <div className="muted" style={{ fontSize: 13 }}>Passify keeps DNS records for services' domains in connected zones.</div>
 
       {dns.data.connections.map((c) => (
         <div key={c.id} className="op-row" style={{ gap: 8 }}>

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CronJob, type PortSpec, type Service, type Spec } from "./api";
-import { ActionButton, ago, describeError, Empty, Icon, LogView, OpState, useToast } from "./ui";
+import { ActionButton, ago, describeError, Empty, Help, Icon, LogView, OpState, useToast } from "./ui";
 
 // ---------- cron jobs ----------
 
@@ -134,12 +134,15 @@ export function PortsCard({ s, value, saved, onChange }: { s: Service; value: Po
   return (
     <div className="card card-pad">
       <div className="card-head">
-        <div className="card-title">TCP ports</div>
-        <Link to="/settings/network#ports" className="btn sm">Port settings</Link>
+        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          TCP ports
+          <Help>Passify listens on the server port and forwards each connection to the running container, so deploys don't close the port.
+            {pool.length > 0 ? <> IPv4 ports come from {pool.map((r) => `${r.from}–${r.to}`).join(", ")}; IPv6 can use any port.</> : " Leave the server port empty to get the container's port when it's free."}
+            {" "}<Link to="/settings/network#ports">Port settings</Link></Help>
+        </div>
       </div>
-      <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-        For clients that don't speak HTTP: database tools, game servers, MQTT, SSH. Passify listens on the server port and forwards each connection to the running container, so deploys don't close the port.
-        {pool.length > 0 ? <> IPv4 ports come from {pool.map((r) => `${r.from}–${r.to}`).join(", ")}; IPv6 can use any port.</> : " Leave the server port empty to get the container's port when it's free."}
+      <div className="muted" style={{ fontSize: 13 }}>
+        For clients that don't speak HTTP: database tools, game servers, MQTT, SSH.
         {s.kind === "database" && " Anyone who can reach the port can try the password: keep it long, or use a firewall."}
       </div>
       {value.map((p, i) => {

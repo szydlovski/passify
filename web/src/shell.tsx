@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLiveEvents } from "./live";
 import { Icon, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
+import { SearchPalette, useSearchShortcut } from "./search";
 
 // Four views; domains, agents and every set-once switch live in Settings.
 const views = [
@@ -46,6 +47,11 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer]);
 
+  const [searching, setSearching] = useState(false);
+  const openSearch = useCallback(() => setSearching(true), []);
+  useSearchShortcut(openSearch);
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
   const mainRef = useRef<HTMLElement>(null);
   useTableLabels(mainRef);
 
@@ -61,6 +67,9 @@ export function Shell() {
           <InstanceMark size={26} />
         </NavLink>
         <span className="mobile-title">{current?.label ?? look.name}</span>
+        <button type="button" className="icon-btn" aria-label="Search" onClick={openSearch}>
+          <Icon name="search" size={18} />
+        </button>
         <span className="mobile-conn" title={conn === "live" ? "Live" : conn === "offline" ? "Reconnecting" : "Connecting"}>{connDot}</span>
         <button type="button" className="icon-btn" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer((d) => !d)}>
           <Icon name={drawer ? "close" : "menu"} size={20} />
@@ -73,6 +82,10 @@ export function Shell() {
           <InstanceMark />
           <span className="brand-name">{look.name}</span>
         </NavLink>
+
+        <button type="button" className="search-btn" onClick={openSearch} aria-keyshortcuts="Control+K Meta+K">
+          <Icon name="search" size={14} /><span>Search</span><kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
+        </button>
 
         <nav className="nav" aria-label="Views">
           {views.map((v) => {
@@ -138,6 +151,7 @@ export function Shell() {
       </aside>
       <main className="main" ref={mainRef}>
         <Outlet />
+        {searching && <SearchPalette onClose={() => setSearching(false)} />}
       </main>
       <nav className="tabbar" aria-label="Views">
         {tabs.map((to) => {

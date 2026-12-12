@@ -58,8 +58,8 @@ const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(
 const isLocal = (h: string) => /(^|\.)localhost$/.test(h.trim());
 
 // ---------- dialog ----------
-export function NewServiceDialog({ project, environment, onClose, onCreated }: {
-  project: string; environment: string; onClose: () => void; onCreated: (s: Service) => void;
+export function NewServiceDialog({ project, environment, onClose, onCreated, onTemplate }: {
+  project: string; environment: string; onClose: () => void; onCreated: (s: Service) => void; onTemplate?: () => void;
 }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -275,6 +275,11 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
                 <b>{p.title}</b><span>{p.sub}</span>
               </button>
             ))}
+            {onTemplate && (
+              <button type="button" className="choice sm" onClick={onTemplate}>
+                <b>From a template…</b><span>Several services at once</span>
+              </button>
+            )}
           </div>
         </>
       )}

@@ -5,15 +5,15 @@ import { api, type Environment, type Service } from "../api";
 import { PreviewPill, ProjectPreviews } from "../previews";
 import { NewServiceDialog } from "../newService";
 import {
-  ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, kindBadge,
-  sourceLine, StatusDot, useConfirm, useTick, useToast,
+  ActionButton, ago, Crumbs, describeError, Dialog, Empty, Help, Icon, kindBadge, Menu,
+  sourceLine, StatusDot, useConfirm, useTick, useToast, useWho,
 } from "../ui";
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
 import { NeededInputs, ProjectVariables } from "../variables";
 import { ProjectBackups } from "../serviceBackups";
 import { StackBar, TemplateDialog } from "../stack";
-import { ProjectTraffic } from "../traffic";
+import { ProjectObserve } from "../observe";
 
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
@@ -47,14 +47,19 @@ export function ProjectPage() {
   const { project = "", env } = useParams();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") ?? "services";
+  // Old tab names (from links and bookmarks) open where that content lives now.
+  const rawTab = params.get("tab") ?? "services";
+  const tab = ({ traffic: "observe", deployments: "activity", backups: "settings" } as Record<string, string>)[rawTab] ?? rawTab;
+  const [feed, setFeed] = useState<"deploys" | "changes">("deploys");
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(false);
   const [addingEnv, setAddingEnv] = useState(false);
   const [fromTemplate, setFromTemplate] = useState(false);
   const data = useQuery({ queryKey: ["project", project], queryFn: () => api.project(project) });
-  const ops = useQuery({ queryKey: ["ops", "project", project], queryFn: () => api.operations({ project, limit: 100 }), enabled: tab === "deployments" });
-  const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" });
+  const ops = useQuery({ queryKey: ["ops", "project", project], queryFn: () => api.operations({ project, limit: 100 }), enabled: tab === "activity" && feed === "deploys" });
+  const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" && feed === "changes" });
+  const removeEnv = useDeleteEnvironment();
+  const who = useWho();
 
   if (data.error) return <Empty title="Project not found" action={<Link to="/projects">Back to projects</Link>} />;
   if (!data.data) return null;
@@ -96,6 +101,7 @@ export function ProjectPage() {
               </span>
             )}
           </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <div className="seg" role="tablist" aria-label="Environment">
             {envTabs.map((e) => (
               <Link key={e.id} role="tab" aria-selected={e.name === envName} className={e.name === envName ? "on" : ""} to={`/p/${p.name}/${e.name}${tabTo(tab)}`}>
@@ -106,10 +112,16 @@ export function ProjectPage() {
               <Icon name="plus" size={14} />
             </button>
           </div>
+          {current && p.environments.length > 1 && !p.environments.some((e) => e.baseEnvironmentId === current.id && e.preview) && (
+            <Menu label="Environment actions" align="left" items={[
+              { label: `New environment from ${envName}…`, onSelect: () => setAddingEnv(true) },
+              "sep",
+              { label: current.preview ? "Remove preview…" : `Delete ${envName}…`, danger: true, onSelect: () => removeEnv(p.name, current) },
+            ]} />
+          )}
+          </div>
         </div>
         <div className="actions">
-          {current && p.environments.length > 1 && <DeleteEnvironment project={p.name} env={current} all={p.environments} />}
-          <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From template</button>
           <button type="button" className="btn primary" onClick={() => setCreating(true)}>
             New service
           </button>
@@ -117,7 +129,8 @@ export function ProjectPage() {
       </div>
 
       <nav className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
-        {[["services", "Services"], ["variables", "Variables"], ["traffic", "Traffic"], ["backups", "Backups"], ["deployments", "Deployments"], ["activity", "Activity"], ["previews", previewCount ? `Previews (${previewCount})` : "Previews"]].map(([t, label]) => (
+        {[["services", "Services"], ["variables", "Variables"], ["activity", "Activity"], ["observe", "Observe"],
+          ...(previewCount || tab === "previews" ? [["previews", `Previews (${previewCount})`]] : []), ["settings", "Settings"]].map(([t, label]) => (
           <a key={t} href={`/p/${p.name}/${envName}${tabTo(t)}`} className={tab === t ? "active" : ""}
             onClick={(e) => { e.preventDefault(); setParams(t === "services" ? {} : { tab: t }); }}>{label}</a>
         ))}
@@ -140,7 +153,7 @@ export function ProjectPage() {
 
       {tab === "services" && (
         <section aria-label="Services" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {current && <StackBar project={p.name} env={current} />}
+          {current?.stack && (current.stack.error || !current.stack.syncedAt) && <StackBar project={p.name} env={current} />}
           <NeededInputs project={p.name} onFill={() => setParams({ tab: "variables", fill: "1" })} />
           {pending.length > 0 && (
             <div className="notice">
@@ -201,39 +214,67 @@ export function ProjectPage() {
         </section>
       )}
 
-      {tab === "traffic" && <ProjectTraffic project={p.name} env={envName} services={data.data.services} />}
-      {tab === "backups" && <ProjectBackups project={p.name} services={data.data.services} />}
+      {tab === "observe" && <ProjectObserve project={p.name} env={envName} services={data.data.services} />}
       {tab === "variables" && <ProjectVariables project={p.name} env={envName} services={data.data.services} startFill={params.get("fill") === "1"} />}
 
-      {tab === "deployments" && (
-        ops.data && envOps.length === 0
-          ? <Empty title={`Nothing deployed in ${envName} yet`}>Every deploy, restart, stop and rollback in this environment shows up here.</Empty>
-          : <OpsTable ops={envOps} inProject />
+      {tab === "activity" && (
+        <section aria-label="Activity" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="seg" role="tablist" aria-label="Show" style={{ alignSelf: "flex-start" }}>
+            <button type="button" role="tab" aria-selected={feed === "deploys"} className={feed === "deploys" ? "on" : ""} onClick={() => setFeed("deploys")}>Deploys</button>
+            <button type="button" role="tab" aria-selected={feed === "changes"} className={feed === "changes" ? "on" : ""} onClick={() => setFeed("changes")}>Setting changes</button>
+          </div>
+          {feed === "deploys" && (ops.data && envOps.length === 0
+            ? <Empty title={`Nothing deployed in ${envName} yet`}>Deploys, restarts, stops and rollbacks show up here.</Empty>
+            : <OpsTable ops={envOps} inProject />)}
+          {feed === "changes" && (activity.data && envActivity.length === 0
+            ? <Empty title="No changes yet">Saved changes to settings and variables show up here.</Empty>
+            : (
+              <div className="card" style={{ padding: 0 }}>
+                {envActivity.map((a) => (
+                  <div key={(a.kind ?? "") + a.serviceId + a.environment + a.revision} className="activity-row">
+                    <div className="activity-head">
+                      <span>
+                        <Link to={a.kind === "variables" ? `/p/${p.name}/${a.environment}?tab=variables` : `/p/${p.name}/${a.environment}/${a.service}`} style={{ color: "var(--text-strong)", fontWeight: 600 }}>{a.service}</Link>
+                        <span className="muted"> · {a.summary}</span>
+                      </span>
+                      <span className="muted" style={{ fontSize: 12, display: "flex", gap: 10, alignItems: "center" }}>
+                        {!a.deployed && <span className="pill warn" style={{ height: 20 }}>not deployed</span>}
+                        <span title={`Revision ${a.revision}`}>{who(a.actor)} · {ago(a.createdAt)}</span>
+                      </span>
+                    </div>
+                    {a.changes.length > 0 && <ChangeList changes={a.changes} compact />}
+                  </div>
+                ))}
+              </div>
+            ))}
+        </section>
       )}
 
-      {tab === "activity" && (
-        activity.data && envActivity.length === 0
-          ? <Empty title="No changes yet">Every saved change to a service's settings shows up here, with what changed.</Empty>
-          : (
-            <div className="card" style={{ padding: 0 }}>
-              {envActivity.map((a) => (
-                <div key={(a.kind ?? "") + a.serviceId + a.environment + a.revision} className="activity-row">
-                  <div className="activity-head">
-                    <span>
-                      <Link to={a.kind === "variables" ? `/p/${p.name}/${a.environment}?tab=variables` : `/p/${p.name}/${a.environment}/${a.service}`} style={{ color: "var(--text-strong)", fontWeight: 600 }}>{a.service}</Link>
-                      <span className="muted"> · {a.summary}</span>
-                    </span>
-                    <span className="muted" style={{ fontSize: 12, display: "flex", gap: 10, alignItems: "center" }}>
-                      <span className="mono">r{a.revision}</span>
-                      {!a.deployed && <span className="pill warn" style={{ height: 20 }}>not deployed</span>}
-                      {a.actor} · {ago(a.createdAt)}
-                    </span>
-                  </div>
-                  {a.changes.length > 0 && <ChangeList changes={a.changes} compact />}
-                </div>
-              ))}
+      {tab === "settings" && (
+        <section aria-label="Project settings" style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+          {current && !current.preview && (
+            <div>
+              <div className="section-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                Stack file
+                <Help>A <span className="mono">passify.json</span> in a repository can describe every service in {envName}. Export one from what runs now, or follow one so pushes apply it.</Help>
+              </div>
+              <StackBar project={p.name} env={current} />
             </div>
-          )
+          )}
+          <div>
+            <div className="section-label">Backups</div>
+            <ProjectBackups project={p.name} services={data.data.services} />
+          </div>
+          {current && p.environments.length > 1 && (
+            <div>
+              <div className="section-label">Environment</div>
+              <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "14px 20px" }}>
+                <span className="muted">{current.preview ? "Removes this preview's services and data." : `Removes every service in ${envName} with its data and shared variables.`}</span>
+                <button type="button" className="btn danger" onClick={() => removeEnv(p.name, current)}>{current.preview ? "Remove preview…" : `Delete ${envName}…`}</button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {creating && (
@@ -242,6 +283,7 @@ export function ProjectPage() {
           environment={envName}
           onClose={() => setCreating(false)}
           onCreated={(s) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments`)}
+          onTemplate={() => { setCreating(false); setFromTemplate(true); }}
         />
       )}
       {fromTemplate && <TemplateDialog project={p.name} env={envName} onClose={() => setFromTemplate(false)} />}
@@ -250,15 +292,14 @@ export function ProjectPage() {
   );
 }
 
-function DeleteEnvironment({ project, env, all }: { project: string; env: Environment; all: Environment[] }) {
+function useDeleteEnvironment() {
   const ask = useConfirm();
   const qc = useQueryClient();
   const nav = useNavigate();
   const toast = useToast();
-  const based = all.filter((e) => e.baseEnvironmentId === env.id && e.preview);
-  const go = async () => {
+  return async (project: string, env: Environment) => {
     const ok = await ask({
-      title: `Delete ${env.name}?`, confirmLabel: "Delete environment", busyLabel: "Deleting", danger: true,
+      title: `Delete ${env.name}?`, confirmLabel: env.preview ? "Remove preview" : "Delete environment", busyLabel: "Deleting", danger: true,
       body: env.preview
         ? <>Removes this preview's services, data and addresses. Pushing to the pull request again brings it back.</>
         : <>Stops and removes every service in {env.name} with its volumes and data, and its shared variables. This can't be undone.</>,
@@ -273,8 +314,6 @@ function DeleteEnvironment({ project, env, all }: { project: string; env: Enviro
       nav(`/p/${project}`);
     }
   };
-  if (based.length) return null;
-  return <button type="button" className="btn" onClick={go}>{env.preview ? "Remove preview…" : "Delete environment…"}</button>;
 }
 
 function NewEnvironmentDialog({ project, envs, current, onClose }: { project: string; envs: Environment[]; current: string; onClose: () => void }) {
