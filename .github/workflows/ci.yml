@@ -44,6 +44,13 @@ jobs:
       - name: End-to-end against Docker
         run: PASSIFY_E2E_DOCKER=1 go test -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
 
+      - name: Wildcard certificates against Pebble (test ACME server)
+        run: |
+          rm -rf "$RUNNER_TEMP/pebble"
+          git clone -q --depth 1 https://github.com/letsencrypt/pebble "$RUNNER_TEMP/pebble"
+          (cd "$RUNNER_TEMP/pebble" && go build -o pebble ./cmd/pebble)
+          PEBBLE="$RUNNER_TEMP/pebble/pebble" PEBBLE_DIR="$RUNNER_TEMP/pebble" go test -count=1 -run TestObtainWithPebble -v ./internal/wildcard/
+
       - name: Vulnerabilities (govulncheck)
         run: '"$(go env GOPATH)/bin/govulncheck" ./...'
 

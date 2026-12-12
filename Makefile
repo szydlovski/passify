@@ -2,7 +2,7 @@
 GO    ?= go
 TOOLS := $(shell $(GO) env GOPATH)/bin
 
-.PHONY: all build panel test race e2e cover fmt lint vuln tools
+.PHONY: all build panel test race e2e cover fmt lint vuln tools acme
 
 all: lint test build
 
@@ -43,3 +43,9 @@ vuln:
 tools:
 	$(GO) install honnef.co/go/tools/cmd/staticcheck@latest
 	$(GO) install golang.org/x/vuln/cmd/govulncheck@latest
+
+# The wildcard certificate flow against Pebble, Let's Encrypt's test server.
+acme:
+	rm -rf /tmp/pebble && git clone -q --depth 1 https://github.com/letsencrypt/pebble /tmp/pebble
+	cd /tmp/pebble && $(GO) build -o pebble ./cmd/pebble
+	PEBBLE=/tmp/pebble/pebble PEBBLE_DIR=/tmp/pebble $(GO) test -count=1 -run TestObtainWithPebble -v ./internal/wildcard/
