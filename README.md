@@ -32,6 +32,7 @@ container.
 | `PASSIFY_PANEL` | `web/dist` if built | directory of the built panel the daemon serves |
 | `PASSIFY_GITHUB_TOKEN` | | fallback for private repos and ghcr.io; prefer connecting the GitHub App in Settings |
 | `PASSIFY_WEBHOOK_SECRET` | | manual webhooks; the GitHub App brings its own secret |
+| `PASSIFY_CADDY_ADMIN` | | unset: Caddy's admin API is a unix socket in `data/caddy-admin`. Set (e.g. `tcp`, or a URL) to publish it on `127.0.0.1:PASSIFY_ADMIN_PORT` instead, for Docker Desktop. Apps on the edge network can then reconfigure the proxy: development only |
 | `PASSIFY_PROBE_DIRECT` | true in Docker | HTTP health probes by container IP |
 
 ## Running it on a server

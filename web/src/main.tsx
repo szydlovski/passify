@@ -21,6 +21,7 @@ import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
 import { Consent } from "./pages/consent";
+import { DropPage } from "./pages/drop";
 
 const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
@@ -56,6 +57,7 @@ const router = createBrowserRouter([
       { path: "/p/:project/:env/:service/:tab", element: <ServicePage /> },
       { path: "/activity", element: <Deployments /> },
       { path: "/backups", element: <Backups /> },
+      { path: "/drop", element: <DropPage /> },
       // Views that moved: old links and bookmarks still land somewhere useful.
       { path: "/deployments", element: <Moved to="/activity" /> },
       { path: "/domains", element: <Moved to="/settings/domains" /> },

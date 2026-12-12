@@ -49,8 +49,9 @@ func NewControlKey() string {
 
 // ---- relays ----
 
-// EdgeNetwork is the Docker network every Passify container joins; relays
-// dial containers on it.
+// EdgeNetwork is the Docker network the proxy reaches routed containers
+// on; relays prefer a container's address there and fall back to any
+// other network it is on.
 const EdgeNetwork = "passify"
 
 // Relays listen on service addresses and pass connections to the live

@@ -143,8 +143,22 @@ func run(log *slog.Logger) error {
 	}
 
 	adminPort := envInt("PASSIFY_ADMIN_PORT", 2019)
+	// Caddy's admin API is a unix socket in data/caddy-admin. Setting
+	// PASSIFY_CADDY_ADMIN (e.g. "tcp" on Docker Desktop) publishes it on
+	// 127.0.0.1:PASSIFY_ADMIN_PORT instead, where apps on the edge network
+	// can reach it too: development only.
+	adminDir := filepath.Join(dataDir, "caddy-admin")
+	adminURL := os.Getenv("PASSIFY_CADDY_ADMIN")
+	if adminURL != "" {
+		if !strings.HasPrefix(adminURL, "http") {
+			adminURL = fmt.Sprintf("http://127.0.0.1:%d", adminPort)
+		}
+		log.Warn("Caddy's admin API is on TCP (PASSIFY_CADDY_ADMIN): any app on the edge network can reconfigure the proxy; use this for development only")
+		adminDir = ""
+	}
 	pcfg := proxy.Config{
-		AdminURL:  env("PASSIFY_CADDY_ADMIN", fmt.Sprintf("http://127.0.0.1:%d", adminPort)),
+		AdminSocket: proxy.AdminSocketPath(adminDir),
+		AdminURL:    adminURL,
 		HTTPPort:  envInt("PASSIFY_HTTP_PORT", 80),
 		HTTPSPort: envInt("PASSIFY_HTTPS_PORT", 443),
 		ACMEEmail: os.Getenv("PASSIFY_ACME_EMAIL"),
@@ -167,6 +181,7 @@ func run(log *slog.Logger) error {
 		HTTPPort:     pcfg.HTTPPort,
 		HTTPSPort:    pcfg.HTTPSPort,
 		AdminPort:    adminPort,
+		AdminDir:     adminDir,
 		GitHubToken:  githubToken(dataDir),
 		GitHubTokens: gh.TokenFor,
 		DNS:          dnsm,

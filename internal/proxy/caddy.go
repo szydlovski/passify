@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -65,7 +67,14 @@ func (c PEMCert) Covers(host string) bool {
 }
 
 type Config struct {
-	AdminURL  string // where the daemon reaches Caddy, e.g. http://127.0.0.1:2019
+	// AdminSocket is the host path of Caddy's admin socket. Caddy's admin
+	// API can rewrite every route, so it is never on a network: apps share
+	// the edge network with Caddy and could otherwise reach it.
+	AdminSocket string
+	// AdminURL replaces the socket with a TCP address (Docker Desktop,
+	// where a bind-mounted socket can't cross the VM). Anything on Caddy's
+	// networks can then reach the admin API: development only.
+	AdminURL  string
 	HTTPPort  int
 	HTTPSPort int
 	ACMEEmail string
@@ -97,8 +106,44 @@ func (c *Caddy) SetTrustedProxies(cidrs []string) {
 	c.mu.Unlock()
 }
 
+// AdminSocketMount is where Caddy's container sees the admin socket's
+// directory.
+const AdminSocketMount = "/run/passify-admin"
+
+const adminSocketName = "admin.sock"
+
+// AdminSocketPath is the socket inside dir, the host directory mounted at
+// AdminSocketMount.
+func AdminSocketPath(dir string) string { return filepath.Join(dir, adminSocketName) }
+
 func New(cfg Config) *Caddy {
-	return &Caddy{cfg: cfg, client: &http.Client{Timeout: 30 * time.Second}}
+	c := &Caddy{cfg: cfg, client: &http.Client{Timeout: 30 * time.Second}}
+	if cfg.AdminURL == "" {
+		sock := cfg.AdminSocket
+		c.cfg.AdminURL = "http://caddy-admin"
+		c.client.Transport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		}
+	}
+	return c
+}
+
+// UsesSocket reports whether the admin API is reached over the socket.
+func (c *Caddy) UsesSocket() bool {
+	return c.cfg.AdminSocket != "" && c.cfg.AdminURL == "http://caddy-admin"
+}
+
+// adminConfig is the admin section of every config: a unix socket only
+// the daemon's data directory exposes (0666 inside a 0700 directory), or,
+// in TCP mode, the old listener.
+func (c *Caddy) adminConfig() map[string]any {
+	if c.UsesSocket() {
+		return map[string]any{"listen": "unix/" + AdminSocketMount + "/" + adminSocketName + "|0666"}
+	}
+	return map[string]any{"listen": "0.0.0.0:2019", "origins": []string{"localhost:2019", "127.0.0.1:2019", "passify-caddy:2019"}}
 }
 
 // Render builds the Caddy config document for routes.
@@ -213,7 +258,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	}
 	httpApp := map[string]any{"http_port": c.cfg.HTTPPort, "https_port": c.cfg.HTTPSPort, "servers": servers}
 	doc := map[string]any{
-		"admin": map[string]any{"listen": "0.0.0.0:2019", "origins": []string{"localhost:2019", "127.0.0.1:2019", "passify-caddy:2019"}},
+		"admin": c.adminConfig(),
 		"apps":  map[string]any{"http": httpApp},
 	}
 	tlsApp := map[string]any{}

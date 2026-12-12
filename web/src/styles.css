@@ -426,6 +426,19 @@ a.op-progress:hover { background: var(--surface-2); color: inherit; }
 .empty { border: 1px dashed var(--line-2); border-radius: var(--radius); padding: calc(40px * var(--d)) calc(24px * var(--d)); text-align: center; display: flex; flex-direction: column; align-items: center; gap: calc(10px * var(--d)); color: var(--muted); }
 .empty h2 { margin: 0; font-size: 16px; color: var(--text); font-weight: 600; }
 
+/* ---------- drop ---------- */
+.dropzone { border: 1.5px dashed var(--line-3); border-radius: var(--radius); background: var(--surface); min-height: 280px;
+  display: flex; align-items: center; justify-content: center; padding: calc(32px * var(--d)) calc(24px * var(--d)); text-align: center; transition: border-color .15s, background .15s; }
+.dropzone.over { border-color: var(--accent); background: var(--accent-bg); }
+.drop-idle, .drop-job, .drop-done { display: flex; flex-direction: column; align-items: center; gap: calc(12px * var(--d)); width: 100%; }
+.drop-icon { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
+.dropzone.over .drop-icon { background: var(--accent); color: var(--on-primary); }
+.drop-title { font-size: 18px; font-weight: 600; color: var(--text-strong); }
+.drop-url { display: flex; align-items: center; gap: calc(6px * var(--d)); font-size: 15px; max-width: 100%; }
+.drop-url a { overflow-wrap: anywhere; }
+.drop-job .steps li { text-align: left; }
+.t tr.drop-over td { background: var(--accent-bg); }
+
 .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: calc(16px * var(--d)); }
 .project-card { padding: calc(18px * var(--d)) calc(20px * var(--d)); display: flex; flex-direction: column; gap: calc(12px * var(--d)); color: inherit; }
 a.project-card:hover { border-color: var(--line-2); background: var(--surface-2); color: inherit; }

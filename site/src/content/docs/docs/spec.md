@@ -35,7 +35,7 @@ A service spec is the JSON document behind every service. The panel edits it, th
 
 | Field | |
 |---|---|
-| `builder` | `""` (auto), `dockerfile` or `railpack` |
+| `builder` | `""` (auto), `dockerfile`, `railpack`, or `none` for a static site published as it is |
 | `dockerfile` | Path from the repository root (default `Dockerfile`) |
 | `context` | Build context (default `.`) |
 | `target` | Multi-stage target |

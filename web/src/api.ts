@@ -2,7 +2,7 @@
 // everything here is what the CLI and agents use too.
 
 export type Kind = "app" | "static" | "compose" | "database" | "bucket";
-export type Builder = "" | "dockerfile" | "railpack";
+export type Builder = "" | "dockerfile" | "railpack" | "none";
 export type Engine = "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
 
 export interface Domain {
@@ -29,7 +29,7 @@ export interface Spec {
     dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string>;
   };
   static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
-  compose?: { path?: string; inline?: string };
+  compose?: { path?: string; inline?: string; host?: boolean };
   database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
   files?: SpecFile[];
   env?: Record<string, string>;
@@ -89,7 +89,7 @@ export interface Preview {
 export interface PreviewSettings {
   enabled: boolean; base: string; database: "empty" | "backup"; seedService?: string; seedCommand?: string;
   ttlHours: number; max: number; sleepMinutes: number; protection: "signin" | "password" | "none"; password?: string;
-  overrides?: Record<string, string>;
+  secrets?: "omit" | "copy"; overrides?: Record<string, string>;
 }
 export interface PreviewService { id: string; name: string; kind: string; state: string; urls?: string[]; built: boolean; activeOperationId?: string; image?: string; branch?: string }
 export interface Previews {
@@ -147,6 +147,9 @@ export interface Operation {
   startedAt?: string;
   finishedAt?: string;
 }
+
+// UploadSlot: a single-use address that takes a folder as .tar.gz and deploys it.
+export interface UploadSlot { url: string; method: string; expiresAt: string; service: string }
 
 export interface LogLine { seq: number; ts: string; line: string }
 export interface Change { path: string; from?: string; to?: string; op: "add" | "remove" | "change" }
@@ -464,6 +467,9 @@ export const api = {
   setPorts: (body: { ipv4: PortRange[] }) => call<PortsView>("PUT", "/system/ports", body),
   createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean; inputs?: Record<string, string> }) =>
     call<{ service: Service; operation?: Operation; missingInputs?: string[] }>("POST", "/services", body, true),
+  createUploadService: (body: { project: string; environment: string; name: string; spec: Spec; upload: true }) =>
+    call<{ service: Service; upload: UploadSlot }>("POST", "/services", { ...body, deploy: false }, true),
+  uploadUrl: (id: string) => call<UploadSlot>("POST", `/services/${id}/upload-url`, {}),
   plan: (id: string, spec: Spec) => call<Plan>("POST", `/services/${id}/plan`, { spec }),
   putSpec: (id: string, spec: Spec, revision: number, deploy: boolean) =>
     call<{ plan: Plan; service: Service; operation?: Operation }>("PUT", `/services/${id}/spec${deploy ? "?deploy=1" : ""}`, { spec, revision }, true),

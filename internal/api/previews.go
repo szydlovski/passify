@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"passify/internal/backup"
 	"passify/internal/github"
@@ -46,7 +50,15 @@ type PreviewSettings struct {
 	SleepMinutes int `json:"sleepMinutes"`
 	// Protection: "signin" (panel sign-in), "password" or "none".
 	Protection string `json:"protection"`
-	Password   string `json:"password,omitempty"`
+	// Password is only ever sent in; what is kept is PasswordHash (bcrypt).
+	// Settings saved before 1.0.4 may still hold Password itself.
+	Password     string `json:"password,omitempty"`
+	PasswordHash string `json:"passwordHash,omitempty"`
+	// Secrets: "omit" (the default) leaves values that look secret (names
+	// like *_TOKEN, *_SECRET, *PASSWORD*, *_KEY, URLs with a password) out
+	// of previews, since a pull request's code runs there; set them in
+	// Overrides. "copy" copies every value of the base.
+	Secrets string `json:"secrets,omitempty"`
 	// Overrides set shared variables in previews; values may use
 	// ${{preview.url}}, ${{preview.host}}, ${{preview.number}},
 	// ${{preview.branch}}. "" removes a copied variable.
@@ -54,7 +66,7 @@ type PreviewSettings struct {
 }
 
 func defaultPreviewSettings() PreviewSettings {
-	return PreviewSettings{Base: "production", Database: "empty", TTLHours: 72, Max: 3, SleepMinutes: 30, Protection: "signin"}
+	return PreviewSettings{Base: "production", Database: "empty", TTLHours: 72, Max: 3, SleepMinutes: 30, Protection: "signin", Secrets: "omit"}
 }
 
 func (s *Server) previewSettings(ctx context.Context, projectID string) (PreviewSettings, error) {
@@ -239,7 +251,8 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 		}
 		pv := &store.Preview{Repo: repo, Number: pr.Number, Title: pr.Title, Branch: pr.Head.Ref, SHA: pr.Head.SHA,
 			URL: pr.HTMLURL, Author: pr.User.Login, State: "deploying", CreatedAt: now.Format(time.RFC3339), ExpiresAt: expires}
-		res, err := s.cloneEnvironment(ctx, p, base, name, cloneOptions{Overrides: cfg.Overrides, Preview: pv, Prepare: prepare, Actor: who})
+		res, err := s.cloneEnvironment(ctx, p, base, name, cloneOptions{Overrides: cfg.Overrides, Preview: pv, Prepare: prepare, Actor: who,
+			OmitSecrets: cfg.Secrets != "copy"})
 		if err != nil {
 			return fmt.Errorf("clone %s: %w", base.Name, err)
 		}
@@ -261,7 +274,7 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 		}
 		hosts, _ := hostMap(bases, name, p.Name, s.eng.PlatformDomain(ctx))
 		for _, b := range bases {
-			sp := previewSpec(b, hosts, env.Preview, prepare)
+			sp := previewSpec(b, hosts, env.Preview, prepare, cfg.Secrets != "copy", cfg.Overrides)
 			if err := validSpec(sp, b.Name); err != nil {
 				return fmt.Errorf("%s: %w", b.Name, err)
 			}
@@ -275,9 +288,10 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 				if err != nil {
 					return err
 				}
-				// The preview's own variables (edited in the panel) win.
+				// The preview's own variables (edited in the panel, or
+				// secrets left out of the copy and set here) win.
 				for k, val := range full.Spec.Env {
-					if _, inBase := b.Spec.Env[k]; !inBase {
+					if _, copied := sp.Env[k]; !copied {
 						if sp.Env == nil {
 							sp.Env = map[string]string{}
 						}
@@ -356,8 +370,42 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 }
 
 // previewSpec is a base service's spec as a preview runs it.
-func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, prepare func(store.Service, *spec.Service)) *spec.Service {
+func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, prepare func(store.Service, *spec.Service), omitSecrets bool, overrides map[string]string) *spec.Service {
 	sp := copySpec(b.Spec)
+	if pv != nil {
+		// A pull request's code never gets the base's host mounts (the
+		// Docker socket would be root on the server).
+		var vols []spec.Volume
+		for _, v := range sp.Volumes {
+			if v.Source == "" {
+				vols = append(vols, v)
+			}
+		}
+		sp.Volumes = vols
+		if sp.Compose != nil {
+			sp.Compose.Host = false
+		}
+	}
+	if omitSecrets {
+		for k, v := range sp.Env {
+			if looksSecret(k, v) {
+				// An override of the same name fills it in instead.
+				if o, ok := overrides[k]; ok && o != "" {
+					sp.Env[k] = o
+				} else {
+					delete(sp.Env, k)
+				}
+			}
+		}
+		if sp.Build != nil {
+			for k, v := range sp.Build.Args {
+				if looksSecret(k, v) {
+					delete(sp.Build.Args, k)
+				}
+			}
+			sp.Build.Secrets = nil
+		}
+	}
 	var ds []spec.Domain
 	for _, d := range sp.Domains {
 		if !d.Platform() {
@@ -765,9 +813,9 @@ func (s *Server) previewsState(ctx context.Context, p store.Project, withAccess 
 	if err != nil {
 		return previewsView{}, err
 	}
-	v := previewsView{Settings: cfg, PasswordSet: cfg.Password != "", Previews: []previewView{},
+	v := previewsView{Settings: cfg, PasswordSet: cfg.Password != "" || cfg.PasswordHash != "", Previews: []previewView{},
 		Platform: s.eng.PlatformDomain(ctx), PanelDomain: s.eng.PanelHost(ctx)}
-	v.Settings.Password = ""
+	v.Settings.Password, v.Settings.PasswordHash = "", ""
 	if base, ok := findEnv(p, cfg.Base); ok {
 		if svcs, err := s.baseServices(ctx, base.ID); err == nil {
 			v.Repos = projectRepos(svcs)
@@ -861,6 +909,14 @@ func (s *Server) putPreviews(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &c); err != nil {
 		return err
 	}
+	c.PasswordHash = old.PasswordHash
+	switch c.Secrets {
+	case "":
+		c.Secrets = "omit"
+	case "omit", "copy":
+	default:
+		return errf(422, "invalid", "", `secrets must be "omit" or "copy"`)
+	}
 	if c.Base == "" {
 		c.Base = "production"
 	}
@@ -883,16 +939,23 @@ func (s *Server) putPreviews(w http.ResponseWriter, r *http.Request) error {
 	case "signin", "none":
 	case "password":
 		if c.Password == "" {
-			c.Password = old.Password
+			c.Password = old.Password // a legacy plain one: hashed now
 		}
-		if len(c.Password) < 8 {
+		if c.Password == "" && c.PasswordHash == "" || c.Password != "" && len(c.Password) < 8 {
 			return errf(422, "invalid", "", "the preview password needs at least 8 characters")
+		}
+		if c.Password != "" {
+			h, err := bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
+			if err != nil {
+				return err
+			}
+			c.PasswordHash, c.Password = string(h), ""
 		}
 	default:
 		return errf(422, "invalid", "", `protection must be "signin", "password" or "none"`)
 	}
 	if c.Protection != "password" {
-		c.Password = ""
+		c.Password, c.PasswordHash = "", ""
 	}
 	if c.TTLHours <= 0 {
 		c.TTLHours = 72
@@ -1268,4 +1331,25 @@ func (s *Server) lifecycleAll(ctx context.Context, envID, kind, who string) erro
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// secretName matches variable names that usually hold credentials.
+var secretName = regexp.MustCompile(`(?i)(secret|token|passw|pwd|private|credential|api_?key|access_?key|_key$|^key$|auth|dsn|webhook|signing|salt|cookie|license)`)
+
+// looksSecret reports whether a copied value is probably a credential:
+// its name says so, or it is a URL with a password in it. References
+// (${{…}}) are never secret themselves: they resolve in the copy.
+func looksSecret(name, value string) bool {
+	if value == "" || strings.Contains(value, "${{") {
+		return false
+	}
+	if secretName.MatchString(name) {
+		return true
+	}
+	if u, err := url.Parse(value); err == nil && u.User != nil {
+		if _, ok := u.User.Password(); ok {
+			return true
+		}
+	}
+	return false
 }

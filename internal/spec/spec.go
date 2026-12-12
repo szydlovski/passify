@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -198,10 +199,12 @@ const (
 	BuilderAuto       = ""           // Dockerfile when the repository has one, else Railpack
 	BuilderDockerfile = "dockerfile" // docker build with the Dockerfile
 	BuilderRailpack   = "railpack"   // Railpack detects the language and builds without a Dockerfile
+	BuilderNone       = "none"       // static sites only: publish the files as they are (Drop)
 )
 
 type Build struct {
-	// Builder: "" (auto), "dockerfile" or "railpack".
+	// Builder: "" (auto), "dockerfile", "railpack", or "none" (a static
+	// site's files published as they are, without a build).
 	Builder string `json:"builder,omitempty"`
 	// Command overrides the build command Railpack detects (e.g. "npm run build").
 	Command string `json:"command,omitempty"`
@@ -231,6 +234,11 @@ type Compose struct {
 	// Either a file inside Git (Path) or an inline document (Inline).
 	Path   string `json:"path,omitempty"`
 	Inline string `json:"inline,omitempty"`
+	// Host lets the file reach the server itself: privileged, cap_add,
+	// devices, host network/pid/ipc, bind mounts outside the checkout.
+	// Whoever can change the file is then root on the server, so it is
+	// only set in the panel or the API, never by a stack file or preview.
+	Host bool `json:"host,omitempty"`
 }
 
 // DB is a database server. Every engine has a version and an admin
@@ -600,6 +608,9 @@ func (s *Service) Validate() error {
 		if len(s.Volumes) > 0 || len(s.Files) > 0 || len(s.Command) > 0 {
 			add("static: volumes, files and command are not used by static sites")
 		}
+		if s.Build != nil && s.Build.Builder == BuilderNone && s.Static != nil && path.IsAbs(s.Static.Output) {
+			add("static: static.output is a folder of the source with builder none")
+		}
 		if s.Build != nil && s.Build.Builder == BuilderDockerfile && (s.Static == nil || s.Static.Output == "") {
 			add("static: static.output is required with the dockerfile builder")
 		}
@@ -683,8 +694,11 @@ func (s *Service) Validate() error {
 			add("limits.memory: at least 6 MiB")
 		}
 	}
-	if s.Build != nil && !slices.Contains([]string{BuilderAuto, BuilderDockerfile, BuilderRailpack}, s.Build.Builder) {
-		add("build.builder must be dockerfile or railpack (or empty for auto)")
+	if s.Build != nil && !slices.Contains([]string{BuilderAuto, BuilderDockerfile, BuilderRailpack, BuilderNone}, s.Build.Builder) {
+		add("build.builder must be dockerfile, railpack or none (or empty for auto)")
+	}
+	if s.Build != nil && s.Build.Builder == BuilderNone && s.Kind != KindStatic {
+		add("build.builder none is for static sites only")
 	}
 	if s.Git != nil && s.Git.Repo == "" {
 		add("git.repo is required")

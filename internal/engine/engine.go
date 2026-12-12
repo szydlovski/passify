@@ -47,11 +47,14 @@ const (
 )
 
 type Config struct {
-	DataDir     string
-	CaddyImage  string
-	HTTPPort    int
-	HTTPSPort   int
-	AdminPort   int
+	DataDir    string
+	CaddyImage string
+	HTTPPort   int
+	HTTPSPort  int
+	AdminPort  int
+	// AdminDir is the host directory holding Caddy's admin socket; empty
+	// publishes the admin API on 127.0.0.1:AdminPort instead (development).
+	AdminDir    string
 	GitHubToken string
 	// GitHubTokens returns a token for a repository owner (the GitHub App).
 	GitHubTokens func(ctx context.Context, owner string) string
@@ -172,14 +175,31 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 	if err := os.MkdirAll(sites, 0o755); err != nil {
 		return err
 	}
+	socket := e.cfg.AdminDir != ""
+	if socket {
+		// 0700: the socket itself is 0666, so this directory is the lock.
+		if err := os.MkdirAll(e.cfg.AdminDir, 0o700); err != nil {
+			return err
+		}
+		_ = os.Chmod(e.cfg.AdminDir, 0o700)
+	}
 	if c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{}); err == nil &&
-		(!hasHostGateway(c.Container.HostConfig) || !hasMount(c.Container.HostConfig, SitesMount)) {
-		// Made by an older Passify: recreate it so it can reach the panel
-		// and serve static sites. Its data and config volumes stay, so
-		// certificates are kept.
-		e.log.Info("recreating the proxy so it can reach passifyd and serve static sites")
+		(!hasHostGateway(c.Container.HostConfig) || !hasMount(c.Container.HostConfig, SitesMount) ||
+			hasMount(c.Container.HostConfig, proxy.AdminSocketMount) != socket) {
+		// Made by an older Passify (or the admin API moved between TCP and
+		// the socket): recreate it. Its data volume stays, so certificates
+		// are kept.
+		e.log.Info("recreating the proxy (reach passifyd, serve static sites, admin API on a private socket)")
 		if _, err := e.docker.ContainerRemove(ctx, CaddyName, client.ContainerRemoveOptions{Force: true}); err != nil {
 			return fmt.Errorf("recreate caddy: %w", err)
+		}
+		if hasMount(c.Container.HostConfig, proxy.AdminSocketMount) != socket {
+			// Caddy --resume would bring back the old admin listener from
+			// its autosave; that volume holds nothing else. Routes are
+			// loaded again right after.
+			if _, err := e.docker.VolumeRemove(ctx, "passify_caddy_config", client.VolumeRemoveOptions{Force: true}); err != nil {
+				e.log.Warn("could not reset the proxy's saved config", "err", err)
+			}
 		}
 	} else if err == nil {
 		if !c.Container.State.Running {
@@ -203,9 +223,19 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 		ports[p] = b
 		exposed[p] = struct{}{}
 	}
-	admin := network.MustParsePort("2019/tcp")
-	ports[admin] = []network.PortBinding{{HostIP: mustAddr("127.0.0.1"), HostPort: strconv.Itoa(e.cfg.AdminPort)}}
-	exposed[admin] = struct{}{}
+	mounts := []mountT{
+		namedVolume("passify_caddy_data", "/data"),
+		namedVolume("passify_caddy_config", "/config"),
+		bindMount(sites, SitesMount, true),
+	}
+	if socket {
+		_ = os.Remove(proxy.AdminSocketPath(e.cfg.AdminDir)) // a stale one from a crashed container
+		mounts = append(mounts, bindMount(e.cfg.AdminDir, proxy.AdminSocketMount, false))
+	} else {
+		admin := network.MustParsePort("2019/tcp")
+		ports[admin] = []network.PortBinding{{HostIP: mustAddr("127.0.0.1"), HostPort: strconv.Itoa(e.cfg.AdminPort)}}
+		exposed[admin] = struct{}{}
+	}
 
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: CaddyName,
@@ -219,12 +249,8 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 			PortBindings:  ports,
 			ExtraHosts:    []string{hostGateway + ":host-gateway"},
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
-			Mounts: []mountT{
-				namedVolume("passify_caddy_data", "/data"),
-				namedVolume("passify_caddy_config", "/config"),
-				bindMount(sites, SitesMount, true),
-			},
-			LogConfig: logConfig(),
+			Mounts:        mounts,
+			LogConfig:     logConfig(),
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{EdgeNetwork: {}}},
 	})
@@ -366,6 +392,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 		return nil, err
 	}
 	if svcs, err := e.st.AllDeployed(ctx); err == nil {
+		e.syncEdge(ctx, svcs)
 		e.syncPorts(svcs)
 		e.syncMesh(ctx, svcs)
 		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)

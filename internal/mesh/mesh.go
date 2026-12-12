@@ -103,8 +103,11 @@ type Info struct {
 	ListenPort int      `json:"listenPort,omitempty"`
 	IPv4       []string `json:"ipv4,omitempty"` // public addresses on its interfaces
 	IPv6       []string `json:"ipv6,omitempty"`
-	Mode       string   `json:"mode,omitempty"` // kernel or userspace
-	Error      string   `json:"error,omitempty"`
+	// LAN4 are its private IPv4 addresses: what a server behind the same
+	// NAT sends to, since its public address doesn't loop back inside.
+	LAN4  []string `json:"lan4,omitempty"`
+	Mode  string   `json:"mode,omitempty"` // kernel or userspace
+	Error string   `json:"error,omitempty"`
 	// Seen is the address the main server saw the report come from.
 	Seen string `json:"seen,omitempty"`
 	// ServerAddr is the address the agent reached the main server at.
@@ -116,10 +119,43 @@ type Info struct {
 // PublicAddrs lists the global unicast addresses on this machine's
 // interfaces, skipping private, mesh and container ranges.
 func PublicAddrs() (v4, v6 []string) {
+	for _, ip := range hostAddrs() {
+		if ip.IsPrivate() {
+			continue
+		}
+		if ip.Is4() {
+			// 100.64.0.0/10 (carrier-grade NAT) is not reachable from outside.
+			if netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+				continue
+			}
+			v4 = append(v4, ip.String())
+		} else {
+			v6 = append(v6, ip.String())
+		}
+	}
+	return v4, v6
+}
+
+// LANAddrs lists the private IPv4 addresses on this machine's interfaces
+// (not Docker's or the mesh's).
+func LANAddrs() []string {
+	var out []string
+	for _, ip := range hostAddrs() {
+		if ip.Is4() && ip.IsPrivate() {
+			out = append(out, ip.String())
+		}
+	}
+	return out
+}
+
+// hostAddrs are the unicast addresses on interfaces that are up, leaving
+// out loopback, the mesh and Docker's bridges.
+func hostAddrs() []netip.Addr {
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return nil, nil
+		return nil
 	}
+	var out []netip.Addr
 	for _, ifc := range ifs {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Name == Interface ||
 			strings.HasPrefix(ifc.Name, "docker") || strings.HasPrefix(ifc.Name, "br-") || strings.HasPrefix(ifc.Name, "veth") {
@@ -131,22 +167,51 @@ func PublicAddrs() (v4, v6 []string) {
 			if err != nil {
 				continue
 			}
-			ip := pfx.Addr()
-			if !ip.IsGlobalUnicast() || ip.IsPrivate() || Prefix.Contains(ip) {
+			ip := pfx.Addr().Unmap()
+			if !ip.IsGlobalUnicast() || Prefix.Contains(ip) {
 				continue
 			}
-			if ip.Is4() {
-				// 100.64.0.0/10 (carrier-grade NAT) is not reachable from outside.
-				if netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
-					continue
-				}
-				v4 = append(v4, ip.String())
-			} else {
-				v6 = append(v6, ip.String())
-			}
+			out = append(out, ip)
 		}
 	}
-	return v4, v6
+	return out
+}
+
+// NearestLAN picks the address of cands that shares the longest prefix
+// with any of near (the sender's own LAN addresses): on a host with
+// several networks, the one the two servers have in common.
+func NearestLAN(cands, near []string) string {
+	best, bestBits := "", -1
+	for _, c := range cands {
+		a, err := netip.ParseAddr(c)
+		if err != nil || !a.Is4() {
+			continue
+		}
+		bits := 0
+		for _, n := range near {
+			if b, err := netip.ParseAddr(n); err == nil && b.Is4() {
+				bits = max(bits, commonBits(a.As4(), b.As4()))
+			}
+		}
+		if bits > bestBits {
+			best, bestBits = c, bits
+		}
+	}
+	return best
+}
+
+func commonBits(a, b [4]byte) int {
+	for i := range 4 {
+		if x := a[i] ^ b[i]; x != 0 {
+			n := i * 8
+			for x&0x80 == 0 {
+				n++
+				x <<= 1
+			}
+			return n
+		}
+	}
+	return 32
 }
 
 // JoinHostPort is net.JoinHostPort that leaves an empty host empty.

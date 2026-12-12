@@ -171,6 +171,15 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, file stri
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return "", fmt.Errorf("compose config: %w", err)
 	}
+	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
+		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file))
+		if err != nil {
+			return "", err
+		}
+		if len(risks) > 0 {
+			return "", fmt.Errorf("the compose file reaches the server itself (%s); allow host access on the service's Compose tab if you trust everyone who can change it", strings.Join(risks, "; "))
+		}
+	}
 	services := map[string]any{}
 	lbls := labels(s, rev)
 	files, err := e.writeFiles(s, s.Spec, rev)
@@ -178,13 +187,17 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, file stri
 		return "", err
 	}
 	envNet := envNetwork(s.EnvID)
+	targets := edgeTargets(s.Spec)
 	for name, svc := range parsed.Services {
 		o := map[string]any{"labels": lbls}
 		if svc.NetworkMode == "" {
 			nets := map[string]any{
-				EdgeNetwork: map[string]any{"aliases": []string{composeAlias(s.ID, name)}},
 				// Other services of the environment reach this stack by name.
 				envNet: map[string]any{"aliases": StackAliases(s.Name, name, len(parsed.Services))},
+			}
+			if targets[name] {
+				// Only what a domain routes to joins the shared edge network.
+				nets[EdgeNetwork] = map[string]any{"aliases": []string{composeAlias(s.ID, name)}}
 			}
 			if len(svc.Networks) == 0 {
 				// Naming any network drops the implicit default one, which
@@ -294,6 +307,80 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 	out.Content = string(b)
 	if head, err := output(ctx, filepath.Join(e.composeRoot(s), "repo"), nil, "git", "rev-parse", "--short", "HEAD"); err == nil {
 		out.Commit = strings.TrimSpace(head)
+	}
+	return out, nil
+}
+
+// composeHostAccess lists what a compose file (docker compose config
+// output) asks for that reaches past its containers: root on the server for
+// anyone who can change the file. Bind mounts inside dir, the checkout, are
+// fine unless a link inside it leads out.
+func composeHostAccess(config []byte, dir string) ([]string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Privileged  bool     `json:"privileged"`
+			CapAdd      []string `json:"cap_add"`
+			Devices     []any    `json:"devices"`
+			NetworkMode string   `json:"network_mode"`
+			Pid         string   `json:"pid"`
+			Ipc         string   `json:"ipc"`
+			Uts         string   `json:"uts"`
+			UsernsMode  string   `json:"userns_mode"`
+			Cgroup      string   `json:"cgroup"`
+			SecurityOpt []string `json:"security_opt"`
+			Volumes     []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+			} `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(config, &doc); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		root = dir
+	}
+	inside := func(p string) bool {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		} else if !filepath.IsAbs(p) {
+			return false
+		}
+		rel, err := filepath.Rel(root, p)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	// "service:x" stays inside the stack; "container:x" joins any
+	// container on the server, another project's included.
+	shared := func(mode string) bool { return mode == "host" || strings.HasPrefix(mode, "container:") }
+	var out []string
+	for _, name := range sortedKeys(doc.Services) {
+		sv := doc.Services[name]
+		add := func(what string) { out = append(out, name+": "+what) }
+		if sv.Privileged {
+			add("privileged")
+		}
+		if len(sv.CapAdd) > 0 {
+			add("cap_add " + strings.Join(sv.CapAdd, ","))
+		}
+		if len(sv.Devices) > 0 {
+			add("devices")
+		}
+		for _, m := range []struct{ key, v string }{{"network_mode", sv.NetworkMode}, {"pid", sv.Pid}, {"ipc", sv.Ipc}, {"uts", sv.Uts}, {"userns_mode", sv.UsernsMode}, {"cgroup", sv.Cgroup}} {
+			if shared(m.v) {
+				add(m.key + " " + m.v)
+			}
+		}
+		for _, o := range sv.SecurityOpt {
+			if strings.Contains(o, "unconfined") {
+				add("security_opt " + o)
+			}
+		}
+		for _, v := range sv.Volumes {
+			if v.Type == "bind" && !inside(v.Source) {
+				add("bind mount " + v.Source)
+			}
+		}
 	}
 	return out, nil
 }

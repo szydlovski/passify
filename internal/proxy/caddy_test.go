@@ -69,3 +69,18 @@ func TestTrustedProxies(t *testing.T) {
 		t.Fatal("trusted proxies kept after the tunnel went away")
 	}
 }
+
+func TestAdminIsASocketByDefault(t *testing.T) {
+	c := New(Config{AdminSocket: "/data/caddy-admin/admin.sock"})
+	admin := c.Render(nil)["admin"].(map[string]any)
+	if admin["listen"] != "unix//run/passify-admin/admin.sock|0666" {
+		t.Fatalf("admin listens on %v", admin["listen"])
+	}
+	if !c.UsesSocket() {
+		t.Fatal("UsesSocket = false")
+	}
+	tcp := New(Config{AdminSocket: "/x", AdminURL: "http://127.0.0.1:2019"})
+	if tcp.UsesSocket() || tcp.Render(nil)["admin"].(map[string]any)["listen"] != "0.0.0.0:2019" {
+		t.Fatal("PASSIFY_CADDY_ADMIN must keep the TCP listener")
+	}
+}

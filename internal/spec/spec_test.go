@@ -193,3 +193,21 @@ func TestDiffStaticEffects(t *testing.T) {
 		}
 	}
 }
+
+func TestBuilderNone(t *testing.T) {
+	s := &Service{Kind: KindStatic, Git: &Git{Repo: "upload:waiting"}, Build: &Build{Builder: BuilderNone}}
+	s.Normalize("site")
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	app := &Service{Kind: KindApp, Git: &Git{Repo: "o/app"}, Build: &Build{Builder: BuilderNone}}
+	app.Normalize("app")
+	if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "static sites only") {
+		t.Fatalf("app with builder none: %v", err)
+	}
+	abs := &Service{Kind: KindStatic, Git: &Git{Repo: "o/site"}, Build: &Build{Builder: BuilderNone}, Static: &Static{Output: "/app/dist"}}
+	abs.Normalize("site")
+	if err := abs.Validate(); err == nil {
+		t.Fatal("absolute output with builder none passed")
+	}
+}
