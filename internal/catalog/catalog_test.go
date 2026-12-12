@@ -40,6 +40,7 @@ func TestRoutesMatchAPI(t *testing.T) {
 		"GET /api/v1/oauth/authorize": true, "POST /api/v1/oauth/authorize": true, // consent: people only
 		"GET /api/v1/previews/signin": true,                                       // a browser hop between the panel and a preview
 		"PUT /api/v1/uploads/{token}": true, "POST /api/v1/uploads/{token}": true, // curl from a shell, with an upload URL
+		"POST /api/v1/agent/report": true, "GET /api/v1/agent/binary": true, // other servers' agents, with agent tokens
 	}
 	api := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
