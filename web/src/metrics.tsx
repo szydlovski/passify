@@ -102,7 +102,7 @@ export function MetricsTab({ s }: { s: Service }) {
             <tbody>
               {last.cs.map((c) => (
                 <tr key={c.name}>
-                  <td><b style={{ color: "#fff" }}>{c.service || c.name}</b>{c.service && <div className="mono faint" style={{ fontSize: 11 }}>{c.name}</div>}</td>
+                  <td><b style={{ color: "var(--text-strong)" }}>{c.service || c.name}</b>{c.service && <div className="mono faint" style={{ fontSize: 11 }}>{c.name}</div>}</td>
                   {c.running ? (
                     <>
                       <td className="num mono">{c.cpu.toFixed(1)}%</td>

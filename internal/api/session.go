@@ -385,7 +385,7 @@ func (s *Server) bearerOK(r *http.Request) bool {
 
 // spa serves the built panel and falls back to index.html so client-side
 // routes like /p/acme load on refresh. Hashed assets are cached for good.
-func spa(panel fs.FS) http.Handler {
+func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 	files := http.FileServerFS(panel)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -394,8 +394,7 @@ func spa(panel fs.FS) http.Handler {
 		}
 		p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if st, err := fs.Stat(panel, p); p == "" || err != nil || st.IsDir() {
-			w.Header().Set("Cache-Control", "no-cache")
-			http.ServeFileFS(w, r, panel, "index.html")
+			index(w, r)
 			return
 		}
 		switch {

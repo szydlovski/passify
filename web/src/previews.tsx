@@ -133,7 +133,7 @@ function PreviewList({ project, v }: { project: string; v: Previews }) {
                       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
                         <span>
                           {p.url ? <a href={p.url} target="_blank" rel="noreferrer">#{p.number}</a> : <>#{p.number}</>}{" "}
-                          <span style={{ color: "#fff" }}>{p.title}</span>
+                          <span style={{ color: "var(--text-strong)" }}>{p.title}</span>
                         </span>
                         <span className="muted mono" style={{ fontSize: 12 }}>
                           {p.branch}{p.sha ? " · " + p.sha.slice(0, 7) : ""}{p.author ? " · " + p.author : ""} ·{" "}

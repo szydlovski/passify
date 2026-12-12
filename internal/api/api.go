@@ -140,8 +140,14 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/auth/oidc", s.getOIDC)
 	h("PUT /api/v1/auth/oidc", s.putOIDC)
 	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
+	m.Handle("GET /api/v1/appearance", s.wrap(s.getAppearance))
+	m.Handle("GET /brand/{file}", s.wrap(s.brandIcon))
+	h("PUT /api/v1/appearance", s.putAppearance)
+	h("PUT /api/v1/appearance/icon", s.putIcon)
+	h("DELETE /api/v1/appearance/icon", s.deleteIcon)
 	if s.panel != nil {
-		m.Handle("/", spa(s.panel))
+		m.Handle("GET /manifest.json", s.wrap(s.manifest))
+		m.Handle("/", spa(s.panel, s.index))
 	}
 
 	h("GET /api/v1/projects", s.listProjects)

@@ -12,10 +12,12 @@ self.addEventListener("push", (e) => {
     d = { title: "Passify", body: e.data ? e.data.text() : "" };
   }
   const critical = d.severity === "critical";
+  // A renamed instance says which one is talking.
+  const title = d.instance && d.instance !== "Passify" ? `${d.instance}: ${d.title || "alert"}` : d.title || "Passify";
   e.waitUntil(
-    self.registration.showNotification(d.title || "Passify", {
+    self.registration.showNotification(title, {
       body: d.body || "",
-      icon: "/icon-192.png",
+      icon: "/brand/icon-192.png",
       badge: "/badge-96.png",
       tag: d.kind === "test" ? undefined : d.kind,
       renotify: !!d.kind && d.kind !== "test",

@@ -19,7 +19,7 @@ export function Databases() {
             <tbody>
               {dbs.map((s) => (
                 <tr key={s.id}>
-                  <td><Link to={`/p/${s.project}/${s.environment}/${s.name}`} style={{ color: "#fff", fontWeight: 600 }}>{s.name}</Link>
+                  <td><Link to={`/p/${s.project}/${s.environment}/${s.name}`} style={{ color: "var(--text-strong)", fontWeight: 600 }}>{s.name}</Link>
                     <div className="mono faint" style={{ fontSize: 11 }}>{s.spec?.database?.database}</div></td>
                   <td className="muted">{s.project} / {s.environment}</td>
                   <td><StatusDot s={s} /></td>

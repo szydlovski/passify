@@ -58,6 +58,9 @@ type Alert struct {
 	Title    string `json:"title"`
 	Message  string `json:"message"`
 	Link     string `json:"link,omitempty"`
+	// Instance is the Passify instance's name, so alerts from several
+	// instances can be told apart; filled in when sent.
+	Instance string `json:"instance,omitempty"`
 }
 
 // Result is how one destination took an alert.
@@ -76,6 +79,8 @@ type Notifier struct {
 	// PanelURL is the panel's public URL ("" if none): the link in
 	// alerts and the contact in push requests.
 	PanelURL func() string
+	// Instance is the instance's name ("Passify" until it is renamed).
+	Instance func() string
 	// resendURL is Resend's API, swapped in tests.
 	resendURL string
 
@@ -96,7 +101,7 @@ type Sent struct {
 
 func New(st *store.Store, log *slog.Logger) *Notifier {
 	return &Notifier{st: st, log: log, http: &http.Client{Timeout: 20 * time.Second}, last: map[string]time.Time{},
-		PanelURL: func() string { return "" }, resendURL: "https://api.resend.com/emails"}
+		PanelURL: func() string { return "" }, Instance: func() string { return "Passify" }, resendURL: "https://api.resend.com/emails"}
 }
 
 func (n *Notifier) Config(ctx context.Context) (Config, error) {
@@ -174,6 +179,9 @@ func (n *Notifier) deliver(ctx context.Context, a Alert, only Only) ([]Result, e
 	if a.Link == "" {
 		a.Link = n.PanelURL()
 	}
+	if a.Instance == "" {
+		a.Instance = n.Instance()
+	}
 	cfg, err := n.Config(ctx)
 	if err != nil {
 		return nil, err
@@ -243,7 +251,7 @@ func (n *Notifier) Test(ctx context.Context, only Only, by string) ([]Result, er
 func (n *Notifier) webhook(ctx context.Context, u string, a Alert) error {
 	body := map[string]any{
 		"kind": a.Kind, "severity": a.Severity, "title": a.Title, "message": a.Message,
-		"link": a.Link, "at": time.Now().UTC(), "text": a.Title + "\n" + a.Message,
+		"link": a.Link, "instance": a.Instance, "at": time.Now().UTC(), "text": a.Title + "\n" + a.Message,
 	}
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(b))

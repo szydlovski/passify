@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  palette: "M12 3a9 9 0 0 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.9-.6-1.2-.6-2 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4c0-4.9-4-8.8-9-8.8zM7.5 12h.01M9.5 7.5h.01M14.5 7.5h.01M17 11h.01",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   "bell-off": "M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l2 2H4l2-2M10 20a2 2 0 0 0 4 0M3 3l18 18",
   send: "M4 12l16-8-6 16-3-6zM11 14l9-10",
@@ -161,7 +162,7 @@ export function statusOf(s: Service): { label: string; tone: "ok" | "warn" | "ba
       return { label: "Missing", tone: "bad" };
   }
 }
-const toneColor = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", info: "var(--accent)", idle: "#5f636b" };
+const toneColor = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", info: "var(--accent)", idle: "var(--faint)" };
 
 export function StatusDot({ s }: { s: Service }) {
   const st = statusOf(s);
@@ -235,8 +236,8 @@ const stepLook: Record<Step["state"], { mark: string; bg: string; fg: string; te
   done: { mark: "✓", bg: "var(--ok-bg)", fg: "var(--ok)", text: "var(--text)" },
   running: { mark: "•", bg: "var(--accent-bg)", fg: "var(--accent)", text: "var(--text)" },
   failed: { mark: "✕", bg: "var(--bad-bg)", fg: "var(--bad)", text: "var(--text)" },
-  pending: { mark: "", bg: "var(--surface-3)", fg: "var(--muted)", text: "#6b6f78" },
-  skipped: { mark: "–", bg: "var(--surface-3)", fg: "var(--muted)", text: "#6b6f78" },
+  pending: { mark: "", bg: "var(--surface-3)", fg: "var(--muted)", text: "var(--faint)" },
+  skipped: { mark: "–", bg: "var(--surface-3)", fg: "var(--muted)", text: "var(--faint)" },
 };
 
 export function Steps({ op }: { op: Operation }) {

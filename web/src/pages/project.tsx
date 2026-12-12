@@ -185,7 +185,7 @@ export function ProjectPage() {
                           </div>
                         </td>
                         <td><StatusDot s={s} /></td>
-                        <td className="mono" style={{ fontSize: 12, color: "#b5b9c1" }}>{versionOf(s)}</td>
+                        <td className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>{versionOf(s)}</td>
                         <td className="muted" style={{ fontSize: 13 }}>{ago(s.updatedAt)}</td>
                       </tr>
                     );
@@ -218,7 +218,7 @@ export function ProjectPage() {
                 <div key={(a.kind ?? "") + a.serviceId + a.environment + a.revision} className="activity-row">
                   <div className="activity-head">
                     <span>
-                      <Link to={a.kind === "variables" ? `/p/${p.name}/${a.environment}?tab=variables` : `/p/${p.name}/${a.environment}/${a.service}`} style={{ color: "#fff", fontWeight: 600 }}>{a.service}</Link>
+                      <Link to={a.kind === "variables" ? `/p/${p.name}/${a.environment}?tab=variables` : `/p/${p.name}/${a.environment}/${a.service}`} style={{ color: "var(--text-strong)", fontWeight: 600 }}>{a.service}</Link>
                       <span className="muted"> · {a.summary}</span>
                     </span>
                     <span className="muted" style={{ fontSize: 12, display: "flex", gap: 10, alignItems: "center" }}>

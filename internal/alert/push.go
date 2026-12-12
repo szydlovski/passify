@@ -223,7 +223,7 @@ func (n *Notifier) pushAll(ctx context.Context, a Alert, only string) []Result {
 		return []Result{{Channel: "push", Error: err.Error()}}
 	}
 	payload, _ := json.Marshal(map[string]string{
-		"title": a.Title, "body": a.Message, "url": a.Link, "kind": a.Kind, "severity": a.Severity,
+		"title": a.Title, "body": a.Message, "url": a.Link, "instance": a.Instance, "kind": a.Kind, "severity": a.Severity,
 	})
 	var results []Result
 	sent := map[string]string{} // id → error ("" ok)

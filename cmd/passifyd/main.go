@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"passify/internal/brand"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -214,6 +215,10 @@ func run(log *slog.Logger) error {
 		return ""
 	}
 	alerts.PanelURL = func() string { return panelLink("") }
+	alerts.Instance = func() string {
+		a, _ := brand.Load(context.Background(), st)
+		return a.Name
+	}
 	runner.OnFinish(func(op store.Operation) {
 		if op.State != "failed" || op.Error == "cancelled" {
 			return

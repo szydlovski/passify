@@ -125,7 +125,7 @@ export function StackPlanSheet({ project, env, onClose }: { project: string; env
             {p.changes.map((c) => (
               <div key={c.service} className="activity-row">
                 <div className="activity-head">
-                  <span><strong style={{ color: "#fff" }}>{c.service}</strong>{c.fields?.length ? <span className="muted"> · {fieldList(c.fields)}</span> : null}</span>
+                  <span><strong style={{ color: "var(--text-strong)" }}>{c.service}</strong>{c.fields?.length ? <span className="muted"> · {fieldList(c.fields)}</span> : null}</span>
                   {actionPill(c)}
                 </div>
                 {c.error && <div className="stack-error">{c.error}</div>}
@@ -336,7 +336,7 @@ export function TemplateDialog({ project, env, onClose }: { project?: string; en
             <div key={t.id} className="tpl-card" role="button" tabIndex={0} onClick={() => { setPick(t); if (!project) setName(t.id); }}
               onKeyDown={(e) => e.key === "Enter" && setPick(t)}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                <strong style={{ color: "#fff" }}>{t.name}</strong>
+                <strong style={{ color: "var(--text-strong)" }}>{t.name}</strong>
                 {!t.builtIn && (
                   <button type="button" className="link-btn" style={{ fontSize: 12 }} onClick={(e) => { e.stopPropagation(); remove(t); }}>Remove</button>
                 )}

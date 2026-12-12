@@ -59,7 +59,7 @@ export function OpsTable({ ops, inProject, children }: { ops: Operation[]; inPro
             return (
               <tr key={o.id}>
                 <td>
-                  <Link to={`/p/${p}/${e}/${s}/deployments?op=${o.id}`} style={{ color: "#fff", fontWeight: 500 }}>{opTitle(o)}</Link>
+                  <Link to={`/p/${p}/${e}/${s}/deployments?op=${o.id}`} style={{ color: "var(--text-strong)", fontWeight: 500 }}>{opTitle(o)}</Link>
                   <div className="mono faint" style={{ fontSize: 11 }}>{o.id}</div>
                 </td>
                 <td><Link to={`/p/${p}/${e}/${s}`} style={{ color: "var(--text-2)" }}>{!inProject && <span className="muted">{p} / {e} / </span>}{s}</Link></td>

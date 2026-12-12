@@ -3,7 +3,8 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLiveEvents } from "./live";
-import { BrandMark, Icon, useTableLabels } from "./ui";
+import { Icon, useTableLabels } from "./ui";
+import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 
 const views = [
   { to: "/", label: "Overview", icon: "overview", end: true },
@@ -55,15 +56,16 @@ export function Shell() {
 
   const current = views.find((v) => (v.end ? loc.pathname === v.to : loc.pathname.startsWith(v.to)))
     ?? (inProject ? views[1] : loc.pathname.startsWith("/settings") ? { label: "Settings" } : loc.pathname.startsWith("/servers") ? { label: "Server" } : undefined);
+  const look = useAppearance();
   const connDot = <span style={{ color: conn === "live" ? "var(--ok)" : conn === "offline" ? "var(--bad)" : "var(--warn)" }}>●</span>;
 
   return (
     <div className={"shell" + (drawer ? " drawer-open" : "")}>
       <header className="mobile-bar">
-        <NavLink to="/" className="brand" aria-label="Passify">
-          <BrandMark size={26} />
+        <NavLink to="/" className="brand" aria-label={look.name}>
+          <InstanceMark size={26} />
         </NavLink>
-        <span className="mobile-title">{current?.label ?? "Passify"}</span>
+        <span className="mobile-title">{current?.label ?? look.name}</span>
         <span className="mobile-conn" title={conn === "live" ? "Live" : conn === "offline" ? "Reconnecting" : "Connecting"}>{connDot}</span>
         <button type="button" className="icon-btn" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer((d) => !d)}>
           <Icon name={drawer ? "close" : "menu"} size={20} />
@@ -71,9 +73,10 @@ export function Shell() {
       </header>
       <div className="drawer-scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
       <aside className="sidebar">
-        <NavLink to="/" className="brand">
-          <BrandMark />
-          Passify
+        <AppearanceSync title={current?.label} />
+        <NavLink to="/" className="brand" title={look.name}>
+          <InstanceMark />
+          <span className="brand-name">{look.name}</span>
         </NavLink>
 
         <nav className="nav" aria-label="Views">

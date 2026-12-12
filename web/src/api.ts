@@ -309,8 +309,24 @@ async function call<T>(method: string, path: string, body?: unknown, idempotent 
 
 export const ref = (s: Pick<Service, "project" | "environment" | "name">) => `${s.project}.${s.environment}.${s.name}`;
 
+export type Appearance = {
+  name: string;
+  theme: "graphite" | "paper";
+  accent?: string;
+  density: number; // percent of the theme's spacing
+  radius: number; // percent of the theme's corner rounding
+  icon?: { kind: "letter" | "image"; letter?: string; color?: string; updated: string };
+  iconUrl?: string;
+  themes: string[];
+};
+export type AppearanceInput = Pick<Appearance, "name" | "theme" | "accent" | "density" | "radius">;
+
 export const api = {
   session: () => call<Session>("GET", "/auth/session"),
+  appearance: () => call<Appearance>("GET", "/appearance"),
+  setAppearance: (body: AppearanceInput) => call<Appearance>("PUT", "/appearance", body),
+  setIcon: (body: { png: string; kind: "letter" | "image"; letter?: string; color?: string }) => call<Appearance>("PUT", "/appearance/icon", body),
+  clearIcon: () => call<Appearance>("DELETE", "/appearance/icon"),
   oidc: () => call<OIDCInfo>("GET", "/auth/oidc"),
   setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[]; allowAnyone: boolean }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
   sessions: () => call<PanelSession[]>("GET", "/auth/sessions"),

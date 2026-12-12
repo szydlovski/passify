@@ -183,6 +183,18 @@ them over 1 hour to 30 days and lists the services using the most;
 (90 % by default) and when a container keeps restarting. Host numbers come
 from `/proc`, so metrics are collected on Linux only.
 
+## Appearance
+
+Running several Passify instances for different purposes? Give each its own
+look in **Settings → Appearance**: a name (shown in the sidebar, the browser
+tab, the sign-in page, the installed app and alert emails, whose subject
+starts with `[name]`), an icon (the Passify mark, one or two letters on a
+color, or an uploaded image), and one of two themes, **Graphite** (dark) or
+**Paper** (light), adjusted with an accent color and spacing and corner
+sliders. Changes preview on the whole panel before you save them. The look is
+served inside the page, so it is right from the first paint;
+`GET /api/v1/appearance` returns it and `PUT /api/v1/appearance` sets it.
+
 ## API in one minute
 
 Send `Authorization: Bearer $(cat data/api-token)`. Agents should also send

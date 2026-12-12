@@ -956,12 +956,12 @@ function VolumesTab({ s, e }: { s: Service; e: Edit }) {
                   <td>
                     {/[\/]files[\/]svc_[^\/]+[\/]r\d+[\/]/.test(m.source) ? (
                       <>
-                        <span className="mono" style={{ color: "#fff", fontSize: 12.5 }}>{m.source.split(/[\/]/).pop()!.replace(/^\d+-/, "")}</span>
+                        <span className="mono" style={{ color: "var(--text-strong)", fontSize: 12.5 }}>{m.source.split(/[\/]/).pop()!.replace(/^\d+-/, "")}</span>
                         <div className="faint" style={{ fontSize: 11 }}>file from Files below · read-only</div>
                       </>
                     ) : (
                       <>
-                        <span className="mono" style={{ color: "#fff", fontSize: 12.5 }}>{m.kind === "volume" ? m.name : m.source}</span>
+                        <span className="mono" style={{ color: "var(--text-strong)", fontSize: 12.5 }}>{m.kind === "volume" ? m.name : m.source}</span>
                         <div className="faint" style={{ fontSize: 11 }}>{m.kind === "volume" ? "Docker volume" : "folder on the server"}{m.readOnly ? " · read-only" : ""}</div>
                       </>
                     )}
@@ -1337,7 +1337,7 @@ function DangerZone({ s }: { s: Service }) {
   const nav = useNavigate();
   const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "database" || s.kind === "compose";
   return (
-    <div className="card card-pad" style={{ borderColor: "#3a2220" }}>
+    <div className="card card-pad" style={{ borderColor: "var(--bad-line)" }}>
       <div className="card-title">Delete service</div>
       <div className="muted" style={{ fontSize: 13 }}>
         Removes its containers and routes. {hasData ? "Its data volumes are kept unless you choose otherwise." : ""}

@@ -107,7 +107,19 @@ func (c *EmailConfig) prepare(old *EmailConfig) error {
 }
 
 func subjectOf(a Alert) string {
-	return "[Passify] " + a.Title
+	name := a.Instance
+	if name == "" {
+		name = "Passify"
+	}
+	return "[" + name + "] " + a.Title
+}
+
+// instanceLabel names the sender in the footer: "Passify", or "Ops (Passify)".
+func instanceLabel(a Alert) string {
+	if a.Instance == "" || a.Instance == "Passify" {
+		return "Passify"
+	}
+	return a.Instance + " (Passify)"
 }
 
 func textOf(a Alert) string {
@@ -115,7 +127,7 @@ func textOf(a Alert) string {
 	if a.Link != "" {
 		s += "\n\n" + a.Link
 	}
-	return s + "\n\n-- \nSent by Passify. Change where alerts go in Settings → Notifications.\n"
+	return s + "\n\n-- \nSent by " + instanceLabel(a) + ". Change where alerts go in Settings → Notifications.\n"
 }
 
 func (n *Notifier) email(ctx context.Context, c EmailConfig, a Alert) error {

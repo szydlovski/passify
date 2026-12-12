@@ -8,12 +8,14 @@ import { NotificationsSection } from "../notifications";
 import { StorageCard } from "../storage";
 import { LogHistoryCard } from "../logHistory";
 import { PlatformDomainCard } from "../platform";
+import { AppearanceSection } from "../appearanceSettings";
 
 const sections = [
   { id: "integrations", label: "Integrations", icon: "plug" },
   { id: "sign-in", label: "Sign-in", icon: "lock" },
   { id: "alerts", label: "Alerts", icon: "bell" },
   { id: "server", label: "Server", icon: "server" },
+  { id: "appearance", label: "Appearance", icon: "palette" },
 ] as const;
 type SectionId = (typeof sections)[number]["id"];
 
@@ -53,6 +55,7 @@ export function Settings() {
       <SessionsCard />
     </>,
     alerts: <NotificationsSection />,
+    appearance: <AppearanceSection />,
     server: <>
       <PanelDomainCard />
       <PlatformDomainCard />
@@ -182,7 +185,7 @@ function Connected({ info }: { info: GitHubInfo }) {
             <tbody>
               {info.installations.map((i) => (
                 <tr key={i.id}>
-                  <td style={{ fontWeight: 600, color: "#fff" }}>{i.account} {i.suspended && <span className="pill bad">Suspended</span>}</td>
+                  <td style={{ fontWeight: 600, color: "var(--text-strong)" }}>{i.account} {i.suspended && <span className="pill bad">Suspended</span>}</td>
                   <td className="muted">{i.allRepos ? "All repositories" : "Selected repositories"}</td>
                   <td style={{ textAlign: "right" }}><a href={i.manageUrl} target="_blank" rel="noreferrer">Change <Icon name="external" size={12} /></a></td>
                 </tr>
@@ -237,7 +240,7 @@ function DeployOnPush({ info }: { info: GitHubInfo }) {
   return (
     <div className="hook-box">
       <div style={{ display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between" }}>
-        <div style={{ fontWeight: 600, color: "#fff" }}>Deploy on push</div>
+        <div style={{ fontWeight: 600, color: "var(--text-strong)" }}>Deploy on push</div>
         <span className={"pill " + (state === "on" ? "ok" : state === "setup" ? "warn" : "")}>
           {state === "on" ? "On" : state === "setup" ? "Finish on GitHub" : "Off"}
         </span>

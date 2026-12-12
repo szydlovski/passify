@@ -113,7 +113,7 @@ export function ProjectVariables({ project, env, services, startFill }: { projec
                     <td>
                       <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                         <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                          <span className="mono" style={{ color: "#fff" }}>{r.name}</span>
+                          <span className="mono" style={{ color: "var(--text-strong)" }}>{r.name}</span>
                           {r.input && <span className="pill idle" style={{ height: 20, fontSize: 11 }}>Input</span>}
                         </span>
                         {r.description && <span className="svc-sub">{r.description}</span>}

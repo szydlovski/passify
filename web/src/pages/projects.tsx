@@ -35,7 +35,7 @@ export function Projects() {
           return (
             <Link key={p.id} to={`/p/${p.name}`} className="card project-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 16, color: "#fff" }}>{p.name}</span>
+                <span style={{ fontWeight: 600, fontSize: 16, color: "var(--text-strong)" }}>{p.name}</span>
                 {busy ? <span className="pill info"><span className="spinner" style={{ width: 9, height: 9 }} /> Deploying</span>
                   : broken ? <span className="pill bad">{broken} down</span>
                   : svcs.length ? <span className="pill ok">{running}/{svcs.length} running</span> : <span className="pill idle">Empty</span>}
@@ -44,7 +44,7 @@ export function Projects() {
                 {svcs.length} service{svcs.length === 1 ? "" : "s"} · {p.environments.map((e) => e.name).join(", ")}
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {svcs.slice(0, 6).map((s) => <span key={s.id} className="mono" style={{ fontSize: 11, padding: "2px 7px", borderRadius: 6, background: "var(--surface-3)", color: "#a3a7af" }}>{s.name}</span>)}
+                {svcs.slice(0, 6).map((s) => <span key={s.id} className="mono" style={{ fontSize: 11, padding: "2px 7px", borderRadius: 6, background: "var(--surface-3)", color: "var(--text-3)" }}>{s.name}</span>)}
                 {svcs.length > 6 && <span className="faint" style={{ fontSize: 11 }}>+{svcs.length - 6}</span>}
               </div>
             </Link>

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import { BrandMark, describeError } from "../ui";
+import { describeError } from "../ui";
+import { Brand } from "../login";
 
 // The OAuth consent page: an assistant sends the person here to connect to
 // /mcp. Approving hands the app a code for its own token; it can then do
@@ -33,10 +34,7 @@ export function Consent() {
   return (
     <div className="login">
       <div className="login-card">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <BrandMark size={32} />
-          <span style={{ fontWeight: 600, fontSize: 18, color: "#fff" }}>Passify</span>
-        </div>
+        <Brand title="Connect an app" />
         {unsupported ? (
           <div className="error-box">Unsupported request: only response_type=code is accepted.</div>
         ) : q.error ? (
@@ -48,7 +46,7 @@ export function Consent() {
         ) : (
           <>
             <div>
-              <div style={{ fontSize: 17, fontWeight: 600, color: "#fff", marginBottom: 6 }}>Connect {q.data.name}?</div>
+              <div style={{ fontSize: 17, fontWeight: 600, color: "var(--text-strong)", marginBottom: 6 }}>Connect {q.data.name}?</div>
               <div className="muted" style={{ fontSize: 13, lineHeight: 1.5 }}>
                 {q.data.audience === "api" ? (
                   <>It gets the full API, like this panel: it can create, deploy, change and delete services, and read secret values.
