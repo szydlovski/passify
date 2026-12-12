@@ -29,7 +29,7 @@ export interface Spec {
     dockerfile?: string; context?: string; target?: string; args?: Record<string, string>; secrets?: Record<string, string>;
   };
   static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
-  compose?: { path?: string; inline?: string };
+  compose?: { path?: string; inline?: string; host?: boolean };
   database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
   files?: SpecFile[];
   env?: Record<string, string>;

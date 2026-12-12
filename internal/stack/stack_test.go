@@ -178,3 +178,17 @@ func TestFileCantMountHostPaths(t *testing.T) {
 		t.Fatalf("export: %s %v", f.Services["web"], notes)
 	}
 }
+
+func TestFileCantAllowComposeHostAccess(t *testing.T) {
+	if _, _, err := Overlay(nil, json.RawMessage(`{"compose":{"path":"compose.yml","host":true}}`), Source{Repo: "a/b", Branch: "main"}, nil); err == nil {
+		t.Fatal("a stack file turned on compose host access")
+	}
+	cur := &spec.Service{Kind: spec.KindCompose, Compose: &spec.Compose{Path: "compose.yml", Host: true}, Git: &spec.Git{Repo: "a/b", Branch: "main"}}
+	sp, _, err := Overlay(cur, json.RawMessage(`{"compose":{"path":"deploy/compose.yml"}}`), Source{Repo: "a/b", Branch: "main"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sp.Compose.Host || sp.Compose.Path != "deploy/compose.yml" {
+		t.Fatalf("compose = %+v: the panel's choice must survive the file", sp.Compose)
+	}
+}

@@ -1144,6 +1144,12 @@ function ComposeTab({ s, e }: { s: Service; e: Edit }) {
   const hooks = useQuery({ queryKey: ["github"], queryFn: api.github }).data?.webhooks;
   const sp = s.spec!;
   const inline = e.draft.compose?.inline;
+  const hostAccess = (
+    <label className="check" title="Without this, a file that asks for privileged, cap_add, devices, host network/pid/ipc or bind mounts outside its folder is refused.">
+      <input type="checkbox" checked={!!e.draft.compose?.host} onChange={(ev) => e.set((d) => ({ ...d, compose: { ...d.compose, host: ev.target.checked || undefined } }))} />
+      Allow host access: whoever can change this file becomes root on the server
+    </label>
+  );
 
   if (inline !== undefined) {
     return (
@@ -1165,6 +1171,7 @@ function ComposeTab({ s, e }: { s: Service; e: Edit }) {
         <div className="muted" style={{ fontSize: 12 }}>
           Passify adds its own network and labels when it deploys; you don't need to. Use <span className="mono">{"${NAME}"}</span> for values from Variables.
         </div>
+        {hostAccess}
       </div>
     );
   }
@@ -1187,6 +1194,7 @@ function ComposeTab({ s, e }: { s: Service; e: Edit }) {
       <div className="muted" style={{ fontSize: 12 }}>
         This file lives in the repository, so it is read-only here. Change it there and push{sp.autoDeploy && hooks ? ": Passify deploys it automatically" : ", then deploy"}.
       </div>
+      {hostAccess}
     </div>
   );
 }

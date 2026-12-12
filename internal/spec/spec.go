@@ -234,6 +234,11 @@ type Compose struct {
 	// Either a file inside Git (Path) or an inline document (Inline).
 	Path   string `json:"path,omitempty"`
 	Inline string `json:"inline,omitempty"`
+	// Host lets the file reach the server itself: privileged, cap_add,
+	// devices, host network/pid/ipc, bind mounts outside the checkout.
+	// Whoever can change the file is then root on the server, so it is
+	// only set in the panel or the API, never by a stack file or preview.
+	Host bool `json:"host,omitempty"`
 }
 
 // DB is a database server. Every engine has a version and an admin

@@ -204,6 +204,12 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 	if err := noHostMounts(file["volumes"]); err != nil {
 		return nil, nil, err
 	}
+	if c, ok := file["compose"]; ok {
+		var fc spec.Compose
+		if json.Unmarshal(c, &fc) == nil && fc.Host {
+			return nil, nil, errors.New("compose.host can't come from a stack file: allow host access on the service in the panel")
+		}
+	}
 	// Image and Git exclude each other: whichever the file names wins.
 	if _, ok := file["image"]; ok {
 		delete(base, "git")
@@ -239,6 +245,9 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 	sp.Upgrade()
 	if cur != nil {
 		sp.Volumes = keepHostMounts(cur.Volumes, sp.Volumes)
+		if cur.Compose != nil && cur.Compose.Host && sp.Compose != nil {
+			sp.Compose.Host = true // set in the panel; the file can't change it
+		}
 	}
 	if sp.Kind == "" {
 		sp.Kind = inferKind(&sp)

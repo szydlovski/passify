@@ -63,6 +63,10 @@ func TestPreviewSpecKeepsCodeAwayFromHostAndSecrets(t *testing.T) {
 	if sp.Env["STRIPE_SECRET_KEY"] != "sk_live_1" || len(sp.Volumes) != 1 {
 		t.Errorf("copy: env %+v volumes %+v", sp.Env, sp.Volumes)
 	}
+	stack := store.Service{Name: "st", Spec: &spec.Service{Kind: spec.KindCompose, Compose: &spec.Compose{Path: "c.yml", Host: true}}}
+	if sp := previewSpec(stack, nil, pv, nil, true, nil); sp.Compose.Host {
+		t.Error("a preview kept compose host access")
+	}
 	// A plain clone of an environment (no preview) is the operator's own copy.
 	sp = previewSpec(base, nil, nil, nil, false, nil)
 	if len(sp.Volumes) != 2 {

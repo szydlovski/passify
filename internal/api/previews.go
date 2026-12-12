@@ -382,6 +382,9 @@ func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, pr
 			}
 		}
 		sp.Volumes = vols
+		if sp.Compose != nil {
+			sp.Compose.Host = false
+		}
 	}
 	if omitSecrets {
 		for k, v := range sp.Env {
