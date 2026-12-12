@@ -141,12 +141,47 @@ sudo systemctl start passify
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
 
-**More servers** (Server → Other servers → Add server). Groundwork: a
-remote server runs the same binary as an agent,
-`passifyd agent -server https://<this panel> -token pfs_…`, and reports its
-CPU, memory, disks, network and Docker counts every 15 s; the panel charts
-them like the local server's. Its token can only report. Services still run
-on the main server.
+**More servers** (Servers → Other servers → Add server). Other machines run
+the same binary as an agent; Add server prints a one-line install
+(`install.sh --agent <panel> <token> <binary>`, a `passify-agent` systemd
+unit) and the plain `passifyd agent -server … -token …` command. An agent
+reports CPU, memory, disks, network and Docker every 15 s, and joins a
+WireGuard mesh with the main server and every other agent:
+
+- **Placement.** A service's Settings → Server (or `"server": "<name>"` in
+  its spec or `passify.json`, or `passify move <service> <server>`) runs an
+  app, worker, database or bucket there. Compose stacks and static sites stay
+  on the main server. The main server still builds images (they reach the
+  other server through a registry only the mesh can pull from) and still
+  serves every domain: Caddy sends the traffic over the mesh. Logs, the
+  terminal, metrics, cron jobs, pre-deploy commands, backups and restores
+  work the same on every server.
+- **Names work across servers.** Every service gets its own address in the
+  mesh (`10.209.<server>.<n>`), and its server relays that address's ports to
+  the live container, so `db:5432` or `${{db.url}}` reaches a database on
+  another server unchanged. A service that is deployed before the one it
+  calls finds it anyway; when a service moves to another server, redeploy
+  the services that call it by name (the deploy log lists them).
+- **Moving.** Stateless services move with a redeploy: the new container
+  starts on the new server, traffic switches, the old one is removed. A
+  database, bucket or anything with volumes doesn't move by a spec edit:
+  back it up, create a new service on the other server and restore there.
+- **The mesh** is `10.209.0.0/16` on interface `passify0`: the kernel's
+  WireGuard when there is one, otherwise WireGuard built into passifyd.
+  Each server's Mesh card sets its UDP port (default 51820) and the
+  `host:port` others send to over IPv4 and IPv6; empty ones are detected
+  (public addresses on its interfaces, or where its reports come from).
+  Behind NAT, enter the public address and the forwarded UDP port; a server
+  with IPv6 is reached over IPv6 by every server that has it too. One
+  reachable side is enough: a server behind NAT calls out and keeps the
+  tunnel open. The agent's control API (Docker, probes, relays) listens only
+  on its mesh address and needs a key only the main server has. Agents need
+  root, Docker and `ip` (iproute2). Where iptables is present, Passify
+  inserts `INPUT` rules for the WireGuard port and for traffic arriving on
+  `passify0`, so a default-deny firewall such as ufw doesn't cut the mesh;
+  a cloud provider's firewall still needs the UDP port opened by hand.
+  `PASSIFY_MESH=off` turns it all off.
+- Servers list in the CLI: `passify machines`.
 
 **Log history** (Settings → Integrations → Log history). The Logs tab
 streams recent output from Docker (`json-file`, 10 MB × 3 per container).

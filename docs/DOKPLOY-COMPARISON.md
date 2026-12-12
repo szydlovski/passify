@@ -36,7 +36,7 @@ services across 6 projects). ✅ have · 🟡 partly · ❌ not yet · ➖ won't
 | Volumes / bind mounts / file mounts | 10 | 🟡 | Named volumes and bind mounts work, and the new tab shows them. File mounts (write a config file into the container) ❌. |
 | Ports (publish to host) | 0 | ❌ | Everything goes through the proxy today. Needed for non-HTTP things like a public Postgres. |
 | Replicas, resource limits | 0 | ❌ | Not used. Limits are cheap to add when needed. |
-| Swarm, cluster, build servers | 0 | ➖ | Plain Docker. Remote servers come as agents instead. |
+| Swarm, cluster, build servers | 0 | ➖ | Plain Docker. Remote servers run as agents over a WireGuard mesh; the main server builds. |
 | Preview deployments | 0 | ❌ | Later, possibly. |
 | Schedules (cron jobs) | 0 | ❌ | Not needed now. |
 | Patches (edit repo files before build) | 0 | ➖ | |
@@ -73,7 +73,7 @@ services across 6 projects). ✅ have · 🟡 partly · ❌ not yet · ➖ won't
 | API keys, API | yes | ✅ | Bearer token. MCP server (`passify-mcp`): 16 tools plus search-and-call over the full API. |
 | Notifications (Slack, Discord, ntfy…) | 0 | ✅ | Web Push to the panel (a PWA), email via SMTP or Resend, webhook. Slack later. |
 | Audit log | — | ✅ | Every operation records who did it. Project → Activity shows spec changes. |
-| Remote servers | 0 | ❌ | Planned as agents. |
+| Remote servers | 0 | ✅ | Agents over a WireGuard mesh (v0.9): per-service placement, names work across servers. |
 | Docker cleanup, disk usage | — | ❌ | Worth adding: old images pile up after many builds. |
 
 ## What actually blocks hosting your Dokploy services

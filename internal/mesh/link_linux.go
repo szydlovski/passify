@@ -170,8 +170,36 @@ func (l *Link) Apply(n Node) error {
 	if err := wc.ConfigureDevice(Interface, cfg); err != nil {
 		return fmt.Errorf("configure %s: %w", Interface, err)
 	}
+	if l.listenPort != port {
+		l.firewall(port)
+	}
 	l.listenPort = port
 	return l.setAddrs(n)
+}
+
+// firewall lets mesh traffic in when a host firewall (ufw, a default-drop
+// INPUT chain) would stop it: the WireGuard port, and everything that
+// arrives through the tunnel, which only mesh members can send. Best
+// effort: without iptables there is nothing to open.
+func (l *Link) firewall(port int) {
+	p := fmt.Sprint(port)
+	rules := [][]string{
+		{"iptables", "INPUT", "-i", Interface, "-j", "ACCEPT", "-m", "comment", "--comment", "passify mesh"},
+		{"iptables", "INPUT", "-p", "udp", "--dport", p, "-j", "ACCEPT", "-m", "comment", "--comment", "passify mesh"},
+		{"ip6tables", "INPUT", "-p", "udp", "--dport", p, "-j", "ACCEPT", "-m", "comment", "--comment", "passify mesh"},
+	}
+	for _, r := range rules {
+		bin, chain, spec := r[0], r[1], r[2:]
+		if _, err := exec.LookPath(bin); err != nil {
+			continue
+		}
+		if exec.Command(bin, append([]string{"-C", chain}, spec...)...).Run() == nil {
+			continue
+		}
+		if out, err := exec.Command(bin, append([]string{"-I", chain}, spec...)...).CombinedOutput(); err != nil {
+			l.log.Debug("mesh: firewall rule", "cmd", bin, "err", strings.TrimSpace(string(out)))
+		}
+	}
 }
 
 // setAddrs: the server's own address first (as /16, which also routes
