@@ -1,0 +1,60 @@
+# Checks every push to dev and main and every pull request: formatting,
+# go vet, staticcheck, tests with the race detector, the Docker end-to-end
+# tests, known vulnerabilities in dependencies, and the panel's types.
+# Releases still go through release.yml on v* tags.
+name: ci
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: [self-hosted, balto]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Tools
+        run: make tools
+
+      - name: Lint (gofmt, go vet, staticcheck)
+        run: make lint
+
+      - name: Test (race detector)
+        run: make race
+
+      - name: End-to-end against Docker
+        run: make e2e
+
+      - name: Vulnerabilities (govulncheck)
+        run: make vuln
+
+  panel:
+    runs-on: [self-hosted, balto]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Typecheck
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
