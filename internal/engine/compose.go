@@ -633,7 +633,10 @@ func (e *Engine) copyStackFiles(ctx context.Context, rep *ops.Reporter, s store.
 		if err != nil {
 			return err
 		}
-		h := &tar.Header{Name: filepath.ToSlash(rel), Mode: int64(fi.Mode().Perm()), Size: int64(len(b)), ModTime: fi.ModTime(), Typeflag: tar.TypeReg}
+		// Owned by whoever passifyd runs as, as on the main server (root in
+		// production), so compose can read them where both share a disk.
+		h := &tar.Header{Name: filepath.ToSlash(rel), Mode: int64(fi.Mode().Perm()), Size: int64(len(b)), ModTime: fi.ModTime(), Typeflag: tar.TypeReg,
+			Uid: os.Getuid(), Gid: os.Getgid()}
 		if err := tw.WriteHeader(h); err != nil {
 			return err
 		}
@@ -655,7 +658,7 @@ func (e *Engine) copyStackFiles(ctx context.Context, rep *ops.Reporter, s store.
 		return err
 	}
 	defer e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
-	if _, err := e.docker.CopyToContainer(ctx, res.ID, client.CopyToContainerOptions{DestinationPath: "/passify-data", Content: &buf}); err != nil {
+	if _, err := e.docker.CopyToContainer(ctx, res.ID, client.CopyToContainerOptions{DestinationPath: "/passify-data", Content: &buf, CopyUIDGID: true}); err != nil {
 		return err
 	}
 	rep.Logf("copied %d file(s), %s", len(seen), humanBytes(total))
