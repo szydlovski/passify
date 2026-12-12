@@ -22,11 +22,15 @@ In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token) instead of signi
 ## Everyday commands
 
 ```sh
-passify status                      # services and what needs attention
+passify status                      # the server's Passify version, services, what needs attention
+passify version                     # the CLI's version and the server's
 passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wait
 passify logs acme.production.api -f
 passify vars acme                   # set or missing per environment, never values
 passify vars set acme production MODE=live
+passify domains acme.production.web   # its domains and addresses
+passify domains add acme.production.web www.acme.com   # --port, --path, --no-https
+passify domains remove acme.production.web www.acme.com
 passify traffic acme.production.web
 passify jobs acme.production.api    # cron jobs; jobs run <service> <job>
 passify drill run                   # a restore drill now
@@ -57,6 +61,8 @@ passify stack export -o passify.json
 passify stack link acme/app --branch main
 passify templates                   # then: passify new umami stats
 ```
+
+`passify up --plan` uploads the folder too (the server plans from what it would build), then changes nothing.
 
 `passify up` needs no Git. It packs the folder (leaving out `.git`, `node_modules`, `.env` files and whatever `.gitignore`, `.dockerignore` or `.passifyignore` name), uploads it, and builds on the server exactly as from a clone. A folder without `passify.json` deploys as one service: its Dockerfile (port from `EXPOSE`), a static site if it's only files, else Railpack.
 

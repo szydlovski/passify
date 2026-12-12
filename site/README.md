@@ -2,6 +2,8 @@
 
 The landing page (`src/pages/index.astro`) and the docs (`src/content/docs/docs/`, served at `/docs`), built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build). Plain static output in `dist/`.
 
+Needs Node 22.23.4 or newer.
+
 ```sh
 pnpm install
 pnpm dev        # http://localhost:4321

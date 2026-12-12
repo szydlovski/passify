@@ -489,7 +489,7 @@ func (s *Server) serviceURLs(ctx context.Context) map[string][]string {
 			continue
 		}
 		scheme := "http://"
-		if r.TLS {
+		if r.TLS || r.Edge { // edge: Cloudflare serves HTTPS in front of the tunnel
 			scheme = "https://"
 		}
 		path := ""

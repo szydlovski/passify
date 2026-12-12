@@ -118,6 +118,25 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 		}
 	}
 	out := map[string]any{"projects": ps, "services": services}
+	// Which Passify this is, so an agent knows what it can expect: features
+	// newer than this version aren't there.
+	var rel map[string]any
+	if err := t.c.JSON(ctx, "GET", "/system/release", nil, nil, &rel); err == nil {
+		pv := map[string]any{"version": rel["current"]}
+		if l := str(rel, "latest"); l != "" {
+			pv["latest"] = l
+		}
+		if rel["available"] == true {
+			pv["updateAvailable"] = true
+			problems = append(problems, fmt.Sprintf("Passify %s is out (this server runs %s)", str(rel, "latest"), str(rel, "current")))
+		}
+		out["passify"] = pv
+	} else {
+		var sys map[string]any
+		if err := t.c.JSON(ctx, "GET", "/system", nil, nil, &sys); err == nil {
+			out["passify"] = map[string]any{"version": sys["version"]}
+		}
+	}
 	var m struct {
 		Latest map[string]any `json:"latest"`
 	}

@@ -505,6 +505,7 @@ passify login https://passify.example.com
 passify status                      # services and what needs attention
 passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wait
 passify logs acme.production.api -f
+passify domains acme.production.api # its domains; domains add|remove <service> <host>
 passify vars acme                   # set or missing per environment, never values
 passify vars set acme production MODE=live
 passify op --list volumes           # any operation in the API catalog…

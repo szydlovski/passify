@@ -26,7 +26,20 @@ Railpack finds Vite, Astro, Create React App, Angular or plain HTML and knows wh
 | `static.spa` | Serve `index.html` for paths with no file, for client-side routers. Unset: what Railpack detected |
 | `static.headers` | Extra response headers |
 
-A folder with only files in it (an `index.html`, no build) deploys as a static site too, for example with `passify up`.
+## Uploading a built site
+
+A folder that is already a finished site (an `index.html` at the top and nothing to build, no `package.json`) is published as it is, without a build step. Build it yourself and upload the output with [`passify up`](/docs/cli/#the-local-loop):
+
+```sh
+npm run build
+cd dist
+echo '{"services":{"www":{"kind":"static","domains":[{"host":"www.acme.com"}]}}}' > passify.json
+passify link acme
+passify up --plan     # what it would change
+passify up
+```
+
+Passify's own `passify.json` and `.passifyignore` are left out of the published files. Without a `passify.json`, `passify up` creates one service for the folder; add its domain afterwards with `passify domains add acme.production.dist www.acme.com`.
 
 ## Rollback
 

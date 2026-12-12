@@ -181,6 +181,15 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 		return meta, e.extractDir(ctx, tag, src, out)
 	}
 
+	if (st.Output == "" || st.Output == ".") && plainFiles(appDir) {
+		rep.Logf("plain files: nothing to build, publishing ./")
+		meta.SPA = st.SPA != nil && *st.SPA
+		if err := copyTree(appDir, out); err != nil {
+			return meta, err
+		}
+		dropStackFiles(out)
+		return meta, nil
+	}
 	if b.Builder == spec.BuilderAuto {
 		rep.Logf("building with Railpack")
 	}
@@ -214,7 +223,13 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 		rel := strings.TrimPrefix(path.Clean(src), "/app")
 		from := filepath.Join(appDir, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
 		rep.Logf("plain files: nothing to build, publishing %s", "."+rel+"/")
-		return meta, copyTree(from, out)
+		if err := copyTree(from, out); err != nil {
+			return meta, err
+		}
+		if filepath.Clean(from) == filepath.Clean(appDir) {
+			dropStackFiles(out)
+		}
+		return meta, nil
 	}
 	if err := e.railpackBuild(ctx, rep, appDir, work, tag, s.ID, env, env, lbls); err != nil {
 		return meta, err
@@ -222,6 +237,34 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 	defer removeImage()
 	rep.Logf("copying %s out of the image", src)
 	return meta, e.extractDir(ctx, tag, src, out)
+}
+
+// buildManifests are files that mean a folder needs building before it
+// can be served.
+var buildManifests = []string{"package.json", "Dockerfile", "requirements.txt", "pyproject.toml", "go.mod",
+	"Gemfile", "composer.json", "Cargo.toml", "deno.json", "deno.jsonc", "mix.exs", "pom.xml", "build.gradle", "Staticfile"}
+
+// plainFiles reports a folder that is a finished site: an index.html at
+// the top and nothing to build. It is published as is, without starting
+// Railpack only to hear the same.
+func plainFiles(dir string) bool {
+	if fi, err := os.Stat(filepath.Join(dir, "index.html")); err != nil || fi.IsDir() {
+		return false
+	}
+	for _, f := range buildManifests {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// dropStackFiles removes Passify's own files from a site published from
+// the top of its source: they describe the deploy, they aren't the site.
+func dropStackFiles(root string) {
+	for _, f := range []string{"passify.json", ".passifyignore"} {
+		_ = os.Remove(filepath.Join(root, f))
+	}
 }
 
 // extractDir copies a directory out of an image into dst.

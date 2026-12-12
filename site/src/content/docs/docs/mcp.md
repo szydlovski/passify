@@ -23,7 +23,7 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 
 | Tool | |
 |---|---|
-| `overview` | What runs and what needs attention |
+| `overview` | The Passify version (and latest release), what runs and what needs attention |
 | `get_service` | A service's spec and state |
 | `create_service` | A new service |
 | `update_spec` | Always plans first; `apply=true` saves, `deploy=true` rolls out |

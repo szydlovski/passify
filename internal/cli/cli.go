@@ -61,6 +61,12 @@ Everyday:
   drill [run]                the last restore drill, or run one and follow it
                              (exits 1 when it failed)
   ops [service]              recent operations
+  domains <service>          its domains and addresses
+  domains add <service> <host>
+                             route a host to it and deploy (--port, --path,
+                             --target for compose, --no-https; "platform" for
+                             its platform address)
+  domains remove <service> <host> [--path /api]
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
   vars unset <project> <env> NAME…
@@ -70,7 +76,8 @@ Folders and stack files:
   link [project]             link this folder to a project (--env, --service, --create)
   up [folder]                deploy this folder: upload it, apply its passify.json
                              (or one service guessed from it), follow the deploys
-                             (--project, --env, --plan, --no-wait)
+                             (--project, --env, --plan, --no-wait). --plan
+                             uploads the folder too, then only shows the plan
   run -- <command>           run a local command with a service's variables
                              (--service name; the linked or only app by default)
   env pull [file]            write a service's variables to .env (or -)
@@ -91,6 +98,24 @@ A service is project.environment.name, e.g. acme.production.api.
 Flags before the command: --server <url>, --json. PASSIFY_SERVER and
 PASSIFY_TOKEN (an API token) work without login, e.g. in CI.
 `
+
+// serverVersion says which Passify the server runs, and whether a newer
+// release is out: "Passify 0.8.0 at https://… (1.0.0 is out)".
+func (a *app) serverVersion(ctx context.Context, c *mcp.Client) string {
+	var rel struct {
+		Current   string `json:"current"`
+		Latest    string `json:"latest"`
+		Available bool   `json:"available"`
+	}
+	if err := c.JSON(ctx, "GET", "/system/release", nil, nil, &rel); err != nil || rel.Current == "" {
+		return ""
+	}
+	out := "Passify " + rel.Current + " at " + c.BaseURL
+	if rel.Available && rel.Latest != "" {
+		out += " (" + rel.Latest + " is out)"
+	}
+	return out
+}
 
 // Main runs the passify command and returns its exit code.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -138,6 +163,11 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return nil
 	case "version":
 		fmt.Fprintln(a.out, "passify", mcp.Version)
+		if c, err := a.client(ctx); err == nil {
+			if v := a.serverVersion(ctx, c); v != "" {
+				fmt.Fprintln(a.out, v)
+			}
+		}
 		return nil
 	case "login":
 		return a.cmdLogin(ctx, rest)
@@ -175,6 +205,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdTraffic(ctx, c, rest)
 	case "drill":
 		return a.cmdDrill(ctx, c, rest)
+	case "domains":
+		return a.cmdDomains(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
 	case "link":
@@ -400,6 +432,9 @@ func (a *app) cmdStatus(ctx context.Context, c *mcp.Client, args []string) error
 		return nil
 	}
 	sort.Slice(svcs, func(i, j int) bool { return svcs[i].ref() < svcs[j].ref() })
+	if v := a.serverVersion(ctx, c); v != "" {
+		fmt.Fprintln(a.err, v)
+	}
 	w := a.table()
 	fmt.Fprintln(w, "SERVICE\tSTATE\tREV\tSOURCE\tDOMAINS")
 	var notes []string

@@ -172,3 +172,59 @@ func TestCaddyForwardAuthLive(t *testing.T) {
 		t.Errorf("access log: %s", logs.String())
 	}
 }
+
+// With CADDY_BIN set: behind the tunnel, a visitor who came over http is
+// sent to https, and one who came over https reaches the upstream.
+func TestCaddyEdgeRedirectLive(t *testing.T) {
+	bin := os.Getenv("CADDY_BIN")
+	if bin == "" {
+		t.Skip("set CADDY_BIN to a caddy binary")
+	}
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.Header.Get("X-Forwarded-Proto")) }))
+	defer app.Close()
+	port := 19000 + int(time.Now().UnixNano()%1000)
+	c := New(Config{HTTPPort: port, HTTPSPort: port + 1})
+	doc := c.Render([]Route{
+		{Host: "site.test", Upstream: strings.TrimPrefix(app.URL, "http://"), Edge: true},
+		{Host: "site.test", Paths: []string{"/api"}, Upstream: strings.TrimPrefix(app.URL, "http://"), Edge: true},
+	})
+	doc["admin"] = map[string]any{"disabled": true}
+	b, _ := json.Marshal(doc)
+	f := filepath.Join(t.TempDir(), "caddy.json")
+	_ = os.WriteFile(f, b, 0o600)
+	cmd := exec.Command(bin, "run", "--config", f)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(visitor, path string) (int, string, string) {
+		for i := 0; i < 50; i++ {
+			req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+			req.Host = "site.test"
+			if visitor != "" {
+				req.Header.Set("Cf-Visitor", `{"scheme":"`+visitor+`"}`)
+			}
+			res, err := cl.Do(req)
+			if err != nil {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			return res.StatusCode, res.Header.Get("Location"), string(body)
+		}
+		t.Fatal("caddy did not answer")
+		return 0, "", ""
+	}
+	if code, loc, _ := get("http", "/docs/?q=1"); code != 308 || loc != "https://site.test/docs/?q=1" {
+		t.Errorf("http visitor: %d %q", code, loc)
+	}
+	if code, _, body := get("https", "/api/x"); code != 200 || body != "https" {
+		t.Errorf("https visitor: %d %q", code, body)
+	}
+	if code, _, _ := get("", "/"); code != 200 {
+		t.Errorf("no Cf-Visitor (direct to the origin): %d", code)
+	}
+}

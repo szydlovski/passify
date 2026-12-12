@@ -29,4 +29,4 @@ With Cloudflare connected, Passify:
 
 ### Cloudflare Tunnel
 
-The **Cloudflare Tunnel** card runs this server behind a tunnel: no open ports, Cloudflare serves HTTPS for that account's domains, and `cloudflared` runs as a container Passify manages. Turning it off moves the domains back to `A` records.
+The **Cloudflare Tunnel** card runs this server behind a tunnel: no open ports, Cloudflare serves HTTPS for that account's domains, and `cloudflared` runs as a container Passify manages. Turning it off moves the domains back to `A` records. Visitors who open a tunneled domain over plain `http://` are redirected to `https://`.

@@ -21,6 +21,7 @@ const instructions = `Passify deploys and runs services (apps from Git or an ima
 Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way and its files are served by the proxy, no container; rollback to a build still on the server is instant.
 Workers are apps without domains. Apps can also have preDeploy (a sh -c command run once per deploy in the new image before it gets traffic, e.g. migrations), cron ([{name, schedule:"*/15 * * * *" or @daily, command, timeout?}] run in one-off containers of the deployed image), ports ([{port, public?, public6?}] raw TCP published on the server; public 0 lets Passify pick one) and limits ({cpus:0.5, memory:512} MiB). Cron and port changes apply without a restart. server ("name" from servers.list; empty = the main server) runs an app, worker, database or bucket on another server joined over the WireGuard mesh; the main server still builds images and serves every domain, and services in one environment reach each other by name across servers. A service with volumes or a database can't change server by a spec edit (back up, recreate there, restore).
 A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garage); other services use ${{files.endpoint}}, .bucket, .accessKeyId, .secretAccessKey, .region; a domain on port 3900 exposes the S3 API, on 3902 the files publicly.
+Start with overview: it says which Passify version runs here; features newer than that version are missing, so don't rely on them.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
@@ -121,7 +122,7 @@ type deleteIn struct {
 
 func (t *tools) register(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{Name: "overview", Title: "Overview",
-		Description: "Projects with their environments, services with live state, source and domains, the server's CPU, memory and disks, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, operations that failed in the last day. Filter by project and environment.",
+		Description: "The Passify version this server runs (and the latest release), projects with their environments, services with live state, source and domains, the server's CPU, memory and disks, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, operations that failed in the last day. Filter by project and environment.",
 		Annotations: readOnly}, t.overview)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_service", Title: "Get service",
 		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, references and any running operation. revisions=true adds the spec history.",

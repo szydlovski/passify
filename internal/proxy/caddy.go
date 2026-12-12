@@ -112,7 +112,26 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		return specificity(rs[i]) > specificity(rs[j])
 	})
 	var tlsRoutes, plainRoutes []any
+	redirected := map[string]bool{}
 	for _, r := range rs {
+		if r.Edge && !redirected[r.Host] {
+			// Behind the tunnel Caddy only sees plain HTTP, so it can't add
+			// its usual HTTP→HTTPS redirect. cloudflared passes on how the
+			// visitor connected (Cf-Visitor); send http visitors to https.
+			redirected[r.Host] = true
+			plainRoutes = append(plainRoutes, map[string]any{
+				"match": []any{map[string]any{
+					"host":   []string{r.Host},
+					"header": map[string]any{"Cf-Visitor": []string{`*"scheme":"http"*`}},
+				}},
+				"handle": []any{map[string]any{
+					"handler":     "static_response",
+					"status_code": 308,
+					"headers":     map[string]any{"Location": []string{"https://{http.request.host}{http.request.uri}"}},
+				}},
+				"terminal": true,
+			})
+		}
 		m := map[string]any{"host": []string{r.Host}}
 		if ps := pathMatchers(r.Paths); len(ps) > 0 {
 			m["path"] = ps
