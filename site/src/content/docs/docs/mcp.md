@@ -29,7 +29,7 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 | `update_spec` | Always plans first; `apply=true` saves, `deploy=true` rolls out |
 | `deploy` | Deploy a service; `upload=true` deploys a local folder instead (see below) |
 | `service_action` | Restart, stop, start, rollback |
-| `get_operation` | An operation; `wait=true` follows it to the end |
+| `get_operation` | An operation; `wait=true` follows it (see below) |
 | `service_logs` | Recent logs |
 | `variables` | Set, require, copy, move, promote, link (never values) |
 | `domains` | Domains and their status |
@@ -48,6 +48,8 @@ An agent with a shell (Claude Code, a sandbox) can deploy a folder that isn't in
 ```sh
 tar czf - -C dist . | curl -fsS -T - 'https://passify.example.com/api/v1/uploads/up_…'
 ```
+
+Over the hosted MCP (`/mcp` on the panel) one `wait=true` call follows an operation for at most 45 seconds, so the connection isn't cut by proxies such as Cloudflare. If the operation is still running, the answer says so, with its current step (`step 4 of 9: Build image`) and the last log lines, and asks to call `get_operation` with `wait=true` again; the operation itself keeps going. The local `passify-mcp` waits up to 30 minutes in one call.
 
 For a new service, `create_service` with `upload=true` needs no Git repository or image. Its answer already includes the upload URL, and the service waits until the folder arrives.
 

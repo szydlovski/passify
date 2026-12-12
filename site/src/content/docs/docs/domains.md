@@ -39,7 +39,17 @@ Set one in **Settings → Domains**, say `apps.example.com`, and every routed se
 <service>-<environment>-<project>.apps.example.com
 ```
 
-with no DNS work per service. A static site with no domains answers there too. Passify keeps one `*.apps.example.com` record in the connected Cloudflare zone and gets one wildcard certificate from Let's Encrypt through a DNS challenge, renewed 30 days before it expires.
+with no DNS work per service. Which services get this automatic address:
+
+| Service | Automatic address |
+|---|---|
+| Any service with a domain | Yes, next to its own host |
+| A domain entry with no `host` (`{"port": 8080}`, compose also `"target"`) | Yes, and only that address |
+| Static site with no domains at all | Yes, on its own |
+| App, worker, database, bucket or compose stack with no domains | No (add a domain with no host to give it one) |
+| Anything, when no platform domain is set | No |
+
+The service page, `passify` CLI and the MCP `overview`/`get_service` list the addresses a service answers at. Passify keeps one `*.apps.example.com` record in the connected Cloudflare zone and gets one wildcard certificate from Let's Encrypt through a DNS challenge, renewed 30 days before it expires.
 
 - Without the Cloudflare Tunnel the record is DNS only and points at this server; Passify serves HTTPS with its wildcard certificate.
 - With the tunnel on for that zone the record is a proxied CNAME to the tunnel and Cloudflare serves HTTPS. Cloudflare's free certificate covers only one level (`*.example.com`), so either use the zone itself as the platform domain or add an Advanced Certificate for `*.apps.example.com`.

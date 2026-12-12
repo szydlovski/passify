@@ -69,6 +69,11 @@ func (t *tools) run(ctx context.Context, in scriptIn) (ScriptResult, error) {
 	if in.TimeoutSeconds > 0 {
 		limit = min(time.Duration(in.TimeoutSeconds)*time.Second, scriptMaxTimeout)
 	}
+	if t.maxWait > 0 && t.maxWait < time.Minute {
+		// Over HTTP the client stops listening after about a minute; a
+		// script's api.wait returns early with progress instead.
+		limit = min(limit, t.maxWait+10*time.Second)
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 

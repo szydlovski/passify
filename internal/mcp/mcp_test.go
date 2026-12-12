@@ -76,6 +76,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		io.WriteString(w, `{"id":"op_1","kind":"restart","state":"`+state+`","actor":"Claude via MCP"}`)
+	case "GET /api/v1/operations/op_2":
+		io.WriteString(w, `{"id":"op_2","kind":"deploy","state":"running","steps":[{"name":"Fetch source","state":"succeeded"},{"name":"Build image","state":"running"},{"name":"Health check","state":"pending"}]}`)
+	case "GET /api/v1/operations/op_2/logs":
+		io.WriteString(w, `[{"seq":1,"ts":"t","line":"#5 RUN npm ci"}]`)
 	case "GET /api/v1/operations/op_1/logs":
 		io.WriteString(w, `[{"seq":1,"ts":"t","line":"stopping"},{"seq":2,"ts":"t","line":"started"}]`)
 	case "GET /api/v1/dns":
@@ -99,12 +103,17 @@ func (f *fakeAPI) did(prefix string) bool {
 
 func setup(t *testing.T) (*sdk.ClientSession, *fakeAPI) {
 	t.Helper()
+	return setupWait(t, 0)
+}
+
+func setupWait(t *testing.T, maxWait time.Duration) (*sdk.ClientSession, *fakeAPI) {
+	t.Helper()
 	api := &fakeAPI{}
 	hs := httptest.NewServer(api)
 	t.Cleanup(hs.Close)
 
 	srv := sdk.NewServer(&sdk.Implementation{Name: "passify", Version: Version}, nil)
-	(&tools{c: &Client{BaseURL: hs.URL, Token: "test-token"}, poll: 5 * time.Millisecond}).register(srv)
+	(&tools{c: &Client{BaseURL: hs.URL, Token: "test-token"}, poll: 5 * time.Millisecond, maxWait: maxWait}).register(srv)
 	st, ct := sdk.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := srv.Connect(ctx, st, nil)
@@ -255,6 +264,23 @@ func TestRestartAndWait(t *testing.T) {
 	}
 	if out, isErr := call(t, cs, "service_action", map[string]any{"service": "x.y.z", "action": "explode"}); !isErr {
 		t.Errorf("bad action accepted: %s", out)
+	}
+}
+
+func TestWaitCapReturnsProgress(t *testing.T) {
+	cs, _ := setupWait(t, 50*time.Millisecond)
+	start := time.Now()
+	out, isErr := call(t, cs, "get_operation", map[string]any{"operation": "op_2", "wait": true, "timeoutSeconds": 600})
+	if isErr {
+		t.Fatal(out)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("waited %s past the cap", time.Since(start))
+	}
+	for _, want := range []string{`"waitTimedOut": true`, "step 2 of 3: Build image", `operation=\"op_2\" and wait=true again`, "npm ci"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
 	}
 }
 
