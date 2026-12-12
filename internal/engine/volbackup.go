@@ -42,7 +42,11 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 		out["data"] = volumeName(s.ID, "data")
 		return out, nil
 	case spec.KindCompose:
-		res, err := e.docker.VolumeList(ctx, client.VolumeListOptions{
+		x, err := e.at(ctx, s.ID)
+		if err != nil {
+			return nil, err
+		}
+		res, err := x.docker.VolumeList(ctx, client.VolumeListOptions{
 			Filters: make(client.Filters).Add("label", "com.docker.compose.project="+composeProject(s)),
 		})
 		if err != nil {
@@ -74,7 +78,7 @@ func (e *Engine) volumeHelper(ctx context.Context) error {
 
 // DumpVolume writes a tar.gz of a Docker volume to w.
 func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error {
-	if id := volumeService(vol); id != "" {
+	if id := e.volumeOwner(ctx, vol); id != "" {
 		x, cctx, err := e.atCLI(ctx, id)
 		if err != nil {
 			return err
@@ -94,7 +98,7 @@ func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error 
 // RestoreVolume replaces the contents of a Docker volume with the tar.gz
 // in r. Nothing may be using the volume.
 func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) error {
-	if id := volumeService(vol); id != "" {
+	if id := e.volumeOwner(ctx, vol); id != "" {
 		x, cctx, err := e.atCLI(ctx, id)
 		if err != nil {
 			return err
@@ -116,6 +120,28 @@ func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) err
 	}
 	return runDocker(ctx, r, io.Discard, "run", "--rm", "-i", "--network", "none", "-v", vol+":/v", volumeHelperImage,
 		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
+}
+
+// volumeOwner is the service whose volume vol is, when that tells which
+// server it is on: a Passify volume, or one of a compose stack placed on
+// another server.
+func (e *Engine) volumeOwner(ctx context.Context, vol string) string {
+	if id := volumeService(vol); id != "" {
+		return id
+	}
+	e.mu.Lock()
+	var remote []string
+	for id := range e.placed {
+		remote = append(remote, id)
+	}
+	e.mu.Unlock()
+	for _, id := range remote {
+		s, err := e.st.Service(ctx, id)
+		if err == nil && s.Kind == spec.KindCompose && strings.HasPrefix(vol, composeProject(s)+"_") {
+			return id
+		}
+	}
+	return ""
 }
 
 // volumeService is the service id in a Passify volume's name

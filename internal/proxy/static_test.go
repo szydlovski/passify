@@ -32,3 +32,14 @@ func TestRenderStaticSite(t *testing.T) {
 		t.Error("a stopped site answers 503")
 	}
 }
+
+func TestSiteServerConfig(t *testing.T) {
+	doc := SiteServerConfig(StaticSite{Root: "/srv/site", SPA: true}, 80)
+	b, _ := json.Marshal(doc)
+	s := string(b)
+	for _, want := range []string{`"listen":[":80"]`, `"disabled":true`, `"root":"/srv/site"`, `"/index.html"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s in %s", want, s)
+		}
+	}
+}

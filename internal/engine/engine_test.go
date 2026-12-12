@@ -35,7 +35,7 @@ func testEngine(t *testing.T, cfg Config) (*Engine, *store.Store) {
 		cfg.DataDir = dir
 	}
 	e := &Engine{cfg: cfg, st: st, caddy: proxy.New(proxy.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}}}
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}}}
 	e.main = e
 	return e, st
 }

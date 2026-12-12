@@ -170,6 +170,7 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 			if d.Effect == "none" {
 				c.Action = "unchanged"
 			} else {
+				d.Warnings = s.moveWarnings(ctx, *c.cur, sp)
 				c.Action, c.Plan = "update", &d
 			}
 		}

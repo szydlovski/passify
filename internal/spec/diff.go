@@ -22,6 +22,9 @@ type Plan struct {
 	// (proxy only, no container restart), redeploy, or rebuild.
 	Effect  string `json:"effect"`
 	Summary string `json:"summary"`
+	// Warnings are consequences to read before applying, e.g. data that
+	// stays behind when a service moves to another server.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Diff compares two specs. Secret values are never shown.
@@ -53,14 +56,16 @@ func Diff(old, new *Service) Plan {
 	// Sort by field; line changes of one file keep their diff order.
 	field := func(p string) string { f, _, _ := strings.Cut(p, ":"); return f }
 	sort.SliceStable(changes, func(i, j int) bool { return field(changes[i].Path) < field(changes[j].Path) })
-	p := Plan{Changes: changes, Effect: effect(changes, new != nil && new.Kind == KindStatic)}
+	p := Plan{Changes: changes, Effect: effect(changes, new != nil && new.Kind == KindStatic, new != nil && new.Server != "")}
 	p.Summary = summary(p)
 	return p
 }
 
 // effect: for a static site, the proxy serves the files, so serving
-// settings only touch routes and everything else means a new build.
-func effect(cs []Change, static bool) string {
+// settings only touch routes and everything else means a new build. On
+// another server the site's own file server applies the serving settings,
+// so they need a deploy there.
+func effect(cs []Change, static, remote bool) string {
 	if len(cs) == 0 {
 		return "none"
 	}
@@ -70,6 +75,9 @@ func effect(cs []Change, static bool) string {
 		case strings.HasPrefix(c.Path, "domains"), strings.HasPrefix(c.Path, "cron"), strings.HasPrefix(c.Path, "ports"):
 			// the proxy, the port forwarder and the scheduler pick these up
 		case static && (strings.HasPrefix(c.Path, "static.spa") || strings.HasPrefix(c.Path, "static.headers")):
+			if remote {
+				e = "redeploy"
+			}
 		case static && !strings.HasPrefix(c.Path, "autoDeploy") && !strings.HasPrefix(c.Path, "git.watchPaths"):
 			return "rebuild"
 		case strings.HasPrefix(c.Path, "autoDeploy"), strings.HasPrefix(c.Path, "git.watchPaths"):

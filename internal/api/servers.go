@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +89,9 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if name, err := s.st.Setting(r.Context(), mainServerNameKey); err == nil && len(name) > 0 {
+		info.Name = string(name) // renamed in the panel; otherwise Docker's host name
+	}
 	local := serverView{ServerInfo: info}
 	remotes, err := s.st.RemoteServers(r.Context())
 	if err != nil {
@@ -131,34 +136,125 @@ func (s *Server) placedCounts(ctx context.Context) map[string]int {
 	return out
 }
 
-// serverCheck: a spec's server must exist, and a service whose data is
-// in volumes can't hop to another server by a spec edit.
-func (s *Server) serverCheck(ctx context.Context, selfID string, sp *spec.Service) error {
-	if sp.Server != "" {
-		if _, err := s.st.ServerByName(ctx, sp.Server); errors.Is(err, store.ErrNotFound) {
-			return errf(422, "invalid_spec", "add it under Servers first, or leave server empty for the main server", "there is no server called %s", sp.Server)
-		} else if err != nil {
-			return err
-		}
-		if s.fleet == nil {
-			return errf(422, "invalid_spec", "", "this Passify runs services on its own server only")
-		}
-	}
-	if selfID == "" {
+// serverCheck: a spec's server must exist.
+func (s *Server) serverCheck(ctx context.Context, sp *spec.Service) error {
+	if sp.Server == "" {
 		return nil
 	}
-	v, err := s.st.Service(ctx, selfID)
-	if err != nil || v.DeployedRevision == 0 {
+	if _, err := s.st.ServerByName(ctx, sp.Server); errors.Is(err, store.ErrNotFound) {
+		return errf(422, "invalid_spec", "add it under Servers first, or leave server empty for the main server", "there is no server called %s", sp.Server)
+	} else if err != nil {
+		return err
+	}
+	if s.fleet == nil {
+		return errf(422, "invalid_spec", "", "this Passify runs services on its own server only")
+	}
+	return nil
+}
+
+// moveWarnings: a deployed service that changes server starts fresh on
+// the new one; say what it leaves behind.
+func (s *Server) moveWarnings(ctx context.Context, v store.Service, sp *spec.Service) []string {
+	if v.DeployedRevision == 0 {
 		return nil
 	}
-	old, err := s.st.Spec(ctx, selfID, v.DeployedRevision)
+	old, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
 	if err != nil {
 		return nil
 	}
-	if why := engine.MoveBlocked(old, sp); why != "" {
-		return errf(409, "move_blocked", why, "%s can't move to another server by itself", v.Name)
+	if w := s.eng.MoveWarning(ctx, v, old, sp); w != "" {
+		return []string{w}
 	}
 	return nil
+}
+
+// mainServerNameKey holds the main server's name, when it was renamed.
+const mainServerNameKey = "server.mainName"
+
+// renameServer: PATCH /api/v1/servers/{id} {"name"}. Services that run on
+// a remote server name it in their specs; those (every revision) follow
+// the new name. The main server ("local") only changes how it is shown:
+// specs name it by leaving server empty.
+func (s *Server) renameServer(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(body.Name)
+	id := r.PathValue("id")
+	if id == metrics.Local {
+		if len(name) > 63 {
+			return errf(400, "invalid_name", "use at most 63 characters", "name too long")
+		}
+		if err := s.st.SetSetting(r.Context(), mainServerNameKey, []byte(name)); err != nil {
+			return err
+		}
+		s.log.Info("main server renamed", "name", name, "by", actor(r))
+		writeJSON(w, 200, map[string]any{"id": id, "name": name, "services": 0})
+		return nil
+	}
+	if !spec.ValidName(name) || name == metrics.Local || name == "main" {
+		return errf(400, "invalid_name", "use lowercase letters, digits and dashes", "invalid server name %q", name)
+	}
+	srv, err := s.st.RemoteServer(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if srv.Name == name {
+		writeJSON(w, 200, map[string]any{"id": id, "name": name, "services": 0})
+		return nil
+	}
+	n, err := s.st.RenameServer(r.Context(), id, name)
+	if errors.Is(err, store.ErrConflict) {
+		return errf(409, "conflict", "pick another name", "a server is already called %s", name)
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("server renamed", "server", id, "from", srv.Name, "to", name, "services", n, "by", actor(r))
+	out := map[string]any{"id": id, "name": name, "services": n}
+	if stacks := s.stacksNaming(r.Context(), name); len(stacks) > 0 {
+		out["warning"] = fmt.Sprintf("stack files (passify.json) of %s still say \"server\": %q: change them to %q, or their next apply moves services to a server that no longer exists", strings.Join(stacks, ", "), srv.Name, name)
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+// stacksNaming lists the environments (project/environment) whose stack
+// file sets server for a service that runs on the server called name.
+func (s *Server) stacksNaming(ctx context.Context, name string) []string {
+	var out []string
+	projects, err := s.st.Projects(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, p := range projects {
+		envs, err := s.st.Environments(ctx, p.ID)
+		if err != nil {
+			continue
+		}
+		for _, env := range envs {
+			if env.Stack == nil {
+				continue
+			}
+			svcs, err := s.st.Services(ctx, store.ServiceFilter{EnvID: env.ID})
+			if err != nil {
+				continue
+			}
+			for _, v := range svcs {
+				if !slices.Contains(env.Stack.Managed[v.Name], "server") {
+					continue
+				}
+				if full, err := s.st.Service(ctx, v.ID); err == nil && full.Spec != nil && full.Spec.Server == name {
+					out = append(out, p.Name+"/"+env.Name)
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 func hashAgentToken(t string) string {

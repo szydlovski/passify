@@ -204,3 +204,14 @@ func TestHashedEnv(t *testing.T) {
 		t.Fatal("a site rebuilds on any variable")
 	}
 }
+
+func TestSiteServerSpec(t *testing.T) {
+	sp := &spec.Service{Kind: spec.KindStatic, Server: "edge", Domains: []spec.Domain{{Host: "a.test", Paths: []string{"/docs"}}}}
+	app := siteServerSpec(sp, "passify/x:site-r1")
+	if app.Kind != spec.KindApp || app.Server != "edge" || app.Domains[0].Port != SiteServerPort || app.Domains[0].Paths[0] != "/docs" {
+		t.Errorf("got %+v", app)
+	}
+	if sp.Domains[0].Port != 0 {
+		t.Error("the site's own spec changed")
+	}
+}

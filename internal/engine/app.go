@@ -40,6 +40,8 @@ func DeploySteps(sp *spec.Service) []string {
 
 func deploySteps(sp *spec.Service) []string {
 	switch {
+	case sp.Kind == spec.KindStatic && sp.Server != "":
+		return []string{"Fetch source", "Build site", "Publish files", "Package site", "Ship image", "Start new container", "Health check", "Switch traffic", "Retire old container"}
 	case sp.Kind == spec.KindStatic:
 		return []string{"Fetch source", "Build site", "Publish files", "Switch traffic"}
 	case sp.Kind == spec.KindBucket:
@@ -110,7 +112,11 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	switch {
 	case Reuse(ctx) != "":
 		image = Reuse(ctx)
-		rep.Logf("using %s, built for an earlier revision", image)
+		if strings.Contains(image, ":site-") {
+			rep.Logf("using %s", image) // a static site's file server
+		} else {
+			rep.Logf("using %s, built for an earlier revision", image)
+		}
 		if x.Remote() || strings.HasPrefix(image, mesh.Registry+"/") {
 			if image, err = x.ship(ctx, rep, image); err != nil {
 				return err
@@ -671,7 +677,7 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // Remove deletes a service's containers. Named volumes are kept unless
 // purge is set: deleting data should never be a side effect.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge bool) error {
-	if sp.Kind != spec.KindCompose && sp.Kind != spec.KindStatic {
+	if sp.Kind != spec.KindCompose {
 		if x, err := e.at(ctx, s.ID); err != nil {
 			return err
 		} else if x != e {
@@ -680,6 +686,10 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 			}
 			e.setPlaced(s.ID, "")
 			_ = e.st.DeleteMeshAddr(ctx, s.ID)
+			if sp.Kind == spec.KindStatic {
+				e.removeSites(s.ID) // the builds stay on the main server
+				e.removeFiles(s.ID)
+			}
 			return nil
 		}
 	}
@@ -690,6 +700,12 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		if err := e.composeCmd(ctx, rep, s, args...); err != nil {
 			rep.Logf("compose down: %v", err)
+		}
+		if e.Placement(s.ID) != "" {
+			e.setPlaced(s.ID, "")
+			e.mu.Lock()
+			delete(e.stacks, s.ID)
+			e.mu.Unlock()
 		}
 	}
 	rep.Step("Remove containers")
@@ -799,8 +815,8 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 	// Static sites run no container: they are up when their files are.
 	if svcs, err := e.st.Services(ctx, store.ServiceFilter{}); err == nil {
 		for _, v := range svcs {
-			if v.Kind != spec.KindStatic || v.DeployedRevision == 0 {
-				continue
+			if v.Kind != spec.KindStatic || v.DeployedRevision == 0 || e.Placement(v.ID) != "" {
+				continue // a site on another server has a container: as above
 			}
 			st := Status{State: "missing", Container: SiteBuild(v.LiveImage)}
 			if e.SiteExists(v.ID, v.LiveImage) {
@@ -839,9 +855,13 @@ func (e *Engine) Logs(ctx context.Context, s store.Service, tail int, follow boo
 		if follow {
 			args = append(args, "--follow")
 		}
-		return run(ctx, w, dir, nil, "docker", args...)
+		_, xctx, err := e.atCLI(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+		return run(xctx, w, dir, cliEnvOf(xctx), "docker", args...)
 	}
-	if s.Kind == spec.KindStatic {
+	if s.Kind == spec.KindStatic && e.Placement(s.ID) == "" {
 		return errors.New("static sites have no container logs; see the deploy log")
 	}
 	if x, err := e.at(ctx, s.ID); err != nil {

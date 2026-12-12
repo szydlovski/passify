@@ -264,6 +264,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
 	h("POST /api/v1/servers", s.addServer)
 	h("DELETE /api/v1/servers/{id}", s.removeServer)
+	h("PATCH /api/v1/servers/{id}", s.renameServer)
 	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
@@ -737,7 +738,9 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	writeJSON(w, 200, spec.Diff(v.Spec, body.Spec))
+	plan := spec.Diff(v.Spec, body.Spec)
+	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
+	writeJSON(w, 200, plan)
 	return nil
 }
 
@@ -806,7 +809,7 @@ func randHex(n int) string {
 // domainClash refuses a spec that routes a host and path another service
 // already routes: Caddy would send the traffic to whichever comes first.
 func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
-	if err := s.serverCheck(ctx, selfID, sp); err != nil {
+	if err := s.serverCheck(ctx, sp); err != nil {
 		return err
 	}
 	// Published TCP ports: fill in the free ones, refuse taken ones.
@@ -902,6 +905,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	plan := spec.Diff(v.Spec, body.Spec)
+	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	resp := map[string]any{"plan": plan}
 	if plan.Effect != "none" {
 		if v, err = s.st.UpdateSpec(r.Context(), v.ID, body.Revision, actor(r), body.Spec); err != nil {

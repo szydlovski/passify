@@ -553,9 +553,6 @@ func (s *Service) Validate() error {
 		if !ValidName(s.Server) {
 			add("server: %q is not a server name", s.Server)
 		}
-		if s.Kind == KindCompose || s.Kind == KindStatic {
-			add("server: %s services run on the main server", s.Kind)
-		}
 	}
 	switch s.Kind {
 	case KindApp:

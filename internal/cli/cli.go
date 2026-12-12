@@ -52,7 +52,11 @@ Everyday:
   rollback <service>         redeploy the revision before (--to N); no rebuild
                              while its build is still on the server
   machines                   the Passify's servers and their WireGuard mesh
-  move <service> <server>    run a service on another server ("main": the main one)
+  machines rename <old> <new>
+                             rename a server; services that run there follow
+  move <service> <server>    run a service on another server ("main": the main
+                             one); it starts fresh there: --yes when data
+                             (volumes, a database) stays behind
   jobs <service>             cron jobs: schedule, next and last run
   jobs run <service> <job>   run a cron job now and follow it
   logs <service>             recent logs (-n 200, -f to follow)

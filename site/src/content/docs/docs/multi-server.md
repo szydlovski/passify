@@ -16,9 +16,12 @@ An agent reports CPU, memory, disks, network and Docker every 15 seconds and joi
 
 ## Placement
 
-A service's **Settings → Server** (or `"server": "<name>"` in its spec or `passify.json`, or `passify move <service> <server>`) runs an app, worker, database or bucket there. Compose stacks and static sites stay on the main server.
+A service's **Settings → Server** (or `"server": "<name>"` in its spec or `passify.json`, or `passify move <service> <server>`) runs any service there: an app, worker, database, bucket, static site or compose stack.
 
 The main server still builds images (they reach the other server through a registry only the mesh can pull from) and still serves every domain: Caddy sends the traffic over the mesh. Logs, the terminal, metrics, cron jobs, pre-deploy commands, backups and restores work the same on every server.
+
+- A **static site** is still built on the main server, which keeps its builds. On another server, a small Caddy container there serves the files with the same headers, caching and SPA rules, and the proxy forwards the site's domains to it. Changing serving settings (SPA, headers) redeploys it.
+- A **compose stack** runs on the other server: compose drives that server's Docker from the main server. The stack's compose file, the tracked files of its repository and its `files` are copied there to the same paths, so bind mounts of files from the repository work. Its domains and TCP ports reach the services they target through the stack's mesh address, so on another server two services of a stack can't take traffic on the same port.
 
 ## Names work across servers
 
@@ -26,7 +29,13 @@ Every service gets its own address in the mesh (`10.209.<server>.<n>`), and its 
 
 ## Moving services
 
-Stateless services move with a redeploy: the new container starts on the new server, traffic switches, the old one is removed. A database, bucket, or anything with volumes doesn't move by a spec edit: back it up, create a new service on the other server and restore there.
+Any service moves with a redeploy: it starts on the new server, traffic switches, and the old copy is removed (a compose stack is taken down there).
+
+Nothing is copied: a database starts empty, and volumes, bucket files and folders a stack wrote stay on the old server. The review dialog, the MCP plan (`warnings`) and `passify move` say what stays behind before anything happens; `passify move` needs `--yes` then. To keep the data, back it up, move the service, and restore the backup on the new server.
+
+## Renaming servers
+
+**Rename…** on a server's page (or `passify machines rename <old> <new>`, or the `servers.rename` operation) changes its name. Every revision of every service placed there follows the new name, so nothing moves or redeploys. A `passify.json` that names the server needs the new name too: Passify warns when one does. Renaming the main server only changes how it is shown.
 
 ## The mesh
 

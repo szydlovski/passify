@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import { ago, Crumbs, describeError, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, describeError, Dialog, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
 import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
 
@@ -21,7 +21,10 @@ export function ServerPage() {
           <h1>{s.name}</h1>
           <span className={"pill " + (s.status === "online" ? "ok" : s.status === "waiting" ? "warn" : "bad")}>{STATUS[s.status] ?? "Unreachable"}</span>
         </div>
-        {s.remote && <RemoveServer s={s} />}
+        <div style={{ display: "flex", gap: 8 }}>
+          <RenameServer s={s} />
+          {s.remote && <RemoveServer s={s} />}
+        </div>
       </div>
       {s.remote && (
         <div className="notice quiet"><span className="muted" style={{ fontSize: 13 }}>
@@ -190,6 +193,54 @@ function AddServer({ onClose }: { onClose: () => void }) {
         </>
       )}
     </Sheet>
+  );
+}
+
+// RenameServer: a remote server's name is what services' specs say, so
+// they follow it; the main server's only changes how it is shown.
+function RenameServer({ s }: { s: ServerInfo }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [name, setName] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const clean = (v: string) => (s.remote ? v.toLowerCase().replace(/[^a-z0-9-]/g, "-") : v);
+  const save = async () => {
+    if (name === null || busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api.renameServer(s.id, name.trim());
+      await qc.invalidateQueries({ queryKey: ["servers"] });
+      await qc.invalidateQueries({ queryKey: ["services"] });
+      setName(null);
+      toast({ title: `Renamed to ${r.name || "its host name"}`, body: r.warning ?? (r.services ? `${r.services} service(s) there follow the new name; nothing redeploys.` : undefined) });
+    } catch (e) {
+      setErr(describeError(e).title);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" className="btn" onClick={() => setName(s.name)}>Rename…</button>
+      {name !== null && (
+        <Dialog title={`Rename ${s.name}`} size="sm" onClose={() => !busy && setName(null)} footer={
+          <>
+            <button type="button" className="btn" onClick={() => setName(null)} disabled={busy}>Cancel</button>
+            <button type="button" className="btn primary" onClick={save} disabled={busy || (s.remote && !name.trim())}>{busy ? <><span className="spinner" /> Renaming…</> : "Rename"}</button>
+          </>
+        }>
+          <label className="field"><span>Name</span>
+            <input className={"input" + (s.remote ? " mono" : "")} value={name} autoFocus onChange={(e) => setName(clean(e.target.value))}
+              onKeyDown={(e) => e.key === "Enter" && save()} placeholder={s.remote ? "node2" : "its host name"} />
+            <small>{s.remote
+              ? "Services that run there follow the new name in every revision; nothing moves or redeploys. A stack file (passify.json) that names it needs the new name too."
+              : "How the main server is shown. Empty: its host name."}</small></label>
+          {err && <div className="error-box">{err}</div>}
+        </Dialog>
+      )}
+    </>
   );
 }
 

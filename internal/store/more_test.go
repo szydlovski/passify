@@ -196,10 +196,10 @@ func TestRemoteServers(t *testing.T) {
 	if err := st.SetServerMesh(ctx, "srv_nope", m); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("mesh of unknown server: %v", err)
 	}
-	if err := st.RenameServer(ctx, b.ID, "c"); !errors.Is(err, ErrConflict) {
+	if _, err := st.RenameServer(ctx, b.ID, "c"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("rename onto a taken name: %v", err)
 	}
-	if err := st.RenameServer(ctx, b.ID, "bee"); err != nil {
+	if _, err := st.RenameServer(ctx, b.ID, "bee"); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.TouchServer(ctx, b.ID, nil); err != nil {
@@ -396,5 +396,42 @@ func TestMetricsMigrateFromV03(t *testing.T) {
 	got, err := st2.Metrics(context.Background(), "local", 15, time.Unix(0, 0), time.Unix(1_800_000_000, 0))
 	if err != nil || len(got) != 1 || !json.Valid(got[0]) || !strings.Contains(string(got[0]), "old") {
 		t.Fatalf("migrated metrics = %s, %v", got, err)
+	}
+}
+
+func TestRenameServerKeepsSpecs(t *testing.T) {
+	st, _ := open(t)
+	ctx := context.Background()
+	_, envID := project(t, st)
+	srv, err := st.CreateServer(ctx, "node2", "hash-n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err := st.CreateService(ctx, envID, "web", "you", &spec.Service{Kind: spec.KindApp, Image: "nginx", Server: "node2", Env: map[string]string{"K": "v"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateSpec(ctx, web.ID, 1, "you", &spec.Service{Kind: spec.KindApp, Image: "nginx:2", Server: "node2"}); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := st.CreateService(ctx, envID, "api", "you", &spec.Service{Kind: spec.KindApp, Image: "nginx", Server: "node22"})
+	n, err := st.RenameServer(ctx, srv.ID, "edge")
+	if err != nil || n != 1 {
+		t.Fatalf("renamed %d, %v", n, err)
+	}
+	for rev := 1; rev <= 2; rev++ {
+		sp, err := st.Spec(ctx, web.ID, rev)
+		if err != nil || sp.Server != "edge" {
+			t.Fatalf("r%d: %+v %v", rev, sp, err)
+		}
+	}
+	if sp, _ := st.Spec(ctx, web.ID, 1); sp.Env["K"] != "v" {
+		t.Error("the rest of the spec changed")
+	}
+	if sp, _ := st.Spec(ctx, other.ID, 1); sp.Server != "node22" {
+		t.Errorf("another server's name changed: %s", sp.Server)
+	}
+	if _, err := st.RenameServer(ctx, "srv_nope", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: %v", err)
 	}
 }

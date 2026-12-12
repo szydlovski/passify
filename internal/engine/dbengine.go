@@ -142,8 +142,10 @@ func (e *Engine) ensureMongoDatabases(ctx context.Context, rep *ops.Reporter, ct
 // custom format for Postgres, SQL text for MySQL/MariaDB, a gzipped
 // mongodump archive for MongoDB.
 func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, w io.Writer) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}
@@ -183,8 +185,10 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 // whole, a MySQL dump ends with its "Dump completed" line, a MongoDB
 // archive is whole gzip around mongodump's archive header.
 func (e *Engine) VerifyDatabaseDump(ctx context.Context, serviceID string, d *spec.DB, r io.Reader) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}
@@ -245,8 +249,10 @@ func verifyMongoDump(r io.Reader) error {
 // RestoreDatabase loads a dump into db. With create, db must not exist yet
 // and is created first; otherwise its tables are replaced.
 func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.DB, db string, create bool, r io.Reader, log io.Writer) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}

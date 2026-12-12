@@ -157,7 +157,7 @@ export interface ActivityItem {
   serviceId: string; service: string; environment: string; revision: number; actor: string; createdAt: string;
   created: boolean; summary: string; changes: Change[]; deployed: boolean; kind?: "service" | "variables";
 }
-export interface Plan { changes: Change[]; effect: "none" | "routes" | "redeploy" | "rebuild"; summary: string }
+export interface Plan { changes: Change[]; effect: "none" | "routes" | "redeploy" | "rebuild"; summary: string; warnings?: string[] }
 export interface Route { host: string; paths?: string[]; upstream: string; tls: boolean; serviceId: string; stopped?: boolean }
 export interface Revision { revision: number; actor: string; createdAt: string; image?: string; instant?: boolean }
 // A successful deploy and what it put live; instant: its build is still on
@@ -521,6 +521,8 @@ export const api = {
   addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string; install: string }>("POST", "/servers", { name }),
   setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),
   removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
+  renameServer: (id: string, name: string) =>
+    call<{ id: string; name: string; services: number; warning?: string }>("PATCH", `/servers/${encodeURIComponent(id)}`, { name }),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),
   traffic: (id: string, range: string) => call<TrafficReport>("GET", `/services/${encodeURIComponent(id)}/traffic?range=${range}`),
   projectTraffic: (ref: string, range: string, env?: string) =>
