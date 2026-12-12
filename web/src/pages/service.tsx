@@ -1242,12 +1242,13 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
                 <option value="">Auto: Dockerfile if there is one, else Railpack</option>
                 <option value="dockerfile">Dockerfile</option>
                 <option value="railpack">Railpack (no Dockerfile needed)</option>
+                {s.kind === "static" && <option value="none">None: publish the files as they are</option>}
               </select></label>
             <label className="field" style={{ flex: "1 1 160px" }}><span>Root directory</span>
               <input className="input mono" value={d.build?.context ?? ""} placeholder="." onChange={(ev) => setBuild({ context: ev.target.value || undefined })} />
               <small>{d.build?.builder === "dockerfile" ? "The build context." : "Where the app lives, for monorepos."}</small></label>
           </div>
-          {d.build?.builder !== "railpack" && (
+          {d.build?.builder !== "railpack" && d.build?.builder !== "none" && (
             <div className="row" style={{ flexWrap: "wrap" }}>
               <label className="field" style={{ flex: "2 1 200px" }}><span>Dockerfile</span>
                 <input className="input mono" value={d.build?.dockerfile ?? ""} placeholder="Dockerfile" onChange={(ev) => setBuild({ dockerfile: ev.target.value || undefined })} /></label>
@@ -1255,7 +1256,7 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
                 <input className="input mono" value={d.build?.target ?? ""} placeholder="—" onChange={(ev) => setBuild({ target: ev.target.value || undefined })} /></label>
             </div>
           )}
-          {d.build?.builder !== "dockerfile" && (
+          {d.build?.builder !== "dockerfile" && d.build?.builder !== "none" && (
             <div className="row" style={{ flexWrap: "wrap" }}>
               <label className="field" style={{ flex: "1 1 200px" }}><span>Build command (optional)</span>
                 <input className="input mono" value={d.build?.command ?? ""} placeholder="detected, e.g. npm run build" onChange={(ev) => setBuild({ command: ev.target.value || undefined })} /></label>
@@ -1265,7 +1266,7 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
               )}
             </div>
           )}
-          {d.build?.builder !== "dockerfile" && (
+          {d.build?.builder !== "dockerfile" && d.build?.builder !== "none" && (
             <small className="muted" style={{ fontSize: 12 }}>
               Railpack detects the language and versions; set <span className="mono">RAILPACK_*</span> variables or add a <span className="mono">railpack.json</span> to change them.
               {s.kind === "app" && <> The app gets <span className="mono">PORT</span> set to its domain's port.</>}

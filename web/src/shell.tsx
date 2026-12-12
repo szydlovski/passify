@@ -7,16 +7,17 @@ import { Icon, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 import { SearchPalette, useSearchShortcut } from "./search";
 
-// Four views; domains, agents and every set-once switch live in Settings.
+// Five views; domains, agents and every set-once switch live in Settings.
 const views = [
   { to: "/", label: "Overview", icon: "overview", end: true },
   { to: "/projects", label: "Projects", icon: "projects" },
   { to: "/activity", label: "Activity", icon: "activity" },
   { to: "/backups", label: "Backups", icon: "backups" },
+  { to: "/drop", label: "Drop", icon: "drop" },
 ];
 
-// The phone tab bar has the same four; servers and settings are in the
-// drawer behind "More".
+// The phone tab bar has the first four; Drop, servers and settings are in
+// the drawer behind "More".
 const tabs = ["/", "/projects", "/activity", "/backups"];
 
 export function Shell() {

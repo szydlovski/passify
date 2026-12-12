@@ -28,6 +28,7 @@ const paths: Record<string, string> = {
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  drop: "M12 3v10M8 9l4 4 4-4M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M4 13h4l1 3h6l1-3h4",
   palette: "M12 3a9 9 0 0 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.9-.6-1.2-.6-2 0-.9.7-1.6 1.6-1.6H17a4 4 0 0 0 4-4c0-4.9-4-8.8-9-8.8zM7.5 12h.01M9.5 7.5h.01M14.5 7.5h.01M17 11h.01",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   "bell-off": "M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l2 2H4l2-2M10 20a2 2 0 0 0 4 0M3 3l18 18",
@@ -217,6 +218,8 @@ export function sourceLine(s: Service): string {
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
   const how = sp.build?.builder === "railpack" ? "Railpack" : sp.build?.builder === "dockerfile" ? "Dockerfile" : "Git";
   const from = (g: { repo: string; branch: string }) => g.repo.startsWith("upload:") ? `uploaded folder ${g.repo.slice(7, 14)}` : `${repoName(g.repo)}@${g.branch}`;
+  if (sp.kind === "static" && sp.build?.builder === "none" && sp.git?.repo.startsWith("upload:"))
+    return sp.git.repo === "upload:waiting" ? "Dropped files · waiting for a folder" : `Dropped files · ${sp.git.repo.slice(7, 14)}`;
   if (sp.kind === "static") return `Static site · ${sp.git ? from(sp.git) : ""}`;
   const worker = (sp.domains ?? []).length ? "" : "Worker · ";
   if (sp.git) return `${worker}${how === "Git" && sp.git.repo.startsWith("upload:") ? "Folder" : how} · ${from(sp.git)}`;

@@ -181,6 +181,19 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 		return meta, e.extractDir(ctx, tag, src, out)
 	}
 
+	if b.Builder == spec.BuilderNone {
+		from := appDir
+		if o := st.Output; o != "" && o != "." {
+			from = filepath.Join(appDir, filepath.FromSlash(o))
+		}
+		rep.Logf("no build: publishing the files as they are")
+		meta.SPA = st.SPA != nil && *st.SPA
+		if err := copyTree(from, out); err != nil {
+			return meta, err
+		}
+		dropStackFiles(out)
+		return meta, nil
+	}
 	if (st.Output == "" || st.Output == ".") && plainFiles(appDir) {
 		rep.Logf("plain files: nothing to build, publishing ./")
 		meta.SPA = st.SPA != nil && *st.SPA

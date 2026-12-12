@@ -41,6 +41,12 @@ passify up
 
 Passify's own `passify.json` and `.passifyignore` are left out of the published files. Without a `passify.json`, `passify up` creates one service for the folder; add its domain afterwards with `passify domains add acme.production.dist www.acme.com`.
 
+## Drop
+
+The panel's **Drop** page is the quickest way to put a folder online: drag a folder or a `.zip` onto it (or pick one, on a phone) and it's live at its generated address, `<name>-production-drops.<platform domain>`. Nothing is built: the files are published exactly as they are, even if there's a `package.json`. A single top folder is unwrapped, so the folder's own `index.html` becomes the home page, and a lone `.html` file becomes `index.html`.
+
+Each drop is a static service in the `drops` project with `"build": {"builder": "none"}`. Drop a folder onto a site in the list (or use **Update**) to replace its files; earlier versions stay available for rollback. Add a custom domain or rename it from its service page like any other site.
+
 ## Rollback
 
 Passify keeps the last five builds of each site. Rolling back only points the proxy at an earlier build, so it takes a moment.
