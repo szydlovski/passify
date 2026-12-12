@@ -201,6 +201,9 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		}
 	}
 	fields := slices.Sorted(maps.Keys(file))
+	if err := noHostMounts(file["volumes"]); err != nil {
+		return nil, nil, err
+	}
 	// Image and Git exclude each other: whichever the file names wins.
 	if _, ok := file["image"]; ok {
 		delete(base, "git")
@@ -234,6 +237,9 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		return nil, nil, err
 	}
 	sp.Upgrade()
+	if cur != nil {
+		sp.Volumes = keepHostMounts(cur.Volumes, sp.Volumes)
+	}
 	if sp.Kind == "" {
 		sp.Kind = inferKind(&sp)
 	}
@@ -282,6 +288,41 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		sp.Domains = dedupeDomains(ds)
 	}
 	return &sp, fields, nil
+}
+
+// noHostMounts refuses host paths in a file's volumes. The file comes from
+// a repository, and a push or a pull request's preview applies it: a host
+// mount (the Docker socket, /) would give whoever can push a branch root
+// on the server. Host mounts are added in the panel or the API instead.
+func noHostMounts(raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	var vols []spec.Volume
+	if err := json.Unmarshal(raw, &vols); err != nil {
+		return fmt.Errorf("volumes: %w", err)
+	}
+	for i, v := range vols {
+		if v.Source != "" {
+			return fmt.Errorf("volumes[%d]: a stack file can't mount a host path (%s); add it to the service in the panel", i, v.Source)
+		}
+	}
+	return nil
+}
+
+// keepHostMounts keeps the host mounts set in the panel when a file names
+// the service's volumes, which it can't do itself.
+func keepHostMounts(cur, next []spec.Volume) []spec.Volume {
+	taken := map[string]bool{}
+	for _, v := range next {
+		taken[v.Target] = true
+	}
+	for _, v := range cur {
+		if v.Source != "" && !taken[v.Target] && !slices.Contains(next, v) {
+			next = append(next, v)
+		}
+	}
+	return next
 }
 
 // dedupeDomains drops a domain that routes the same host and paths as an
@@ -448,6 +489,16 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 				sp.Build = nil
 			}
 		}
+		var vols []spec.Volume
+		for _, v := range sp.Volumes {
+			if v.Source != "" {
+				// A file can't carry host mounts (see noHostMounts).
+				notes = append(notes, fmt.Sprintf("%s: the host mount %s stays in Passify", n.Name, v.Source))
+				continue
+			}
+			vols = append(vols, v)
+		}
+		sp.Volumes = vols
 		for i := range sp.Ports {
 			// Server ports belong to this server; another picks its own.
 			sp.Ports[i].Public, sp.Ports[i].Public6 = 0, 0

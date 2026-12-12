@@ -89,7 +89,7 @@ export interface Preview {
 export interface PreviewSettings {
   enabled: boolean; base: string; database: "empty" | "backup"; seedService?: string; seedCommand?: string;
   ttlHours: number; max: number; sleepMinutes: number; protection: "signin" | "password" | "none"; password?: string;
-  overrides?: Record<string, string>;
+  secrets?: "omit" | "copy"; overrides?: Record<string, string>;
 }
 export interface PreviewService { id: string; name: string; kind: string; state: string; urls?: string[]; built: boolean; activeOperationId?: string; image?: string; branch?: string }
 export interface Previews {

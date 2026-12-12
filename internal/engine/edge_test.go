@@ -3,11 +3,11 @@ package engine
 import (
 	"testing"
 
-	"passify/internal/spec"
-	"passify/internal/store"
-
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
+
+	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 func summary(id string, onEdge bool, labels map[string]string) container.Summary {

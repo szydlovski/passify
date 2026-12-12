@@ -153,3 +153,28 @@ func TestBuiltIn(t *testing.T) {
 		}
 	}
 }
+
+func TestFileCantMountHostPaths(t *testing.T) {
+	for _, raw := range []string{
+		`{"image":"x","volumes":[{"source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]}`,
+		`{"image":"x","volumes":[{"name":"data","target":"/data"},{"source":"/","target":"/host"}]}`,
+	} {
+		if _, _, err := Overlay(nil, json.RawMessage(raw), Source{}, nil); err == nil || !strings.Contains(err.Error(), "host path") {
+			t.Errorf("%s: got %v, want a host path refusal", raw, err)
+		}
+	}
+	// A mount added in the panel survives a file that names other volumes.
+	cur := &spec.Service{Kind: spec.KindApp, Image: "x", Volumes: []spec.Volume{{Source: "/srv/media", Target: "/media"}}}
+	sp, _, err := Overlay(cur, json.RawMessage(`{"volumes":[{"name":"data","target":"/data"}]}`), Source{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.Volumes) != 2 || sp.Volumes[1].Source != "/srv/media" {
+		t.Fatalf("volumes = %+v", sp.Volumes)
+	}
+	// And export leaves it out, so the file can be applied again.
+	f, notes := Export("p", []Named{{Name: "web", Spec: sp}}, nil)
+	if strings.Contains(string(f.Services["web"]), "/srv/media") || len(notes) == 0 {
+		t.Fatalf("export: %s %v", f.Services["web"], notes)
+	}
+}

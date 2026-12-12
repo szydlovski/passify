@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"passify/internal/proxy"
 	"passify/internal/spec"
 	"passify/internal/store"
-
-	"github.com/moby/moby/client"
 )
 
 // TestE2ECaddyAdminIsPrivate: Caddy's admin API can rewrite every route,

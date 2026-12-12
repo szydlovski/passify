@@ -32,6 +32,9 @@ type cloneOptions struct {
 	// Prepare adjusts each copied spec (previews: branch or base image).
 	Prepare func(base store.Service, sp *spec.Service)
 	Actor   string
+	// OmitSecrets leaves values that look secret out of the copy (see
+	// looksSecret): a pull request's code runs in a preview.
+	OmitSecrets bool
 }
 
 // cloneResult says what a clone did.
@@ -164,6 +167,9 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 	}
 	vars := map[string]string{}
 	for k, v := range ev.Vars {
+		if opt.OmitSecrets && looksSecret(k, v) {
+			continue
+		}
 		vars[k] = rewriteHosts(v, res.Hosts)
 	}
 	for k, v := range opt.Overrides {
@@ -181,7 +187,7 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 
 	// Services.
 	for _, b := range svcs {
-		sp := previewSpec(b, res.Hosts, opt.Preview, opt.Prepare)
+		sp := previewSpec(b, res.Hosts, opt.Preview, opt.Prepare, opt.OmitSecrets, opt.Overrides)
 		if err := validSpec(sp, b.Name); err != nil {
 			return fail(fmt.Errorf("%s: %w", b.Name, err))
 		}

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"passify/internal/proxy"
 	"passify/internal/store"
 )
@@ -232,7 +234,7 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request, ph previewH
 			return
 		}
 		cfg, err := s.previewSettings(r.Context(), ph.projectID)
-		if err == nil && cfg.Password != "" && subtle.ConstantTimeCompare([]byte(r.PostFormValue("password")), []byte(cfg.Password)) == 1 {
+		if err == nil && cfg.passwordOK(r.PostFormValue("password")) {
 			s.limit.record(key, true)
 			s.setPreviewCookie(w, ph.envID)
 			http.Redirect(w, r, ret, http.StatusSeeOther)
@@ -366,4 +368,13 @@ func (s *Server) validPreviewCookie(r *http.Request, envID string) bool {
 	id, expS, _ := strings.Cut(string(payload), "|")
 	exp, err := strconv.ParseInt(expS, 10, 64)
 	return err == nil && id == envID && time.Now().Unix() < exp
+}
+
+// passwordOK checks a visitor's preview password against the stored hash
+// (or the plain password settings from before 1.0.4 kept).
+func (c PreviewSettings) passwordOK(got string) bool {
+	if c.PasswordHash != "" {
+		return bcrypt.CompareHashAndPassword([]byte(c.PasswordHash), []byte(got)) == nil
+	}
+	return c.Password != "" && subtle.ConstantTimeCompare([]byte(got), []byte(c.Password)) == 1
 }

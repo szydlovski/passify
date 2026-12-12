@@ -253,10 +253,15 @@ function PreviewSettingsForm({ project, v, envs, services, onDone }: {
               placeholder={v.passwordSet ? "Unchanged" : "At least 8 characters"} onChange={(e) => set({ password: e.target.value })} /></label>
         )}
       </div>
+      <label className="field"><span>Secrets of {c.base}</span>
+        <select className="select" value={c.secrets ?? "omit"} onChange={(e) => set({ secrets: e.target.value as PreviewSettings["secrets"] })}>
+          <option value="omit">Left out: set preview values below</option>
+          <option value="copy">Copied into every preview</option>
+        </select></label>
       <div>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Variable overrides</div>
         <EnvEditor value={c.overrides ?? {}} onChange={(overrides) => set({ overrides })}
-          note={"Shared variables set differently in previews. Values can use ${{preview.url}}, ${{preview.host}}, ${{preview.number}} and ${{preview.branch}}; an empty value drops the variable. Addresses of " + c.base + " in copied variables already point at the preview."} />
+          note={"Shared variables set differently in previews. Values can use ${{preview.url}}, ${{preview.host}}, ${{preview.number}} and ${{preview.branch}}; an empty value drops the variable. With secrets left out, a value here also fills a service variable of the same name. Addresses of " + c.base + " in copied variables already point at the preview."} />
       </div>
       <div style={{ display: "flex", gap: 8 }}>
         <button type="button" className="btn primary" disabled={saving} onClick={save}>{saving ? <><span className="spinner" /> Saving…</> : "Save"}</button>

@@ -3,12 +3,12 @@ package engine
 import (
 	"context"
 
-	"passify/internal/spec"
-	"passify/internal/store"
-
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+
+	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 // The edge network is shared by every project: the proxy reaches services
