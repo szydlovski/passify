@@ -126,15 +126,15 @@ func TestPeerOf(t *testing.T) {
 	f, st := newFleet(t)
 	ctx := context.Background()
 	s, _ := st.CreateServer(ctx, "edge-1", "hash")
-	if _, ok := peerOf(withInfo(t, st, s, &mesh.Info{}), false); ok {
+	if _, ok := peerOf(withInfo(t, st, s, &mesh.Info{}), false, false, nil); ok {
 		t.Fatal("server without a public key is a peer")
 	}
 	s = withInfo(t, st, s, &mesh.Info{PublicKey: "pk", IPv4: []string{"203.0.113.9"}, IPv6: []string{"2001:db8::9"}})
-	p, ok := peerOf(s, false)
+	p, ok := peerOf(s, false, false, nil)
 	if !ok || p.PublicKey != "pk" || p.Endpoint != "203.0.113.9:51820" || p.AllowedIPs[0] != "10.209.1.0/24" {
 		t.Fatalf("peer = %+v", p)
 	}
-	if p, _ := peerOf(s, true); p.Endpoint != "[2001:db8::9]:51820" {
+	if p, _ := peerOf(s, true, false, nil); p.Endpoint != "[2001:db8::9]:51820" {
 		t.Fatalf("from IPv6: %s", p.Endpoint)
 	}
 	if v4, v6 := Endpoints(s); v4 == "" || v6 == "" {
