@@ -135,10 +135,13 @@ func TestPushDevices(t *testing.T) {
 		t.Fatalf("claims %v", claims)
 	}
 	pub, _ := b64u.DecodeString(pubKey)
-	x, y := elliptic.Unmarshal(elliptic.P256(), pub)
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+	if err != nil {
+		t.Fatalf("VAPID public key: %v", err)
+	}
 	sig, _ := b64u.DecodeString(parts[2])
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if !ecdsa.Verify(&ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+	if !ecdsa.Verify(key, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 		t.Fatal("VAPID signature does not verify")
 	}
 	if strings.Contains(string(svc.bodies[0]), "Passify test") {

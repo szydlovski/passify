@@ -13,8 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"passify/internal/brand"
-	"passify/internal/fleet"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -25,8 +23,10 @@ import (
 	"passify/internal/alert"
 	"passify/internal/api"
 	"passify/internal/backup"
+	"passify/internal/brand"
 	"passify/internal/dns"
 	"passify/internal/engine"
+	"passify/internal/fleet"
 	"passify/internal/github"
 	"passify/internal/mcp"
 	"passify/internal/metrics"
@@ -159,9 +159,9 @@ func run(log *slog.Logger) error {
 	pcfg := proxy.Config{
 		AdminSocket: proxy.AdminSocketPath(adminDir),
 		AdminURL:    adminURL,
-		HTTPPort:  envInt("PASSIFY_HTTP_PORT", 80),
-		HTTPSPort: envInt("PASSIFY_HTTPS_PORT", 443),
-		ACMEEmail: os.Getenv("PASSIFY_ACME_EMAIL"),
+		HTTPPort:    envInt("PASSIFY_HTTP_PORT", 80),
+		HTTPSPort:   envInt("PASSIFY_HTTPS_PORT", 443),
+		ACMEEmail:   os.Getenv("PASSIFY_ACME_EMAIL"),
 	}
 	caddy := proxy.New(pcfg)
 	gh := github.New(st)

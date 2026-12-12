@@ -16,12 +16,11 @@ import (
 
 // fakeAPI records requests and answers a tiny slice of Passify's API.
 type fakeAPI struct {
-	mu       sync.Mutex
-	reqs     []string          // "METHOD path?query"
-	bodies   map[string]string // last body per "METHOD path"
-	actors   []string
-	opPolls  int
-	failAuth bool
+	mu      sync.Mutex
+	reqs    []string          // "METHOD path?query"
+	bodies  map[string]string // last body per "METHOD path"
+	actors  []string
+	opPolls int
 }
 
 const svcJSON = `{"id":"svc_1","project":"demos","environment":"production","name":"redis","kind":"app",

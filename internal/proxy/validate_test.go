@@ -102,7 +102,7 @@ func TestCaddyForwardAuthLive(t *testing.T) {
 				w.WriteHeader(204)
 				return
 			}
-			http.Redirect(w, r, "/__passify/auth?return="+r.Header.Get("X-Forwarded-Uri"), 302)
+			http.Redirect(w, r, "/__passify/auth?return="+r.Header.Get("X-Forwarded-Uri"), http.StatusFound)
 		default:
 			w.WriteHeader(503)
 			fmt.Fprint(w, "waking "+r.Host)

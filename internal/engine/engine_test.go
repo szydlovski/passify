@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
+
 	"passify/internal/proxy"
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
-
-	"github.com/moby/moby/api/types/container"
 )
 
 // testEngine is an engine without Docker: enough for everything that only

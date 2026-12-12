@@ -66,15 +66,6 @@ func (ps PortSettings) External(port int) int {
 	return port
 }
 
-func (ps PortSettings) inPool(port int) bool {
-	for _, r := range ps.IPv4 {
-		if port >= r.From && port <= r.To {
-			return true
-		}
-	}
-	return false
-}
-
 // reserved are ports Passify itself listens on.
 func (e *Engine) reserved() map[int]string {
 	out := map[int]string{
