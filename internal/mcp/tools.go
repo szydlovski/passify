@@ -15,7 +15,7 @@ import (
 )
 
 // Version is reported to MCP clients.
-const Version = "1.0.3"
+const Version = "1.1.0"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, static sites from Git, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
 Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way (or build.builder none: the files published as they are, as the panel's Drop page does) and its files are served by the proxy, no container; rollback to a build still on the server is instant. A static site with no domains answers at its generated platform address (see urls in overview).
