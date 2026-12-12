@@ -15,10 +15,10 @@ import (
 )
 
 // Version is reported to MCP clients.
-const Version = "1.0.2"
+const Version = "1.0.3"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, static sites from Git, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
-Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way and its files are served by the proxy, no container; rollback to a build still on the server is instant.
+Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way and its files are served by the proxy, no container; rollback to a build still on the server is instant. A static site with no domains answers at its generated platform address (see urls in overview).
 Workers are apps without domains. Apps can also have preDeploy (a sh -c command run once per deploy in the new image before it gets traffic, e.g. migrations), cron ([{name, schedule:"*/15 * * * *" or @daily, command, timeout?}] run in one-off containers of the deployed image), ports ([{port, public?, public6?}] raw TCP published on the server; public 0 lets Passify pick one) and limits ({cpus:0.5, memory:512} MiB). Cron and port changes apply without a restart. server ("name" from servers.list; empty = the main server) runs an app, worker, database or bucket on another server joined over the WireGuard mesh; the main server still builds images and serves every domain, and services in one environment reach each other by name across servers. A service with volumes or a database can't change server by a spec edit (back up, recreate there, restore).
 A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garage); other services use ${{files.endpoint}}, .bucket, .accessKeyId, .secretAccessKey, .region; a domain on port 3900 exposes the S3 API, on 3902 the files publicly.
 Start with overview: it says which Passify version runs here; features newer than that version are missing, so don't rely on them.
