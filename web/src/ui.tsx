@@ -254,20 +254,22 @@ const stepLook: Record<Step["state"], { mark: string; bg: string; fg: string; te
   skipped: { mark: "–", bg: "var(--surface-3)", fg: "var(--muted)", text: "var(--faint)" },
 };
 
+// Steps lays an operation's steps out left to right, joined by a line that
+// fills in as they finish; on a phone it falls back to a list.
 export function Steps({ op }: { op: Operation }) {
   useTick(1000);
   return (
-    <ol className="steps">
+    <ol className="op-steps">
       {op.steps.map((st, i) => {
         const l = stepLook[st.state];
         return (
-          <li key={i} style={{ color: l.text }}>
+          <li key={i} className={`st-${st.state}`} style={{ color: l.text }}>
             <span className="step-mark" style={{ background: l.bg, color: l.fg }}>
               {st.state === "running" ? <span className="spinner" style={{ width: 10, height: 10 }} /> : l.mark}
             </span>
-            {st.name}
-            <span className="mono faint" style={{ marginLeft: "auto", fontSize: 11 }}>
-              {st.startedAt && st.state !== "pending" ? duration(st.startedAt, st.finishedAt) : ""}
+            <span className="step-name">{st.name}</span>
+            <span className="step-time mono faint">
+              {st.startedAt && st.state !== "pending" ? duration(st.startedAt, st.finishedAt) : "\u00a0"}
             </span>
           </li>
         );
