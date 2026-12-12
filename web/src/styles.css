@@ -415,7 +415,7 @@ a.project-card:hover { border-color: var(--line-2); background: var(--surface-2)
 .lvl.debug { background: var(--surface-3); color: var(--muted); }
 .src { flex: 0 0 auto; }
 .src.c0 { color: var(--accent); } .src.c1 { color: var(--ok); } .src.c2 { color: var(--violet); } .src.c3 { color: var(--warn); }
-.row > .icon-btn, .row > .check { flex: 0 0 auto; }
+.row > .icon-btn, .row > .check, .row > .btn, .row > div:has(> .btn:only-child) { flex: 0 0 auto; }
 .tabs { scrollbar-width: none; gap: calc(20px * var(--d)); }
 .tabs::-webkit-scrollbar { display: none; }
 .spark-peak { top: -22px; }

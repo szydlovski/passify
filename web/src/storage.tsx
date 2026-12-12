@@ -126,7 +126,7 @@ export function StorageField({ value, onChange }: { value: string; onChange: (id
         <option value="">Nowhere else</option>
         {ls.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
       </select>
-      <small>{ls.length ? <>Locations are managed in <Link to="/settings/integrations">Settings → Integrations</Link>.</> : <>No storage yet: <Link to="/settings/integrations">add a location</Link>.</>}</small>
+      <small>{ls.length ? <>Locations are managed in <Link to="/settings/backups">Settings → Backups</Link>.</> : <>No storage yet: <Link to="/settings/backups">add a location</Link>.</>}</small>
     </label>
   );
 }

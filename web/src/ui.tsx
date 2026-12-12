@@ -306,12 +306,18 @@ export function OpProgress({ op }: { op: Operation }) {
   );
 }
 
+// useWho shows the signed-in person as "you" in lists of who did what.
+export function useWho() {
+  const s = useQuery({ queryKey: ["session"], queryFn: api.session, staleTime: 60_000 }).data;
+  return (actor: string) => (s?.user && actor === s.user ? "you" : actor);
+}
+
 export function OpCard({ op, title }: { op: Operation; title?: string }) {
+  const who = useWho();
   return (
     <div className="card card-pad">
       <div className="card-head">
-        <div className="card-title">{title ?? opTitle(op)}</div>
-        <span className="mono faint" style={{ fontSize: 11 }}>{op.id}</span>
+        <div className="card-title" title={op.id}>{title ?? opTitle(op)}</div>
       </div>
       <Steps op={op} />
       {op.error && (
@@ -320,7 +326,7 @@ export function OpCard({ op, title }: { op: Operation; title?: string }) {
         </div>
       )}
       <div className="faint" style={{ fontSize: 12 }}>
-        {op.actor} · {ago(op.createdAt)}
+        {who(op.actor)} · {ago(op.createdAt)}
       </div>
     </div>
   );
@@ -329,6 +335,7 @@ export function OpCard({ op, title }: { op: Operation; title?: string }) {
 export function OpRow({ op, showTarget }: { op: Operation; showTarget?: boolean }) {
   const [p, e, s] = op.target.split(".");
   const to = s ? `/p/${p}/${e}/${s}/deployments?op=${op.id}` : "#";
+  const who = useWho();
   return (
     <Link to={to} className="op-row">
       <div className="top">
@@ -339,7 +346,7 @@ export function OpRow({ op, showTarget }: { op: Operation; showTarget?: boolean 
         <OpState op={op} />
       </div>
       <div className="meta">
-        {op.id} · {op.actor} · {ago(op.createdAt)}
+        {who(op.actor)} · {ago(op.createdAt)}
       </div>
     </Link>
   );

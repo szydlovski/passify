@@ -6,19 +6,17 @@ import { useLiveEvents } from "./live";
 import { Icon, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 
+// Four views; domains, agents and every set-once switch live in Settings.
 const views = [
   { to: "/", label: "Overview", icon: "overview", end: true },
   { to: "/projects", label: "Projects", icon: "projects" },
-  { to: "/deployments", label: "Deployments", icon: "deployments" },
-  { to: "/domains", label: "Domains", icon: "domains" },
-  { to: "/databases", label: "Databases", icon: "databases" },
+  { to: "/activity", label: "Activity", icon: "activity" },
   { to: "/backups", label: "Backups", icon: "backups" },
-  { to: "/agents", label: "Agents", icon: "agents" },
 ];
 
-// The phone tab bar keeps the four views people open most; everything else
-// is one tap away in the drawer behind "More".
-const tabs = ["/", "/projects", "/deployments", "/backups"];
+// The phone tab bar has the same four; servers and settings are in the
+// drawer behind "More".
+const tabs = ["/", "/projects", "/activity", "/backups"];
 
 export function Shell() {
   const conn = useLiveEvents();
@@ -26,7 +24,6 @@ export function Shell() {
   const loc = useLocation();
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const routes = useQuery({ queryKey: ["routes"], queryFn: api.routes });
   const release = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false });
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, refetchInterval: 30_000 });
 
@@ -34,9 +31,7 @@ export function Shell() {
   const live = svcs.filter((s) => s.activeOperationId).length;
   const counts: Record<string, { text: string; live?: boolean } | undefined> = {
     "/projects": projects.data ? { text: String(projects.data.length) } : undefined,
-    "/deployments": live ? { text: `${live} live`, live: true } : undefined,
-    "/domains": routes.data ? { text: String(new Set(routes.data.map((r) => r.host)).size) } : undefined,
-    "/databases": { text: String(svcs.filter((s) => s.kind === "database").length) },
+    "/activity": live ? { text: `${live} live`, live: true } : undefined,
   };
   // The project tree lives under Projects, so keep that view lit inside it.
   const inProject = loc.pathname.startsWith("/p/");
@@ -116,8 +111,8 @@ export function Shell() {
         </nav>
 
         <nav className="nav" style={{ marginTop: "auto" }} aria-label="Settings">
-          {release.data?.available && servers.data?.[0] && (
-            <NavLink to={`/servers/${servers.data[0].id}`} className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
+          {release.data?.available && (
+            <NavLink to="/settings/servers" className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
               <Icon name="download" />
               <span>Update to {release.data.latest}</span>
             </NavLink>

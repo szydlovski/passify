@@ -71,7 +71,7 @@ export function TrafficView({ range, setRange, data, error, empty, title, bare }
   const perStep = range === "1h" ? "a minute" : range === "24h" ? "15 minutes" : range === "7d" ? "an hour" : "6 hours";
   const off = !data.enabled && (
     <div className="card card-pad muted" style={{ fontSize: 13 }}>
-      Traffic analytics are off, so new requests aren't counted. Turn them on in <Link to="/settings/server">Settings → Server</Link>.
+      Traffic analytics are off, so new requests aren't counted. Turn them on in <Link to="/settings/network">Settings → Network</Link>.
     </div>
   );
   if (t.requests === 0) {

@@ -14,6 +14,7 @@ export function markKeySaved() {
 // GetStarted is the first-run checklist on Overview. It stays until every step is done or it is hidden.
 export function GetStarted() {
   const [hidden, setHidden] = useState(() => localStorage.getItem(hiddenKey) === "1");
+  const [expanded, setExpanded] = useState(false);
   const github = useQuery({ queryKey: ["github"], queryFn: api.github, enabled: !hidden });
   const backups = useQuery({ queryKey: ["backups"], queryFn: api.backups, enabled: !hidden });
   const storage = useQuery({ queryKey: ["storage"], queryFn: api.storage, enabled: !hidden });
@@ -32,14 +33,14 @@ export function GetStarted() {
       title: "Add backup storage",
       desc: "An S3-compatible bucket, so backups leave this server.",
       done: storage.data.locations.length > 0 && !!backups.data.system.storage,
-      to: storage.data.locations.length > 0 ? "/backups" : "/settings/integrations",
+      to: "/settings/backups",
       action: storage.data.locations.length > 0 ? "Use it for backups" : "Add storage",
     },
     {
       title: "Save the backup key",
       desc: "Backups can't be opened without it. Keep it in your password manager.",
       done: localStorage.getItem(keySavedKey) === "1",
-      to: "/backups",
+      to: "/settings/backups",
       action: "Show key",
     },
     {
@@ -56,6 +57,22 @@ export function GetStarted() {
     localStorage.setItem(hiddenKey, "1");
     setHidden(true);
   };
+
+  // Once something is deployed the list folds to one line with the next step.
+  const next = steps.find((s) => !s.done)!;
+  if (steps[3].done && !expanded) {
+    return (
+      <div className="card card-pad" style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap", paddingTop: 12, paddingBottom: 12 }}>
+        <span style={{ fontWeight: 600 }}>Get started</span>
+        <span className="muted" style={{ fontSize: 13 }}>{steps.length - left} of {steps.length} done · next: {next.title.toLowerCase()}</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+          <Link to={next.to} className="btn sm">{next.action} →</Link>
+          <button type="button" className="btn sm" onClick={() => setExpanded(true)}>All steps</button>
+          <button type="button" className="btn sm" onClick={hide}>Hide</button>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>

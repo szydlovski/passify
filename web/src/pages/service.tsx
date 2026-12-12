@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, streamLogs, tailLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
-  repoName, sourceLine, StatusPill, Steps, useConfirm, Menu, type MenuItem, BusyPill, useServiceAction, Help, useDomainHref, useOperation, useTick, useToast,
+  repoName, sourceLine, StatusPill, Steps, useConfirm, Menu, type MenuItem, BusyPill, useServiceAction, Help, useWho, useDomainHref, useOperation, useTick, useToast,
   ENGINE, ENGINE_PORT,
 } from "../ui";
 import { versionOf } from "./project";
@@ -505,6 +505,7 @@ function DeploymentsTab({ s }: { s: Service }) {
   const op = useOperation(selected).data;
   const toast = useToast();
   const nav = useNavigate();
+  const who = useWho();
 
   if (ops.data?.length === 0) return <Empty title="No deployments yet" action={<DeployButton s={s} />} />;
 
@@ -517,7 +518,7 @@ function DeploymentsTab({ s }: { s: Service }) {
               <div className="card-head">
                 <div>
                   <div className="card-title">{opTitle(op)}</div>
-                  <div className="muted" style={{ fontSize: 13 }}>{op.actor} · {ago(op.createdAt)} · <OpState op={op} /></div>
+                  <div className="muted" style={{ fontSize: 13 }}>{who(op.actor)} · {ago(op.createdAt)} · <OpState op={op} /></div>
                 </div>
                 {op.state === "running" && (
                   <button type="button" className="btn sm danger" onClick={() => api.cancel(op.id).catch((e) => toast({ ...describeError(e), bad: true }))}>
@@ -539,7 +540,7 @@ function DeploymentsTab({ s }: { s: Service }) {
             <button key={o.id} type="button" className="op-row" style={{ textAlign: "left", cursor: "pointer", borderColor: o.id === selected ? "var(--line-2)" : undefined, background: o.id === selected ? "var(--surface-3)" : undefined }}
               onClick={() => setParams({ op: o.id })}>
               <div className="top"><span style={{ fontWeight: 500 }}>{opTitle(o)}</span><OpState op={o} /></div>
-              <div className="meta">{o.actor} · {ago(o.createdAt)}</div>
+              <div className="meta">{who(o.actor)} · {ago(o.createdAt)}</div>
             </button>
           ))}
         </div>
@@ -553,7 +554,7 @@ function DeploymentsTab({ s }: { s: Service }) {
                     r{d.revision}{d.commit && <span className="mono muted"> · {d.commit}</span>}{" "}
                     {d.live && <span className="pill ok" style={{ height: 20 }}>live</span>}
                   </div>
-                  <div className="meta">{d.actor} · {ago(d.createdAt)}</div>
+                  <div className="meta">{who(d.actor)} · {ago(d.createdAt)}</div>
                 </div>
                 {!d.live && (
                   <ActionButton label="Roll back" busyLabel="Rolling back" kind="rollback" variant="sm" service={s}
@@ -579,7 +580,7 @@ function DeploymentsTab({ s }: { s: Service }) {
                     r{r.revision}{" "}
                     {r.revision === revs.data!.deployed && <span className="pill ok" style={{ height: 20 }}>live</span>}
                   </div>
-                  <div className="meta">{r.actor} · {ago(r.createdAt)}</div>
+                  <div className="meta">{who(r.actor)} · {ago(r.createdAt)}</div>
                 </div>
                 {r.revision !== revs.data!.deployed && (
                   <ActionButton label="Roll back" busyLabel="Rolling back" kind="rollback" variant="sm" service={s}
@@ -775,7 +776,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="muted" style={{ fontSize: 13, maxWidth: 760, lineHeight: 1.55 }}>
         {s.kind === "static" ? "Each domain serves the site's files." : "Each domain sends its traffic to a port of this service."} Passify's proxy gets an HTTPS certificate from Let's Encrypt and renews it.
-        {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings/integrations">Settings</Link> and Passify also creates the DNS records.</>}
+        {dns && dns.connections.length > 0 ? " Domains in a connected Cloudflare zone get their DNS record from Passify too." : <> Connect Cloudflare in <Link to="/settings/network">Settings</Link> and Passify also creates the DNS records.</>}
       </div>
       {rows.length === 0 && (
         <Empty title="No domains" action={<div style={{ display: "flex", gap: 8 }}>
@@ -851,7 +852,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                       </>
                     ) : (
                       <>You manage this record: point <span className="mono">{host}</span> at this server{dns?.address.ipv4 ? <> (<span className="mono">{dns.address.ipv4}</span>)</> : ""}.{" "}
-                        {dns && dns.connections.length === 0 && <Link to="/settings/integrations">Connect Cloudflare</Link>}</>
+                        {dns && dns.connections.length === 0 && <Link to="/settings/network">Connect Cloudflare</Link>}</>
                     )}
                 </StatusLine>
                 <StatusLine icon="lock" title="Certificate">

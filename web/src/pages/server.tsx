@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import { ago, Crumbs, describeError, Empty, Sheet, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, describeError, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
 import type { MeshSettings, ServerInfo, SystemInfo } from "../api";
 import { startUpdating } from "../updating";
 import { ServerHistory } from "../serverMetrics";
@@ -42,8 +42,21 @@ export function ServerPage() {
       </div>
       {(s.remote || (servers.data?.length ?? 0) > 1) && <MeshCard s={s} />}
       <ServerHistory id={s.id} />
-      {!s.remote && <PassifyCard />}
-      {!s.remote && <OtherServers servers={servers.data!.slice(1)} />}
+      {!s.remote && (
+        <div className="muted" style={{ fontSize: 13 }}>Version, updates and other servers: <Link to="/settings/servers">Settings → Servers & updates</Link>.</div>
+      )}
+    </>
+  );
+}
+
+// ServersSettings is Settings → Servers & updates: which Passify runs here,
+// updating it, and the servers joined to it.
+export function ServersSettings() {
+  const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers });
+  return (
+    <>
+      <PassifyCard />
+      {servers.data && <OtherServers servers={servers.data.filter((x) => x.remote)} />}
     </>
   );
 }
@@ -191,7 +204,7 @@ function PassifyCard() {
   };
 
   return (
-    <div className="card card-pad" style={{ marginTop: 16 }}>
+    <div className="card card-pad">
       <div className="card-head">
         <div className="card-title">Passify</div>
         {i.canUpdate && (
@@ -210,7 +223,7 @@ function PassifyCard() {
         <div><dt>Proxy</dt><dd>Caddy <span className="muted">(passify-caddy)</span></dd></div>
         <div><dt>Cloudflare Tunnel</dt><dd>{tunnel.data?.enabled
           ? <>{tunnel.data.status ?? "unknown"} · <span className="muted">passify-cloudflared</span></>
-          : <Link to="/settings/integrations">off</Link>}</dd></div>
+          : <Link to="/settings/network">off</Link>}</dd></div>
         {u && <div><dt>Last update</dt><dd>
           <span className="mono">{u.from} → {u.to}</span> <span className={"pill " + (u.state === "done" ? "ok" : u.state === "restarting" ? "warn" : "bad")}>{u.state.replace("_", " ")}</span>
           <div className="muted" style={{ fontSize: 12 }}>{u.actor} · {ago(u.at)}{u.message ? ` · ${u.message}` : ""}</div>
@@ -231,8 +244,7 @@ function OtherServers({ servers }: { servers: ServerInfo[] }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Other servers</div>
-          <div className="muted" style={{ fontSize: 13 }}>Servers joined over a WireGuard mesh. Services run on them when their settings say so; this server still builds images and serves every domain.</div>
+          <div className="card-title">Other servers <Help>Servers joined over a WireGuard mesh. Services run on them when their settings say so; this server still builds images and serves every domain.</Help></div>
         </div>
         <button type="button" className="btn sm" onClick={() => setAdding(true)}>Add server</button>
       </div>

@@ -5,22 +5,32 @@ import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord
 import { Crumbs, describeError, Dialog, Icon, SectionLayout, useConfirm, useToast } from "../ui";
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
-import { StorageCard } from "../storage";
+import { BackupSettings } from "./backups";
+import { ServersSettings } from "./server";
+import { Domains } from "./domains";
+import { Agents } from "./agents";
 import { LogHistoryCard } from "../logHistory";
 import { PlatformDomainCard } from "../platform";
 import { AppearanceSection } from "../appearanceSettings";
 
+// Settings is the one home for everything set once. Sections follow what a
+// person is trying to do, not which subsystem holds the setting.
 const sections = [
+  { id: "general", label: "General", icon: "palette" },
+  { id: "access", label: "Access", icon: "lock" },
+  { id: "domains", label: "Domains", icon: "domains" },
+  { id: "network", label: "Network", icon: "cloud" },
+  { id: "backups", label: "Backups", icon: "backups" },
   { id: "integrations", label: "Integrations", icon: "plug" },
-  { id: "sign-in", label: "Sign-in", icon: "lock" },
   { id: "alerts", label: "Alerts", icon: "bell" },
-  { id: "server", label: "Server", icon: "server" },
-  { id: "appearance", label: "Appearance", icon: "palette" },
+  { id: "servers", label: "Servers & updates", icon: "server" },
 ] as const;
+// Section ids from before the regrouping, so old links keep working.
+const MOVED: Record<string, string> = { "sign-in": "access", server: "network", appearance: "general", agents: "access" };
 type SectionId = (typeof sections)[number]["id"];
 
 export function Settings() {
-  const { section = "integrations" } = useParams();
+  const { section = "general" } = useParams();
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
@@ -38,31 +48,37 @@ export function Settings() {
 
   // GitHub's setup URL is /settings/github; it lives under Integrations.
   if (section === "github") return <Navigate to={"/settings/integrations" + location.search} replace />;
+  if (MOVED[section]) return <Navigate to={`/settings/${MOVED[section]}${location.hash}`} replace />;
   const active = sections.find((x) => x.id === section);
   if (!active) return <Navigate to="/settings" replace />;
 
   const body: Record<SectionId, React.ReactNode> = {
-    integrations: <>
-      {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
-      {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
-      <DNSCard />
-      <TunnelCard />
-      <StorageCard />
-      <LogHistoryCard />
-    </>,
-    "sign-in": <>
+    general: <AppearanceSection />,
+    access: <>
       <SignInCard />
       <SessionsCard />
+      <Agents embedded />
     </>,
-    alerts: <NotificationsSection />,
-    appearance: <AppearanceSection />,
-    server: <>
+    domains: <>
+      <Domains embedded />
       <PanelDomainCard />
       <PlatformDomainCard />
+    </>,
+    network: <>
       <AddressCard />
+      <DNSCard />
+      <TunnelCard />
       <PortsSettingsCard />
       <TrafficSettingsCard />
     </>,
+    backups: <BackupSettings />,
+    integrations: <>
+      {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
+      {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
+      <LogHistoryCard />
+    </>,
+    alerts: <NotificationsSection />,
+    servers: <ServersSettings />,
   };
 
   return (

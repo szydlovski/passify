@@ -1,6 +1,6 @@
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, RouterProvider } from "react-router";
+import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./styles.css";
 import { Shell } from "./shell";
@@ -14,14 +14,11 @@ import { Projects } from "./pages/projects";
 import { ProjectPage } from "./pages/project";
 import { ServicePage } from "./pages/service";
 import { Deployments } from "./pages/deployments";
-import { Domains } from "./pages/domains";
 import { Backups } from "./pages/backups";
-import { Databases } from "./pages/databases";
 import { Later } from "./pages/later";
 import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
-import { Agents } from "./pages/agents";
 import { Consent } from "./pages/consent";
 
 const qc = new QueryClient({
@@ -39,6 +36,10 @@ function PreviewSignin() {
   return null;
 }
 
+function Moved({ to }: { to: string }) {
+  return <Navigate to={to + window.location.search} replace />;
+}
+
 const router = createBrowserRouter([
   { path: "/oauth/authorize", element: <Consent />, errorElement: <Crash /> },
   { path: "/preview-signin", element: <PreviewSignin />, errorElement: <Crash /> },
@@ -52,11 +53,13 @@ const router = createBrowserRouter([
       { path: "/p/:project/:env", element: <ProjectPage /> },
       { path: "/p/:project/:env/:service", element: <ServicePage /> },
       { path: "/p/:project/:env/:service/:tab", element: <ServicePage /> },
-      { path: "/deployments", element: <Deployments /> },
-      { path: "/domains", element: <Domains /> },
-      { path: "/databases", element: <Databases /> },
+      { path: "/activity", element: <Deployments /> },
       { path: "/backups", element: <Backups /> },
-      { path: "/agents", element: <Agents /> },
+      // Views that moved: old links and bookmarks still land somewhere useful.
+      { path: "/deployments", element: <Moved to="/activity" /> },
+      { path: "/domains", element: <Moved to="/settings/domains" /> },
+      { path: "/agents", element: <Moved to="/settings/access" /> },
+      { path: "/databases", element: <Moved to="/projects" /> },
       { path: "/servers/:id", element: <ServerPage /> },
       { path: "/settings", element: <Settings /> },
       { path: "/settings/:section", element: <Settings /> },

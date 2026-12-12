@@ -255,7 +255,7 @@ func run(log *slog.Logger) error {
 		_ = alerts.Send(ctx, alert.Alert{Kind: "operation_failed", Severity: "warning",
 			Title:   title,
 			Message: fmt.Sprintf("%s (by %s, %s). The previous version keeps serving where it could.", op.Error, op.Actor, op.ID),
-			Link:    panelLink("/deployments"),
+			Link:    panelLink("/activity"),
 		}, "", 0)
 	})
 	backups.OnFinish = func(r backup.Run) {

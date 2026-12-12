@@ -1237,7 +1237,7 @@ func (s *Server) listOps(w http.ResponseWriter, r *http.Request) error {
 		}
 		svc = v.ID
 	}
-	f := store.OpFilter{ServiceID: svc, Job: r.URL.Query().Get("job")}
+	f := store.OpFilter{ServiceID: svc, Job: r.URL.Query().Get("job"), State: r.URL.Query().Get("state")}
 	if ref := r.URL.Query().Get("project"); ref != "" {
 		p, err := s.st.Project(r.Context(), ref)
 		if err != nil {

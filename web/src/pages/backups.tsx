@@ -6,64 +6,85 @@ import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as 
 import { StorageField } from "../storage";
 import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
-import { ago, Crumbs, describeError, Dialog, Icon, Sheet, useToast } from "../ui";
+import { ago, Crumbs, describeError, Dialog, Help, Icon, useToast } from "../ui";
+import { StorageCard } from "../storage";
 
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
 //   - Client apps: only the databases and volumes you pick, per service.
 // Both are encrypted with the backup key and kept here and/or in a storage location (S3).
 export function Backups() {
-  const [sheet, setSheet] = useState<null | "system" | "apps" | "key">(null);
   const q = useQuery({
     queryKey: ["backups"], queryFn: api.backups,
     refetchInterval: (query) => (query.state.data?.system.running || query.state.data?.apps.running ? 3000 : 30_000),
   });
   const d = q.data;
+  const none = d && d.system.runs.length === 0 && d.apps.runs.length === 0;
   return (
     <>
       <div className="topbar"><Crumbs items={[{ label: "Backups" }]} /></div>
       <div className="page-head">
         <div className="title-row"><h1>Backups</h1></div>
+        <div className="actions"><Link to="/settings/backups" className="btn">Storage, key and schedule</Link></div>
       </div>
       {q.error && <div className="error-box">{describeError(q.error).title}</div>}
       {d && (
         <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
-          {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}.</div>}
-          {d.apps.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
-          <JobList info={d} onSettings={setSheet} />
+          {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}. <Link to="/settings/backups">Add a storage location</Link></div>}
+          {d.apps.warning && d.apps.warning !== d.system.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
+          <JobList info={d} />
           <RestoreDrills />
           <div className="list-head"><span className="section-label">Recent runs</span></div>
-          <Runs kind="system" info={d} />
-          <Runs kind="apps" info={d} />
-          <RestoreHelp />
+          {none ? (
+            <div className="card card-pad muted" style={{ fontSize: 13 }}>No backups yet. {d.system.enabled ? `Passify's own backup runs daily at ${hh(d.system.hour)}; ` : ""}use “Back up now” to make one right away.</div>
+          ) : (
+            <>
+              <Runs kind="system" info={d} />
+              <Runs kind="apps" info={d} />
+            </>
+          )}
         </div>
       )}
-      {d && <SettingsSheets which={sheet} info={d} onClose={() => setSheet(null)} />}
+    </>
+  );
+}
+
+// BackupSettings is Settings → Backups: where backups go, the key that opens
+// them, Passify's own schedule, and how to restore on a new server.
+export function BackupSettings() {
+  const q = useQuery({ queryKey: ["backups"], queryFn: api.backups });
+  const d = q.data;
+  return (
+    <>
+      <StorageCard />
+      {d && (
+        <>
+          <SystemSchedule info={d} />
+          <AppDestination info={d} />
+        </>
+      )}
+      <KeyCard />
+      <RestoreHelp />
     </>
   );
 }
 
 // JobList is the summary: Passify's own job first, then one row per
 // service job, each linking to where it is configured.
-function JobList({ info, onSettings }: { info: BackupsInfo; onSettings: (s: "system" | "apps" | "key") => void }) {
+function JobList({ info }: { info: BackupsInfo }) {
+  const nav = useNavigate();
   const lastFor = (id: string) => info.apps.runs.find((r) => r.items.some((it) => it.serviceId === id));
   const sizeOf = (r: BackupRun | undefined, id?: string) => r ? r.items.filter((it) => !id || it.serviceId === id).reduce((n, it) => n + (it.size ?? 0), 0) : 0;
   const lastSys = info.system.runs[0];
   return (
     <div className="card table-wrap">
       <div className="card-pad" style={{ paddingBottom: 8 }}>
-        <div className="card-head">
-          <div className="card-title">Jobs</div>
-          <div className="actions" style={{ flexWrap: "nowrap" }}>
-            <button type="button" className="btn sm" onClick={() => onSettings("apps")}>App storage</button>
-            <button type="button" className="btn sm" onClick={() => onSettings("key")}>Backup key</button>
-          </div>
-        </div>
+        <div className="card-title">Jobs</div>
       </div>
       <table className="t">
         <thead><tr><th>What</th><th>Schedule</th><th>Last run</th><th>Size</th><th></th></tr></thead>
         <tbody>
-          <tr className="row-link" onClick={() => onSettings("system")}>
+          <tr className="row-link" onClick={() => nav("/settings/backups")}>
             <td><div className="svc-name">Passify</div><div className="svc-sub">Its database, master key and token</div></td>
             <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.storage ? " · " + info.system.storage.name : ""}</td>
             <td>{lastSys ? <><RunState r={lastSys} /> <span className="muted">{ago(lastSys.startedAt)}</span></> : <span className="faint">—</span>}</td>
@@ -91,23 +112,6 @@ function JobList({ info, onSettings }: { info: BackupsInfo; onSettings: (s: "sys
       {info.apps.services.length === 0 && <div className="muted" style={{ padding: "0 20px 18px", fontSize: 13 }}>No service has a database or a named volume yet.</div>}
     </div>
   );
-}
-
-function SettingsSheets({ which, info, onClose }: { which: "system" | "apps" | "key" | null; info: BackupsInfo; onClose: () => void }) {
-  if (!which) return null;
-  if (which === "system") return (
-    <Sheet title="Passify backup" wide onClose={onClose}>
-      <div className="muted" style={{ fontSize: 13 }}>Passify's own state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it.</div>
-      <SystemSchedule info={info} />
-    </Sheet>
-  );
-  if (which === "apps") return (
-    <Sheet title="App backup storage" wide onClose={onClose}>
-      <div className="muted" style={{ fontSize: 13 }}>Where service backups go. What each service backs up, and when, is set on its Backups tab.</div>
-      <AppDestination info={info} />
-    </Sheet>
-  );
-  return <Sheet title="Backup key" onClose={onClose}><KeyCard /></Sheet>;
 }
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -371,10 +375,7 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Schedule</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            A copy always stays on this server, as a best effort against a broken setup. Copy it to a storage location so it also survives losing the server.
-          </div>
+          <div className="card-title">Passify's own backup <Help>Passify's state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it: each service picks what it backs up under its Settings → Backups. A copy always stays on this server; copy it to a storage location so it also survives losing the server.</Help></div>
         </div>
         <span className={"pill " + (s.enabled ? "ok" : "warn")}>{s.enabled ? "nightly" : "off"}</span>
       </div>
@@ -481,8 +482,7 @@ function AppDestination({ info }: { info: BackupsInfo }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Where app backups go</div>
-          <div className="muted" style={{ fontSize: 13 }}>On this server, in a storage location, or both. Without a local copy, files are only staged here for the upload.</div>
+          <div className="card-title">Where app backups go <Help>On this server, in a storage location, or both. Without a local copy, files are only staged here for the upload. What each service backs up, and when, is set under its Settings → Backups.</Help></div>
         </div>
       </div>
       <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
@@ -543,14 +543,14 @@ function KeyCard() {
 
 function RestoreHelp() {
   return (
-    <div className="card card-pad">
-      <div className="card-title">Restoring on a new server</div>
+    <details className="card card-pad">
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Restoring on a new server</summary>
       <div className="muted" style={{ fontSize: 13, display: "flex", flexDirection: "column", gap: 6 }}>
         <div>1. Install Passify with <span className="mono">install.sh</span>, then <span className="mono">sudo systemctl stop passify</span>.</div>
         <div>2. Download <span className="mono">system/&lt;run&gt;/data.tar.gz.pfyb</span> from the bucket and put the backup key in a file.</div>
         <div>3. <span className="mono">sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data</span>, then start Passify.</div>
         <div>4. Storage locations come back with it. Deploy each service, then restore its databases and volumes here with “Restore…”. Any file decrypts with <span className="mono">passifyd backup decrypt</span>.</div>
       </div>
-    </div>
+    </details>
   );
 }

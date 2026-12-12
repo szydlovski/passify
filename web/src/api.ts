@@ -495,8 +495,9 @@ export const api = {
   deployments: (id: string) => call<{ deployments: Deployment[] }>("GET", `/services/${id}/deployments`),
   deleteService: (id: string, purge: boolean) => call<Operation>("DELETE", `/services/${id}${purge ? "?purge=1" : ""}`, undefined, true),
 
-  operations: (q: { service?: string; project?: string; limit?: number; offset?: number } = {}) => {
+  operations: (q: { service?: string; project?: string; state?: string; limit?: number; offset?: number } = {}) => {
     const p = new URLSearchParams();
+    if (q.state) p.set("state", q.state);
     if (q.service) p.set("service", q.service);
     if (q.project) p.set("project", q.project);
     if (q.limit) p.set("limit", String(q.limit));

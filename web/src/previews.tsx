@@ -36,7 +36,7 @@ export function ProjectPreviews({ project, envs, services }: { project: string; 
       {!v.platformDomain && (
         <div className="notice">
           <div className="notice-title">Previews need a platform domain</div>
-          <span>Every preview gets its own addresses under it, like <span className="mono">web-pr-12-{project}.apps.example.com</span>. Set one in <Link to="/settings/server">Settings → Server</Link>.</span>
+          <span>Every preview gets its own addresses under it, like <span className="mono">web-pr-12-{project}.apps.example.com</span>. Set one in <Link to="/settings/domains">Settings → Domains</Link>.</span>
         </div>
       )}
       {v.access && !v.access.ready && (

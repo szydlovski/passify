@@ -20,7 +20,7 @@ function health(d: Domain): Health {
   return { tone: "ok", label: "Working" };
 }
 
-export function Domains() {
+export function Domains({ embedded }: { embedded?: boolean } = {}) {
   const routes = useQuery({ queryKey: ["routes"], queryFn: api.routes });
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const dns = useDNS().data;
@@ -52,16 +52,17 @@ export function Domains() {
     setSyncing(false);
   };
 
+  const Head = embedded ? "div" : "h1";
   return (
     <>
-      <div className="topbar"><Crumbs items={[{ label: "Domains" }]} /></div>
+      {!embedded && <div className="topbar"><Crumbs items={[{ label: "Domains" }]} /></div>}
       <div className="page-head">
         <div>
-          <h1>Domains</h1>
+          <Head className={embedded ? "card-title" : undefined}>Routed domains</Head>
           <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
             {domains.length} {domains.length === 1 ? "domain" : "domains"}
             {needs.length > 0 && <> · <span style={{ color: "var(--warn)" }}>{needs.length} need attention</span></>}
-            {!managed && <> · <Link to="/settings/integrations">Connect Cloudflare</Link> to manage DNS</>}
+            {!managed && <> · <Link to="/settings/network">Connect Cloudflare</Link> to manage DNS</>}
           </div>
         </div>
         {managed && (
@@ -129,7 +130,7 @@ function DomainSheet({ d, byId, onClose }: { d: Domain; byId: Map<string, Servic
             <div key={i} className="dom-route">
               <span className="mono" style={{ fontSize: 12.5 }}>{r.paths?.length ? r.paths.join(", ") : d.routes.length > 1 ? "/ (everything else)" : "/"}</span>
               <span>{s ? <Link to={`/p/${s.project}/${s.environment}/${s.name}`}><span className="muted">{s.project} / </span>{s.name}</Link>
-                : r.serviceId === "passify" ? <Link to="/settings/server">Passify panel</Link> : "—"}</span>
+                : r.serviceId === "passify" ? <Link to="/settings/domains">Passify panel</Link> : "—"}</span>
               <span className="mono muted" style={{ fontSize: 12 }}>{r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}</span>
             </div>
           );

@@ -762,6 +762,8 @@ type OpFilter struct {
 	// Job lists one cron job's runs ("*" for every job's). Without it,
 	// job runs are left out: they would bury everything else.
 	Job string
+	// State keeps only operations in that state ("failed", "running", …).
+	State string
 }
 
 // PruneJobRuns keeps the newest keep runs of a cron job and their logs.
@@ -785,8 +787,9 @@ func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, er
 	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
 		WHERE (?='' OR service_id=?) AND (?='' OR project_id=?)
 		AND (CASE ? WHEN '' THEN kind NOT LIKE 'job:%' WHEN '*' THEN kind LIKE 'job:%' ELSE kind=? END)
+		AND (?='' OR state=?)
 		ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, f.Job, "job:"+f.Job, limit, max(f.Offset, 0))
+		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, f.Job, "job:"+f.Job, f.State, f.State, limit, max(f.Offset, 0))
 	if err != nil {
 		return nil, err
 	}

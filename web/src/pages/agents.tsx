@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ConnectedApp } from "../api";
-import { ago, Crumbs, describeError, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, describeError, Help, useConfirm, useToast } from "../ui";
 
 // Agents: where assistants connect (MCP over HTTP with OAuth) and the apps
 // that already did.
-export function Agents() {
+export function Agents({ embedded }: { embedded?: boolean } = {}) {
   const q = useQuery({ queryKey: ["apps"], queryFn: api.apps });
   const qc = useQueryClient();
   const toast = useToast();
@@ -22,18 +22,12 @@ export function Agents() {
     },
   });
 
-  return (
-    <>
-      <div className="topbar"><Crumbs items={[{ label: "Agents" }]} /></div>
-      <div className="page-head">
-        <div className="title-row"><h1>Agents</h1></div>
-      </div>
+  const body = (
       <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
         <div className="card card-pad">
           <div className="card-head">
             <div>
-              <div className="card-title">Connect an assistant</div>
-              <div className="muted" style={{ fontSize: 13 }}>Any MCP client with OAuth, or the Passify CLI. You approve each one here.</div>
+              <div className="card-title">Agents and the CLI <Help>Any MCP client with OAuth, or the Passify CLI. You approve each one when it connects. What an app does shows as “app for person” in Activity.</Help></div>
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -70,7 +64,6 @@ export function Agents() {
           <div className="card-head">
             <div>
               <div className="card-title">Connected apps</div>
-              <div className="muted" style={{ fontSize: 13 }}>What an app does shows as “app for person” in Deployments and activity.</div>
             </div>
           </div>
           {q.error ? <div className="error-box">{describeError(q.error).title}</div> : !q.data ? null : q.data.apps.length === 0 ? (
@@ -95,6 +88,13 @@ export function Agents() {
           )}
         </div>
       </div>
+  );
+  if (embedded) return body;
+  return (
+    <>
+      <div className="topbar"><Crumbs items={[{ label: "Agents" }]} /></div>
+      <div className="page-head"><div className="title-row"><h1>Agents</h1></div></div>
+      {body}
     </>
   );
 }

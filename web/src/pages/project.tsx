@@ -331,7 +331,7 @@ function NewEnvironmentDialog({ project, envs, current, onClose }: { project: st
             Copies every service's settings and {from}'s shared variables; databases and volumes start empty.
             {platform?.domain
               ? <> Domains become generated addresses under <span className="mono">{platform.domain}</span>, and variables that mention them follow.</>
-              : <> Custom domains are left out: set a platform domain in <Link to="/settings/server">Settings → Server</Link> to give copies their own addresses.</>}
+              : <> Custom domains are left out: set a platform domain in <Link to="/settings/domains">Settings → Domains</Link> to give copies their own addresses.</>}
           </small>
         )}
       </label>

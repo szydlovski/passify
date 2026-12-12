@@ -135,7 +135,7 @@ export function PortsCard({ s, value, saved, onChange }: { s: Service; value: Po
     <div className="card card-pad">
       <div className="card-head">
         <div className="card-title">TCP ports</div>
-        <Link to="/settings/server#ports" className="btn sm">Port settings</Link>
+        <Link to="/settings/network#ports" className="btn sm">Port settings</Link>
       </div>
       <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
         For clients that don't speak HTTP: database tools, game servers, MQTT, SSH. Passify listens on the server port and forwards each connection to the running container, so deploys don't close the port.
