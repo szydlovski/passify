@@ -38,6 +38,7 @@ func (e *Engine) oneOff(ctx context.Context, rep *ops.Reporter, s store.Service,
 	cfg.Entrypoint = []string{"/bin/sh", "-c"}
 	cfg.Cmd = []string{command}
 	cfg.Healthcheck = &container.HealthConfig{Test: []string{"NONE"}}
+	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + slug(what) + "-" + suffix()
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name, Config: cfg, HostConfig: hc,
@@ -50,6 +51,11 @@ func (e *Engine) oneOff(ctx context.Context, rep *ops.Reporter, s store.Service,
 	}
 	bg := context.WithoutCancel(ctx)
 	defer func() { _, _ = e.docker.ContainerRemove(bg, res.ID, client.ContainerRemoveOptions{Force: true}) }()
+	if e.Remote() {
+		if err := e.copyFiles(ctx, res.ID, sp); err != nil {
+			return err
+		}
+	}
 
 	// Attach before starting, so no output is lost.
 	att, err := e.docker.ContainerAttach(ctx, res.ID, client.ContainerAttachOptions{Stream: true, Stdout: true, Stderr: true})
@@ -118,6 +124,11 @@ func (e *Engine) RunJob(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if s.LiveImage == "" || s.DeployedRevision == 0 {
 		return errors.New("the service isn't deployed yet")
 	}
+	if x, err := e.at(ctx, s.ID); err != nil {
+		return err
+	} else if x != e {
+		return x.RunJob(ctx, rep, s, sp, job)
+	}
 	rsp, err := e.resolved(ctx, s.EnvID, sp)
 	if err != nil {
 		return err
@@ -130,6 +141,11 @@ func (e *Engine) RunJob(ctx context.Context, rep *ops.Reporter, s store.Service,
 // CleanOneOffs removes one-off containers left over from a daemon that
 // stopped mid-run.
 func (e *Engine) CleanOneOffs(ctx context.Context) {
+	if e == e.main {
+		for _, v := range e.allViews(ctx)[1:] {
+			v.CleanOneOffs(ctx)
+		}
+	}
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", LabelOneOff),
 	})

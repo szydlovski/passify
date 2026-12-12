@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -178,6 +180,15 @@ func (a *Agent) post(ctx context.Context, r Report) (*mesh.AgentConfig, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+a.Token)
 	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(ci httptrace.GotConnInfo) {
+			if ap, err := netip.ParseAddrPort(ci.Conn.RemoteAddr().String()); err == nil {
+				a.m.mu.Lock()
+				a.m.serverAddr = ap.Addr().Unmap().String()
+				a.m.mu.Unlock()
+			}
+		},
+	}))
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err

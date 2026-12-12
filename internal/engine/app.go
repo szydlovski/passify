@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"passify/internal/mesh"
 	"passify/internal/ops"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -60,8 +61,11 @@ func deploySteps(sp *spec.Service) []string {
 	}
 }
 
-// Deploy converges a service to sp at revision rev.
+// Deploy converges a service to sp at revision rev, on the server the
+// spec names: images are built on the main server and, for another
+// server, carried there through the registry.
 func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+	e = e.main
 	sp, err := e.resolved(ctx, s.EnvID, sp)
 	if err != nil {
 		return err
@@ -72,8 +76,33 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if sp.Kind == spec.KindStatic {
 		return e.deployStatic(ctx, rep, s, sp, rev)
 	}
-	if err := e.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+	target, err := e.ServerID(ctx, sp.Server)
+	if err != nil {
 		return err
+	}
+	x, err := e.on(ctx, target)
+	if err != nil {
+		return err
+	}
+	if x.Remote() {
+		rep.Logf("deploying on server %s", sp.Server)
+	}
+	return x.deploy(ctx, rep, s, sp, rev)
+}
+
+func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+	e := x.main // builds, routes and files stay on the main server
+	var err error
+	if ctx, err = x.withCLI(ctx); err != nil {
+		return err
+	}
+	if err := x.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+		return err
+	}
+	if x.Remote() {
+		if err := x.ensureNetwork(ctx, EdgeNetwork); err != nil {
+			return err
+		}
 	}
 
 	// 1. Image.
@@ -82,6 +111,11 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	case Reuse(ctx) != "":
 		image = Reuse(ctx)
 		rep.Logf("using %s, built for an earlier revision", image)
+		if x.Remote() || strings.HasPrefix(image, mesh.Registry+"/") {
+			if image, err = x.ship(ctx, rep, image); err != nil {
+				return err
+			}
+		}
 	case sp.Git != nil:
 		rep.Step("Fetch source")
 		dir, sha, err := e.fetchSource(ctx, rep, s, sp.Git)
@@ -94,6 +128,12 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 		e.cleanSource(s, rep.OpID())
+		if x.Remote() {
+			rep.Step("Ship image")
+			if image, err = x.ship(ctx, rep, image); err != nil {
+				return err
+			}
+		}
 	default:
 		rep.Step("Pull image")
 		image = sp.Image
@@ -103,11 +143,18 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		if sp.Kind == spec.KindBucket {
 			image = sp.Bucket.Image()
 		}
+		if x.Remote() && (strings.HasPrefix(image, "passify/") || strings.HasPrefix(image, mesh.Registry+"/")) {
+			// An image built here earlier: through the registry.
+			if image, err = x.ship(ctx, rep, image); err != nil {
+				return err
+			}
+			break
+		}
 		w := rep.Writer()
-		err := e.pull(ctx, image, w)
+		err := x.pull(ctx, image, w)
 		w.Flush()
 		if err != nil {
-			if !e.imageExists(ctx, image) {
+			if !x.imageExists(ctx, image) {
 				return err
 			}
 			rep.Logf("pull failed, using the local copy: %v", err)
@@ -116,7 +163,7 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 
 	// Railpack images listen on $PORT, like on Railway.
 	if _, ok := sp.Env["PORT"]; !ok && len(sp.Domains) > 0 &&
-		(e.builtBy(ctx, image) == spec.BuilderRailpack || (sp.Git != nil && sp.Build != nil && sp.Build.Builder == spec.BuilderRailpack)) {
+		(x.builtBy(ctx, image) == spec.BuilderRailpack || (sp.Git != nil && sp.Build != nil && sp.Build.Builder == spec.BuilderRailpack)) {
 		if sp.Env == nil {
 			sp.Env = map[string]string{}
 		}
@@ -128,17 +175,43 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		sp.Files = append(append([]spec.File{}, sp.Files...), spec.File{Target: "/etc/garage.toml", Content: garageConfig(sp.Bucket), Mode: "0400"})
 	}
 
+	// Other servers reach the service at its own address in the mesh.
+	if x.meshActive(ctx) {
+		had := x.meshAddrs(ctx)[s.ID]
+		addr, err := x.ensureMeshAddr(ctx, s.ID, x.servicePorts(ctx, sp, image))
+		if err != nil {
+			return err
+		}
+		rep.Logf("mesh address %s", addr)
+		if had.Addr != addr {
+			if names := x.staleCallers(ctx, s, time.Now()); len(names) > 0 {
+				rep.Logf("%s now runs on another server than %s: redeploy them if they call it by name", s.Name, strings.Join(names, ", "))
+			}
+		}
+	}
+
 	// Migrations and the like, while the old version still serves.
 	if sp.PreDeploy != "" {
 		rep.Step("Pre-deploy command")
-		if err := e.oneOff(ctx, rep, s, sp, rev, image, "pre-deploy", sp.PreDeploy, 30*time.Minute); err != nil {
+		if err := x.oneOff(ctx, rep, s, sp, rev, image, "pre-deploy", sp.PreDeploy, 30*time.Minute); err != nil {
 			return fmt.Errorf("pre-deploy command: %w; the previous version keeps running", err)
 		}
 	}
 
+	// The old container: on this server, or on the one the service moves from.
 	old := e.Live(s.ID)
+	var from *Engine // the server the service moves away from
+	if prev := e.Placement(s.ID); prev != x.server {
+		if old != "" {
+			if from, err = e.on(ctx, prev); err != nil {
+				rep.Logf("the old server can't be reached (%v); its container stays there until you remove it", err)
+				from = nil
+			}
+		}
+		old = ""
+	}
 	if old != "" {
-		if _, err := e.docker.ContainerInspect(ctx, old, client.ContainerInspectOptions{}); err != nil {
+		if _, err := x.docker.ContainerInspect(ctx, old, client.ContainerInspectOptions{}); err != nil {
 			old = "" // gone behind our back
 		}
 	}
@@ -147,49 +220,51 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	// so it can come straight back if the new one fails.
 	if sp.Stateful() && old != "" {
 		rep.Step("Stop old container")
-		if err := e.stop(ctx, rep, old, sp.Grace()); err != nil {
+		if err := x.stop(ctx, rep, old, sp.Grace()); err != nil {
 			return err
 		}
 	}
 
 	// 3. New container.
 	rep.Step("Start new container")
-	name, err := e.createContainer(ctx, s, sp, rev, image)
+	name, err := x.createContainer(ctx, s, sp, rev, image)
 	if err != nil {
-		return e.recover(ctx, rep, sp, old, "", err)
+		return x.recover(ctx, rep, sp, old, "", err)
 	}
 	rep.Logf("container %s", name)
 
 	// 4. Health.
 	rep.Step("Health check")
-	if err := e.waitHealthy(ctx, rep, name, sp); err != nil {
-		e.tailLogs(ctx, rep, name, 40)
-		return e.recover(ctx, rep, sp, old, name, err)
+	if err := x.waitHealthy(ctx, rep, name, sp); err != nil {
+		x.tailLogs(ctx, rep, name, 40)
+		return x.recover(ctx, rep, sp, old, name, err)
 	}
 
 	// Extra databases and their owners.
 	if sp.Kind == spec.KindDatabase && len(sp.Database.Databases) > 0 {
 		rep.Step("Create databases")
-		if err := e.ensureDatabases(ctx, rep, name, sp.Database); err != nil {
-			e.tailLogs(ctx, rep, name, 20)
-			return e.recover(ctx, rep, sp, old, name, err)
+		if err := x.ensureDatabases(ctx, rep, name, sp.Database); err != nil {
+			x.tailLogs(ctx, rep, name, 20)
+			return x.recover(ctx, rep, sp, old, name, err)
 		}
 	}
 
 	if sp.Kind == spec.KindBucket {
 		rep.Step("Set up bucket")
-		if err := e.setupBucket(ctx, rep, s, name, sp); err != nil {
-			e.tailLogs(ctx, rep, name, 20)
-			return e.recover(ctx, rep, sp, old, name, err)
+		if err := x.setupBucket(ctx, rep, s, name, sp); err != nil {
+			x.tailLogs(ctx, rep, name, 20)
+			return x.recover(ctx, rep, sp, old, name, err)
 		}
 	}
 
 	// 5. Traffic.
 	rep.Step("Switch traffic")
-	e.setLive(s.ID, name)
+	prevServer, prevLive := e.Placement(s.ID), e.Live(s.ID)
+	x.setLive(s.ID, name)
 	if err := e.st.MarkDeployed(ctx, s.ID, rev, image); err != nil {
-		e.setLive(s.ID, old)
-		return e.recover(ctx, rep, sp, old, name, err)
+		e.setPlaced(s.ID, prevServer)
+		e.setLive(s.ID, prevLive)
+		return x.recover(ctx, rep, sp, old, name, err)
 	}
 	_ = e.st.SetOpImage(ctx, rep.OpID(), image)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
@@ -204,11 +279,17 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		rep.Step("Remove old container")
 	} else {
 		rep.Step("Retire old container")
-		if old != "" {
+		if old != "" || from != nil {
 			time.Sleep(2 * time.Second) // let in-flight requests drain
 		}
 	}
-	err = e.removeOthers(ctx, rep, s.ID, name, sp.Grace())
+	if from != nil {
+		rep.Logf("removing the service from %s", serverLabel(from.serverName(ctx)))
+		if err := from.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
+			rep.Logf("could not clean up the old server: %v", err)
+		}
+	}
+	err = x.removeOthers(ctx, rep, s.ID, name, sp.Grace())
 	e.pruneFiles(s.ID, rev)
 	return err
 }
@@ -243,6 +324,7 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 		cfg.Cmd = nil // the image runs the server
 	}
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
+	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       name,
@@ -255,6 +337,12 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	})
 	if err != nil {
 		return "", fmt.Errorf("create container: %w", err)
+	}
+	if e.Remote() {
+		if err := e.copyFiles(ctx, res.ID, sp); err != nil {
+			_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
+			return "", err
+		}
 	}
 	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
 		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
@@ -279,12 +367,14 @@ func (e *Engine) containerConfig(s store.Service, sp *spec.Service, rev int, ima
 	}
 
 	var mounts []mount.Mount
-	files, err := e.writeFiles(s, sp, rev)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, f := range files {
-		mounts = append(mounts, bindMount(f.host, f.target, true))
+	if !e.Remote() { // on another server they are copied in (copyFiles)
+		files, err := e.writeFiles(s, sp, rev)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, f := range files {
+			mounts = append(mounts, bindMount(f.host, f.target, true))
+		}
 	}
 	for _, v := range sp.Volumes {
 		if v.Name != "" {
@@ -343,8 +433,8 @@ func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string
 	if port == 0 && len(sp.Domains) > 0 {
 		port = sp.Domains[0].Port
 	}
-	probe := h.Path != "" && port > 0 && e.cfg.ProbeDirect
-	if h.Path != "" && !e.cfg.ProbeDirect {
+	probe := h.Path != "" && port > 0 && (e.cfg.ProbeDirect || e.Remote())
+	if h.Path != "" && !probe {
 		rep.Logf("HTTP probe skipped: the daemon cannot reach containers here; waiting for a stable container instead")
 	}
 
@@ -390,7 +480,7 @@ func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string
 				ip = ep.IPAddress.String()
 			}
 			url := fmt.Sprintf("http://%s:%d%s", ip, port, h.Path)
-			if code, err := httpGet(ctx, url); err == nil && code < 400 {
+			if code, err := e.probe(ctx, url); err == nil && code < 400 {
 				rep.Logf("healthy: GET %s → %d", h.Path, code)
 				return nil
 			} else if err == nil {
@@ -495,6 +585,11 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "stop")
 	}
+	if x, err := e.at(ctx, s.ID); err != nil {
+		return err
+	} else if x != e {
+		return x.Stop(ctx, rep, s, sp)
+	}
 	if err := e.st.SetDesired(ctx, s.ID, "stopped"); err != nil {
 		return err
 	}
@@ -517,6 +612,11 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "start")
+	}
+	if x, err := e.at(ctx, s.ID); err != nil {
+		return err
+	} else if x != e {
+		return x.Start(ctx, rep, s, sp)
 	}
 	if sp.Kind == spec.KindStatic {
 		rep.Step("Restore routes")
@@ -548,6 +648,11 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "restart")
 	}
+	if x, err := e.at(ctx, s.ID); err != nil {
+		return err
+	} else if x != e {
+		return x.Restart(ctx, rep, s, sp)
+	}
 	if sp.Kind == spec.KindStatic {
 		rep.Step("Reload routes")
 		return e.SyncRoutes(ctx)
@@ -568,6 +673,18 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // Remove deletes a service's containers. Named volumes are kept unless
 // purge is set: deleting data should never be a side effect.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge bool) error {
+	if sp.Kind != spec.KindCompose && sp.Kind != spec.KindStatic {
+		if x, err := e.at(ctx, s.ID); err != nil {
+			return err
+		} else if x != e {
+			if err := x.Remove(ctx, rep, s, sp, purge); err != nil {
+				return err
+			}
+			e.setPlaced(s.ID, "")
+			_ = e.st.DeleteMeshAddr(ctx, s.ID)
+			return nil
+		}
+	}
 	if sp.Kind == spec.KindCompose {
 		args := []string{"down", "--remove-orphans"}
 		if purge {
@@ -582,8 +699,11 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
 		return err
 	}
-	e.removeFiles(s.ID)
-	e.removeSites(s.ID)
+	if !e.Remote() {
+		e.removeFiles(s.ID)
+		e.removeSites(s.ID)
+		_ = e.st.DeleteMeshAddr(ctx, s.ID)
+	}
 	if purge && sp.Kind != spec.KindCompose {
 		rep.Step("Remove volumes")
 		for _, v := range sp.Volumes {
@@ -610,15 +730,45 @@ type Status struct {
 
 // Statuses reads live state for every managed container in one call.
 func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
+	e = e.main
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", LabelService),
 	})
 	if err != nil {
 		return nil, err
 	}
+	items := res.Items
+	where := map[string]string{} // container id → server
+	unreachable := map[string]bool{}
+	if e.fleet != nil {
+		servers, _ := e.st.RemoteServers(ctx)
+		for _, srv := range servers {
+			v, err := e.on(ctx, srv.ID)
+			if err != nil {
+				unreachable[srv.ID] = true
+				continue
+			}
+			rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			r, err := v.docker.ContainerList(rctx, client.ContainerListOptions{
+				All: true, Filters: make(client.Filters).Add("label", LabelService),
+			})
+			cancel()
+			if err != nil {
+				unreachable[srv.ID] = true
+				continue
+			}
+			for _, c := range r.Items {
+				where[c.ID] = v.server
+			}
+			items = append(items, r.Items...)
+		}
+	}
 	out := map[string]Status{}
-	for _, c := range res.Items {
+	for _, c := range items {
 		id := c.Labels[LabelService]
+		if where[c.ID] != e.Placement(id) {
+			continue // a leftover on a server the service moved away from
+		}
 		st := out[id]
 		name := strings.TrimPrefix(c.Names[0], "/")
 		isLive := c.Labels[LabelKind] == string(spec.KindCompose) || name == e.Live(id)
@@ -640,6 +790,14 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 		out[id] = st
 	}
+	// Services on a server that doesn't answer: state unknown.
+	e.mu.Lock()
+	for id, srv := range e.placed {
+		if unreachable[srv] {
+			out[id] = Status{State: "unreachable", Container: e.live[id]}
+		}
+	}
+	e.mu.Unlock()
 	// Static sites run no container: they are up when their files are.
 	if svcs, err := e.st.Services(ctx, store.ServiceFilter{}); err == nil {
 		for _, v := range svcs {
@@ -687,6 +845,11 @@ func (e *Engine) Logs(ctx context.Context, s store.Service, tail int, follow boo
 	}
 	if s.Kind == spec.KindStatic {
 		return errors.New("static sites have no container logs; see the deploy log")
+	}
+	if x, err := e.at(ctx, s.ID); err != nil {
+		return err
+	} else if x != e {
+		return x.Logs(ctx, s, tail, follow, w)
 	}
 	live := e.Live(s.ID)
 	if live == "" {

@@ -1,0 +1,601 @@
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"passify/internal/mesh"
+	"passify/internal/ops"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+// Fleet is what the engine needs from the mesh to run services on other
+// servers (package fleet).
+type Fleet interface {
+	// Active: there is at least one remote server.
+	Active(ctx context.Context) bool
+	// Docker is a client for a remote server's Docker.
+	Docker(ctx context.Context, serverID string) (*client.Client, error)
+	// DockerEnv is the docker command line's environment for it.
+	DockerEnv(ctx context.Context, serverID string) ([]string, error)
+	// Probe GETs a URL from a server ("" = main).
+	Probe(ctx context.Context, serverID, url string) (int, error)
+	// SetState gives a server its service addresses and relays.
+	SetState(ctx context.Context, serverID string, addrs []string, relays []mesh.Relay) error
+}
+
+// SetFleet turns on services on other servers.
+func (e *Engine) SetFleet(f Fleet) { e.fleet = f }
+
+// Remote: this view drives another server.
+func (e *Engine) Remote() bool { return e.server != "" }
+
+// ServerID turns a spec's server name into a server id ("" = main).
+func (e *Engine) ServerID(ctx context.Context, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	srv, err := e.st.ServerByName(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("there is no server called %s (see Servers)", name)
+	}
+	if err != nil {
+		return "", err
+	}
+	if e.fleet == nil {
+		return "", errors.New("services on other servers need the mesh, which is off here")
+	}
+	return srv.ID, nil
+}
+
+// on is the engine for a server id: the main engine for "", otherwise a
+// view that drives the server's Docker through its agent.
+func (e *Engine) on(ctx context.Context, serverID string) (*Engine, error) {
+	if serverID == "" {
+		return e.main, nil
+	}
+	if e.fleet == nil {
+		return nil, errors.New("services on other servers need the mesh, which is off here")
+	}
+	dc, err := e.fleet.Docker(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if v := e.views[serverID]; v != nil && v.docker == dc {
+		return v, nil
+	}
+	v := &Engine{cfg: e.cfg, docker: dc, st: e.st, caddy: e.caddy, log: e.log.With("server", serverID), server: serverID, shared: e.shared}
+	v.cfg.ProbeDirect = false // the main server can't reach its containers' addresses
+	e.views[serverID] = v
+	return v, nil
+}
+
+// at is the engine for the server a service's container runs on.
+func (e *Engine) at(ctx context.Context, serviceID string) (*Engine, error) {
+	return e.on(ctx, e.Placement(serviceID))
+}
+
+// Placement is the id of the server a service runs on ("" = main).
+func (e *Engine) Placement(serviceID string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.placed[serviceID]
+}
+
+func (e *Engine) setPlaced(serviceID, serverID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if serverID == "" {
+		delete(e.placed, serviceID)
+	} else {
+		e.placed[serviceID] = serverID
+	}
+}
+
+// loadPlacement learns from deployed specs where each service runs.
+func (e *Engine) loadPlacement(ctx context.Context) {
+	svcs, err := e.st.AllDeployed(ctx)
+	if err != nil {
+		return
+	}
+	for _, s := range svcs {
+		if s.Spec == nil || s.Spec.Server == "" {
+			continue
+		}
+		if srv, err := e.st.ServerByName(ctx, s.Spec.Server); err == nil {
+			e.setPlaced(s.ID, srv.ID)
+		}
+	}
+}
+
+// DiscoverServer learns which containers serve on a remote server, when
+// its agent reports (after a restart of either side).
+func (e *Engine) DiscoverServer(ctx context.Context, serverID string) {
+	e.mu.Lock()
+	missing := false
+	for id, srv := range e.placed {
+		if srv == serverID && e.live[id] == "" {
+			missing = true
+		}
+	}
+	e.mu.Unlock()
+	if !missing {
+		return
+	}
+	v, err := e.on(ctx, serverID)
+	if err != nil {
+		return
+	}
+	if err := v.discoverLive(ctx); err != nil {
+		e.log.Warn("discover containers", "server", serverID, "err", err)
+		return
+	}
+	_ = e.SyncRoutes(ctx)
+}
+
+// views lists the main engine and every remote server that answers.
+func (e *Engine) allViews(ctx context.Context) []*Engine {
+	out := []*Engine{e.main}
+	if e.fleet == nil {
+		return out
+	}
+	servers, err := e.st.RemoteServers(ctx)
+	if err != nil {
+		return out
+	}
+	for _, s := range servers {
+		if v, err := e.on(ctx, s.ID); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// ---- service addresses ----
+
+// meshActive: services get addresses in the mesh.
+func (e *Engine) meshActive(ctx context.Context) bool {
+	return e.fleet != nil && e.fleet.Active(ctx)
+}
+
+// servicePorts are the ports a service's address relays: its domains,
+// TCP ports, database or bucket ports, and what the image exposes.
+func (e *Engine) servicePorts(ctx context.Context, sp *spec.Service, image string) []int {
+	set := map[int]bool{}
+	for _, d := range sp.Domains {
+		set[d.Port] = true
+	}
+	for _, p := range sp.Ports {
+		set[p.Port] = true
+	}
+	if sp.Health != nil && sp.Health.Port > 0 {
+		set[sp.Health.Port] = true
+	}
+	if sp.Kind == spec.KindDatabase && sp.Database != nil {
+		set[sp.Database.Port()] = true
+	}
+	if sp.Kind == spec.KindBucket {
+		set[spec.BucketAPIPort], set[spec.BucketWebPort] = true, true
+	}
+	if res, err := e.docker.ImageInspect(ctx, image); err == nil && res.Config != nil {
+		for p := range res.Config.ExposedPorts {
+			num, proto, _ := strings.Cut(p, "/")
+			if n, err := strconv.Atoi(num); err == nil && (proto == "" || proto == "tcp") {
+				set[n] = true
+			}
+		}
+	}
+	out := make([]int, 0, len(set))
+	for p := range set {
+		if p > 0 {
+			out = append(out, p)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+func (e *Engine) meshIndex(ctx context.Context, serverID string) (int, error) {
+	if serverID == "" {
+		return 0, nil
+	}
+	s, err := e.st.RemoteServer(ctx, serverID)
+	if err != nil {
+		return 0, err
+	}
+	return s.MeshIndex, nil
+}
+
+// ensureMeshAddr gives a service an address on the server it is being
+// deployed to (keeping the one it has there) and records its ports.
+func (e *Engine) ensureMeshAddr(ctx context.Context, serviceID string, ports []int) (string, error) {
+	list, err := e.st.MeshAddrs(ctx)
+	if err != nil {
+		return "", err
+	}
+	used := map[string]bool{}
+	for _, m := range list {
+		if m.ServiceID == serviceID && m.Server == e.server {
+			if ports == nil || slices.Equal(m.Ports, ports) {
+				return m.Addr, nil
+			}
+			m.Ports = ports
+			return m.Addr, e.st.SetMeshAddr(ctx, m)
+		}
+		used[m.Addr] = true
+	}
+	idx, err := e.meshIndex(ctx, e.server)
+	if err != nil {
+		return "", err
+	}
+	for n := 2; n < 255; n++ {
+		a := mesh.ServiceAddr(idx, n).String()
+		if used[a] {
+			continue
+		}
+		return a, e.st.SetMeshAddr(ctx, store.MeshAddr{ServiceID: serviceID, Server: e.server, Addr: a, Ports: ports})
+	}
+	return "", errors.New("no free service addresses on this server (253 used)")
+}
+
+// meshAddrs maps service id → address.
+func (e *Engine) meshAddrs(ctx context.Context) map[string]store.MeshAddr {
+	out := map[string]store.MeshAddr{}
+	if e.fleet == nil {
+		return out
+	}
+	list, _ := e.st.MeshAddrs(ctx)
+	for _, m := range list {
+		out[m.ServiceID] = m
+	}
+	return out
+}
+
+// extraHosts point the names of the environment's services on other
+// servers at their mesh addresses; services on the same server are found
+// on the environment's network as before. A service that has no address
+// yet gets one on the server its spec names, so a caller deployed first
+// still finds it once it runs.
+func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
+	if !e.meshActive(ctx) {
+		return nil
+	}
+	addrs := e.meshAddrs(ctx)
+	list, err := e.st.Services(ctx, store.ServiceFilter{EnvID: s.EnvID})
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range list {
+		if o.ID == s.ID || o.Kind == spec.KindStatic || o.Kind == spec.KindCompose {
+			continue
+		}
+		m, ok := addrs[o.ID]
+		if !ok {
+			// Not deployed anywhere yet: reserve its address where it will run.
+			full, err := e.st.Service(ctx, o.ID)
+			if err != nil || full.Spec == nil {
+				continue
+			}
+			srv, err := e.ServerID(ctx, full.Spec.Server)
+			if err != nil || srv == e.server {
+				continue
+			}
+			v := &Engine{st: e.st, server: srv, shared: e.shared}
+			a, err := v.ensureMeshAddr(ctx, o.ID, nil)
+			if err != nil {
+				continue
+			}
+			m = store.MeshAddr{ServiceID: o.ID, Server: srv, Addr: a}
+		}
+		if m.Server != e.server {
+			out = append(out, o.Name+":"+m.Addr)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// staleCallers lists the deployed services of s's environment on other
+// servers that were deployed before s had its address there, so they
+// don't know it by name yet.
+func (e *Engine) staleCallers(ctx context.Context, s store.Service, since time.Time) []string {
+	list, err := e.st.Services(ctx, store.ServiceFilter{EnvID: s.EnvID})
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range list {
+		if o.ID == s.ID || o.DeployedRevision == 0 || o.Kind != spec.KindApp || e.Placement(o.ID) == e.server {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, o.UpdatedAt); err == nil && t.Before(since) {
+			out = append(out, o.Name)
+		}
+	}
+	return out
+}
+
+// remoteUpstream is where the main server reaches a service that runs
+// on another server: its address in the mesh.
+func (e *Engine) remoteUpstream(serviceID string, addrs map[string]store.MeshAddr) (string, bool) {
+	srv := e.Placement(serviceID)
+	if srv == "" {
+		return "", false
+	}
+	if m, ok := addrs[serviceID]; ok && m.Server == srv {
+		return m.Addr, true
+	}
+	return "", false
+}
+
+// syncMesh gives every server its service addresses and relays to the
+// live containers.
+func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
+	if !e.meshActive(ctx) {
+		return
+	}
+	addrs, err := e.st.MeshAddrs(ctx)
+	if err != nil {
+		return
+	}
+	desired := map[string]string{}
+	for _, s := range svcs {
+		desired[s.ID] = s.Desired
+	}
+	type st struct {
+		addrs  []string
+		relays []mesh.Relay
+	}
+	per := map[string]*st{"": {}}
+	servers, _ := e.st.RemoteServers(ctx)
+	for _, s := range servers {
+		per[s.ID] = &st{}
+	}
+	for _, m := range addrs {
+		x := per[m.Server]
+		if x == nil {
+			continue
+		}
+		x.addrs = append(x.addrs, m.Addr)
+		ctr := ""
+		if e.Placement(m.ServiceID) == m.Server && desired[m.ServiceID] == "running" {
+			ctr = e.Live(m.ServiceID)
+		}
+		x.relays = append(x.relays, mesh.Relay{Addr: m.Addr, Ports: m.Ports, Container: ctr, Label: m.ServiceID})
+	}
+	for id, x := range per {
+		if x.relays == nil {
+			x.relays = []mesh.Relay{}
+		}
+		if err := e.fleet.SetState(ctx, id, x.addrs, x.relays); err != nil {
+			e.log.Debug("mesh state", "server", id, "err", err)
+		}
+	}
+}
+
+// ---- images across servers ----
+
+// registryRef is a Passify-built image's name in the mesh registry.
+func registryRef(image string) string {
+	if strings.HasPrefix(image, mesh.Registry+"/") {
+		return image
+	}
+	return mesh.Registry + "/" + image
+}
+
+const registryName = "passify-registry"
+
+// RegistryImage is the registry that carries images between servers.
+var RegistryImage = "registry:3"
+
+// ensureRegistry runs the image registry on the main server, on
+// 127.0.0.1 only (passifyd lets agents in over the mesh).
+func (e *Engine) ensureRegistry(ctx context.Context) error {
+	m := e.main
+	if c, err := m.docker.ContainerInspect(ctx, registryName, client.ContainerInspectOptions{}); err == nil {
+		if c.Container.State.Running {
+			return nil
+		}
+		if _, err := m.docker.ContainerStart(ctx, registryName, client.ContainerStartOptions{}); err != nil {
+			return err
+		}
+		return waitRegistry(ctx)
+	}
+	if err := m.pull(ctx, RegistryImage, io.Discard); err != nil && !m.imageExists(ctx, RegistryImage) {
+		return err
+	}
+	p := network.MustParsePort("5000/tcp")
+	_, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: registryName,
+		Config: &container.Config{Image: RegistryImage, ExposedPorts: network.PortSet{p: {}},
+			Env:    []string{"REGISTRY_STORAGE_DELETE_ENABLED=true", "OTEL_TRACES_EXPORTER=none"},
+			Labels: map[string]string{LabelManaged: "true", LabelKind: "registry"}},
+		HostConfig: &container.HostConfig{
+			PortBindings:  network.PortMap{p: {{HostIP: mustAddr("127.0.0.1"), HostPort: strconv.Itoa(mesh.RegistryPort)}}},
+			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+			Mounts:        []mountT{namedVolume("passify_registry", "/var/lib/registry")},
+			LogConfig:     logConfig(),
+		},
+	})
+	if err != nil && !strings.Contains(err.Error(), "already in use") {
+		return fmt.Errorf("create registry: %w", err)
+	}
+	if _, err := m.docker.ContainerStart(ctx, registryName, client.ContainerStartOptions{}); err != nil {
+		return err
+	}
+	return waitRegistry(ctx)
+}
+
+// waitRegistry waits until the registry answers (Docker's port proxy
+// accepts connections before the registry does).
+func waitRegistry(ctx context.Context) error {
+	for i := 0; i < 100; i++ {
+		if code, err := httpGet(ctx, "http://"+mesh.Registry+"/v2/"); err == nil && code == 200 {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("the image registry did not start")
+}
+
+var emptyAuth = base64.URLEncoding.EncodeToString([]byte("{}"))
+
+// ship makes image runnable on this view's server. Images Passify built
+// on the main server go through the registry; anything else is pulled
+// from where it comes from. Returns the name to run.
+func (e *Engine) ship(ctx context.Context, rep *ops.Reporter, image string) (string, error) {
+	local := strings.HasPrefix(image, "passify/") || strings.HasPrefix(image, mesh.Registry+"/")
+	if !e.Remote() || !local {
+		return image, nil
+	}
+	ref := registryRef(image)
+	if !strings.HasPrefix(image, mesh.Registry+"/") || !e.main.imageExists(ctx, ref) {
+		if err := e.ensureRegistry(ctx); err != nil {
+			return "", err
+		}
+		src := image
+		if !e.main.imageExists(ctx, src) && e.main.imageExists(ctx, ref) {
+			src = ref
+		}
+		if _, err := e.main.docker.ImageTag(ctx, client.ImageTagOptions{Source: src, Target: ref}); err != nil {
+			return "", fmt.Errorf("tag for the registry: %w", err)
+		}
+		rep.Logf("pushing %s to the registry", ref)
+		res, err := e.main.docker.ImagePush(ctx, ref, client.ImagePushOptions{RegistryAuth: emptyAuth})
+		if err != nil {
+			return "", fmt.Errorf("push: %w", err)
+		}
+		err = res.Wait(ctx)
+		res.Close()
+		if err != nil {
+			return "", fmt.Errorf("push: %w", err)
+		}
+	}
+	rep.Logf("pulling it on the server")
+	w := rep.Writer()
+	err := e.pull(ctx, ref, w)
+	w.Flush()
+	if err != nil {
+		return "", err
+	}
+	return ref, nil
+}
+
+// copyFiles puts a service's files into a container on a remote server,
+// where the main server's files directory can't be mounted.
+func (e *Engine) copyFiles(ctx context.Context, ctr string, sp *spec.Service) error {
+	for _, f := range sp.Files {
+		dir, name := splitPath(f.Target)
+		if err := copyFile(ctx, e.docker, ctr, dir, name, []byte(f.Content)); err != nil {
+			return fmt.Errorf("file %s: %w", f.Target, err)
+		}
+	}
+	return nil
+}
+
+func splitPath(p string) (string, string) {
+	i := strings.LastIndex(p, "/")
+	if i <= 0 {
+		return "/", strings.TrimPrefix(p, "/")
+	}
+	return p[:i], p[i+1:]
+}
+
+// probe GETs a container's health path from the server it runs on.
+func (e *Engine) probe(ctx context.Context, url string) (int, error) {
+	if e.Remote() {
+		return e.fleet.Probe(ctx, e.server, url)
+	}
+	return httpGet(ctx, url)
+}
+
+type cliEnvKey struct{}
+
+// atCLI is at, plus a context that points the docker command line at
+// the service's server.
+func (e *Engine) atCLI(ctx context.Context, serviceID string) (*Engine, context.Context, error) {
+	x, err := e.at(ctx, serviceID)
+	if err != nil {
+		return nil, ctx, err
+	}
+	ctx, err = x.withCLI(ctx)
+	return x, ctx, err
+}
+
+// withCLI points the docker command line at this view's server.
+func (e *Engine) withCLI(ctx context.Context) (context.Context, error) {
+	if !e.Remote() || ctx.Value(cliEnvKey{}) != nil {
+		return ctx, nil
+	}
+	env, err := e.cliEnv(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, cliEnvKey{}, env), nil
+}
+
+// cliEnvOf is the environment for a docker command (nil: passifyd's own).
+func cliEnvOf(ctx context.Context) []string {
+	env, _ := ctx.Value(cliEnvKey{}).([]string)
+	if env == nil {
+		return nil
+	}
+	return append(os.Environ(), env...)
+}
+
+// cliEnv is the environment for the docker command line on this view's
+// server (nil on the main server).
+func (e *Engine) cliEnv(ctx context.Context) ([]string, error) {
+	if !e.Remote() {
+		return nil, nil
+	}
+	return e.fleet.DockerEnv(ctx, e.server)
+}
+
+// MoveBlocked says why a service can't simply move to another server:
+// its data lives in volumes on the old one.
+func MoveBlocked(old, new *spec.Service) string {
+	if old == nil || new == nil || old.Server == new.Server {
+		return ""
+	}
+	if old.Kind == spec.KindDatabase || old.Kind == spec.KindBucket || slices.ContainsFunc(old.Volumes, func(v spec.Volume) bool { return v.Name != "" }) {
+		return "its data is in volumes on " + serverLabel(old.Server) + "; back it up, deploy a new service on " +
+			serverLabel(new.Server) + " and restore the backup there"
+	}
+	return ""
+}
+
+// serverName is this view's server's name.
+func (e *Engine) serverName(ctx context.Context) string {
+	if !e.Remote() {
+		return ""
+	}
+	if s, err := e.st.RemoteServer(ctx, e.server); err == nil {
+		return s.Name
+	}
+	return e.server
+}
+
+func serverLabel(name string) string {
+	if name == "" {
+		return "the main server"
+	}
+	return name
+}

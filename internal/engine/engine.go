@@ -69,6 +69,9 @@ type Config struct {
 	ProxyListen string
 }
 
+// Engine drives Docker on one server. The engine New returns is the main
+// server's; views of it (on) drive a remote server's Docker through its
+// agent and share everything else.
 type Engine struct {
 	cfg    Config
 	docker *client.Client
@@ -76,8 +79,22 @@ type Engine struct {
 	caddy  *proxy.Caddy
 	log    *slog.Logger
 
+	// server is the remote server this view drives; "" is the main server.
+	server string
+
+	*shared
+}
+
+// shared is the state every view of the engine sees.
+type shared struct {
+	main *Engine
+
 	mu   sync.Mutex
 	live map[string]string // service id → container name serving traffic
+	// placed says which server a service's live container is on (server
+	// id; missing or "" is the main server).
+	placed map[string]string
+	views  map[string]*Engine
 
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
@@ -85,6 +102,8 @@ type Engine struct {
 	proxies proxyIPs
 
 	fwd *tcpfwd.Forwarder // publishes TCP ports; nil: none
+
+	fleet Fleet // nil: one server
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -92,8 +111,14 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log, live: map[string]string{}}, nil
+	e := &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log,
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}}}
+	e.main = e
+	return e, nil
 }
+
+// Docker is the main server's Docker client.
+func (e *Engine) Docker() *client.Client { return e.main.docker }
 
 // SetRouteHook installs a function that adjusts routes before they load.
 func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Route) {
@@ -112,6 +137,7 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.ensureCaddy(ctx); err != nil {
 		return err
 	}
+	e.loadPlacement(ctx)
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}
@@ -249,6 +275,9 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		if c.Labels[LabelKind] == string(spec.KindCompose) {
 			continue
 		}
+		if e.Placement(c.Labels[LabelService]) != e.server {
+			continue // the service runs on another server now
+		}
 		id := c.Labels[LabelService]
 		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
 		cur := cand{strings.TrimPrefix(c.Names[0], "/"), rev, c.Created}
@@ -264,13 +293,20 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 	return nil
 }
 
+// setLive records the container serving a service, on this view's
+// server.
 func (e *Engine) setLive(serviceID, name string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if name == "" {
 		delete(e.live, serviceID)
+		return
+	}
+	e.live[serviceID] = name
+	if e.server == "" {
+		delete(e.placed, serviceID)
 	} else {
-		e.live[serviceID] = name
+		e.placed[serviceID] = e.server
 	}
 }
 
@@ -284,6 +320,7 @@ var routesMu sync.Mutex
 
 // SyncRoutes renders routes for every deployed service and loads them.
 func (e *Engine) SyncRoutes(ctx context.Context) error {
+	e = e.main
 	_, err := e.syncRoutes(ctx, false)
 	return err
 }
@@ -291,6 +328,7 @@ func (e *Engine) SyncRoutes(ctx context.Context) error {
 // SyncRoutesLogged syncs routes and DNS and logs what DNS did for one
 // service into its operation.
 func (e *Engine) SyncRoutesLogged(ctx context.Context, rep *ops.Reporter, serviceID string) error {
+	e = e.main
 	changes, err := e.syncRoutes(ctx, false)
 	for _, c := range changes {
 		if c.ServiceID != serviceID && c.ServiceID != "" {
@@ -307,6 +345,7 @@ func (e *Engine) SyncRoutesLogged(ctx context.Context, rep *ops.Reporter, servic
 
 // SyncDNS reconciles DNS now, skipping nothing.
 func (e *Engine) SyncDNS(ctx context.Context) ([]dns.Change, error) {
+	e = e.main
 	if e.cfg.DNS == nil {
 		return nil, nil
 	}
@@ -328,6 +367,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	}
 	if svcs, err := e.st.AllDeployed(ctx); err == nil {
 		e.syncPorts(svcs)
+		e.syncMesh(ctx, svcs)
 		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
@@ -383,11 +423,13 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 }
 
 func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
+	e = e.main
 	svcs, err := e.st.AllDeployed(ctx)
 	if err != nil {
 		return nil, err
 	}
 	platform := e.PlatformDomain(ctx)
+	addrs := e.meshAddrs(ctx)
 	var routes []proxy.Route
 	for _, s := range svcs {
 		stopped := s.Desired != "running"
@@ -409,6 +451,9 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 				up = composeAlias(s.ID, d.Target)
 			} else if live := e.Live(s.ID); live != "" {
 				up = live
+				if a, ok := e.remoteUpstream(s.ID, addrs); ok {
+					up = a // on another server: through the mesh
+				}
 			} else {
 				continue
 			}

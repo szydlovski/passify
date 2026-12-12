@@ -285,6 +285,16 @@ func (e *Engine) loadedCerts(ctx context.Context, domain string) []proxy.PEMCert
 // RunIn runs a shell command in a service's live container (a preview's
 // seed command) and returns its output.
 func (e *Engine) RunIn(ctx context.Context, serviceID, command string) (string, error) {
+	{
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return "", err
+		}
+		if x != e {
+			return x.RunIn(cctx, serviceID, command)
+		}
+		ctx = cctx
+	}
 	name := e.Live(serviceID)
 	if name == "" {
 		return "", errNoLive
@@ -302,5 +312,7 @@ func (e *Engine) RunIn(ctx context.Context, serviceID, command string) (string, 
 // RemoveEnvNetwork removes an environment's private network once its
 // services are gone.
 func (e *Engine) RemoveEnvNetwork(ctx context.Context, envID string) {
-	_, _ = e.docker.NetworkRemove(ctx, envNetwork(envID), client.NetworkRemoveOptions{})
+	for _, v := range e.allViews(ctx) {
+		_, _ = v.docker.NetworkRemove(ctx, envNetwork(envID), client.NetworkRemoveOptions{})
+	}
 }

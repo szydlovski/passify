@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"passify/internal/fleet"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,7 @@ type Server struct {
 	mcp        func(api http.Handler) http.Handler
 	wildcard   *wildcard.Issuer
 	previews   *previewState
+	fleet      *fleet.Fleet
 }
 
 // Options are the panel-facing settings of the API server.
@@ -80,6 +82,8 @@ type Options struct {
 	Metrics *metrics.Collector
 	// Wildcard gets the platform domain's certificate; nil manages none.
 	Wildcard *wildcard.Issuer
+	// Fleet runs services on other servers; nil: one server only.
+	Fleet *fleet.Fleet
 }
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
@@ -102,6 +106,7 @@ func (s *Server) With(o Options) *Server {
 	s.mcp = o.MCP
 	s.metrics = o.Metrics
 	s.wildcard = o.Wildcard
+	s.fleet = o.Fleet
 	return s
 }
 
@@ -241,6 +246,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
 	h("POST /api/v1/servers", s.addServer)
 	h("DELETE /api/v1/servers/{id}", s.removeServer)
+	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
@@ -750,6 +756,9 @@ func randHex(n int) string {
 // domainClash refuses a spec that routes a host and path another service
 // already routes: Caddy would send the traffic to whichever comes first.
 func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
+	if err := s.serverCheck(ctx, selfID, sp); err != nil {
+		return err
+	}
 	// Published TCP ports: fill in the free ones, refuse taken ones.
 	if err := s.eng.AssignPorts(ctx, selfID, sp); err != nil {
 		return &apiError{Status: 409, Code: "port_taken", Message: err.Error(), Hint: "leave public at 0 to let Passify pick a free port"}

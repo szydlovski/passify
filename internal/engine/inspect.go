@@ -37,6 +37,16 @@ type ContainerStats struct {
 // Stats samples every container of a service. Only containers that serve
 // (the live one, or every compose container) are included.
 func (e *Engine) Stats(ctx context.Context, serviceID string) ([]ContainerStats, error) {
+	{
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if x != e {
+			return x.Stats(cctx, serviceID)
+		}
+		ctx = cctx
+	}
 	cs, err := e.serving(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -146,6 +156,16 @@ type Mount struct {
 // Mounts lists what the service's containers mount, with volume sizes when
 // withSize is set (that asks Docker to walk every volume, so it's slower).
 func (e *Engine) Mounts(ctx context.Context, serviceID string, withSize bool) ([]Mount, error) {
+	{
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if x != e {
+			return x.Mounts(cctx, serviceID, withSize)
+		}
+		ctx = cctx
+	}
 	cs, err := e.serving(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -207,6 +227,16 @@ var errNoShell = errors.New("the container has no shell (tried bash and sh)")
 
 // Containers names the running containers a terminal can open in.
 func (e *Engine) Containers(ctx context.Context, serviceID string) ([]string, error) {
+	{
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if x != e {
+			return x.Containers(cctx, serviceID)
+		}
+		ctx = cctx
+	}
 	cs, err := e.serving(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -224,6 +254,16 @@ func (e *Engine) Containers(ctx context.Context, serviceID string) ([]string, er
 // OpenShell starts a TTY shell in the named container of a service. It
 // prefers bash and falls back to sh.
 func (e *Engine) OpenShell(ctx context.Context, serviceID, name string, cols, rows uint) (*Shell, error) {
+	{
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if x != e {
+			return x.OpenShell(cctx, serviceID, name, cols, rows)
+		}
+		ctx = cctx
+	}
 	names, err := e.Containers(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -363,6 +403,9 @@ func (e *Engine) Usage(ctx context.Context) (map[string]ServiceUsage, []string, 
 // ServiceAddr is the http:// address of a service's live container on the
 // edge network, which passifyd reaches directly.
 func (e *Engine) ServiceAddr(ctx context.Context, serviceID string, port int) (string, error) {
+	if a, ok := e.remoteUpstream(serviceID, e.meshAddrs(ctx)); ok {
+		return fmt.Sprintf("http://%s:%d", a, port), nil
+	}
 	name := e.Live(serviceID)
 	if name == "" {
 		return "", errNoLive

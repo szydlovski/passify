@@ -198,7 +198,9 @@ func endpoints(ms store.MeshSettings, mi *mesh.Info) (v4, v6 string) {
 			v4 = mesh.JoinHostPort(mi.IPv4[0], p)
 		}
 		if v4 == "" && mi.Seen != "" {
-			if a, err := netip.ParseAddr(mi.Seen); err == nil && a.Unmap().Is4() && !a.IsPrivate() && !a.IsLoopback() {
+			// Where its reports come from: right unless they pass a proxy
+			// or NAT maps the WireGuard port differently (then set it).
+			if a, err := netip.ParseAddr(mi.Seen); err == nil && a.Unmap().Is4() && !a.IsLoopback() {
 				v4 = mesh.JoinHostPort(a.Unmap().String(), p)
 			}
 		}
@@ -278,6 +280,18 @@ func (f *Fleet) Report(ctx context.Context, s store.RemoteServer, seen string) (
 	fromV6 := len(mi.IPv6) > 0 && !s.Mesh.NoIPv6
 	node := mesh.Node{Index: s.MeshIndex, ListenPort: port(s.Mesh.ListenPort)}
 	m4, m6 := f.MainEndpoints(ctx)
+	if m4 == "" && m6 == "" && mi.ServerAddr != "" {
+		// Nothing configured or public: try where the agent reaches the
+		// panel (wrong behind a proxy such as Cloudflare's; set it then).
+		if a, err := netip.ParseAddr(mi.ServerAddr); err == nil && !a.IsLoopback() {
+			ep := mesh.JoinHostPort(a.String(), port(f.Settings(ctx).ListenPort))
+			if a.Is4() {
+				m4 = ep
+			} else {
+				m6 = ep
+			}
+		}
+	}
 	if f.key != (wgtypes.Key{}) {
 		node.Peers = append(node.Peers, mesh.Peer{Name: "main", PublicKey: f.key.PublicKey().String(),
 			Endpoint: pick(m4, m6, fromV6), AllowedIPs: []string{mesh.NodePrefix(0).String()}})
@@ -367,6 +381,7 @@ func (f *Fleet) Docker(ctx context.Context, serverID string) (*client.Client, er
 	c, err := client.New(
 		client.WithHost("tcp://"+net.JoinHostPort(mesh.NodeAddr(s.MeshIndex).String(), strconv.Itoa(mesh.ControlPort))),
 		client.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + s.ControlKey}),
+		client.WithDialContext((&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext),
 		client.WithAPIVersionNegotiation(),
 	)
 	if err != nil {

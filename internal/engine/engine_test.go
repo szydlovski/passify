@@ -34,8 +34,10 @@ func testEngine(t *testing.T, cfg Config) (*Engine, *store.Store) {
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
 	}
-	return &Engine{cfg: cfg, st: st, caddy: proxy.New(proxy.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		live: map[string]string{}}, st
+	e := &Engine{cfg: cfg, st: st, caddy: proxy.New(proxy.Config{}), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}}}
+	e.main = e
+	return e, st
 }
 
 func TestPanelReachable(t *testing.T) {

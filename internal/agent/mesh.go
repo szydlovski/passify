@@ -19,20 +19,21 @@ import (
 
 // meshState is this server's side of the mesh.
 type meshState struct {
-	mu       sync.Mutex
-	key      wgtypes.Key
-	keyErr   error
-	link     *mesh.Link
-	linkErr  error
-	node     *mesh.Node
-	ctlKey   string
-	registry string
-	relays   *mesh.Relays
-	ctl      *http.Server // control API on the mesh address
-	ctlAddr  string
-	reg      *http.Server // 127.0.0.1 registry
-	addrs    []string
-	lastPush time.Time
+	mu         sync.Mutex
+	key        wgtypes.Key
+	keyErr     error
+	link       *mesh.Link
+	linkErr    error
+	node       *mesh.Node
+	ctlKey     string
+	registry   string
+	relays     *mesh.Relays
+	ctl        *http.Server // control API on the mesh address
+	ctlAddr    string
+	reg        *http.Server // 127.0.0.1 registry
+	addrs      []string
+	lastPush   time.Time
+	serverAddr string
 }
 
 func (a *Agent) statePath() string { return filepath.Join(a.DataDir, "mesh.json") }
@@ -93,6 +94,7 @@ func (a *Agent) meshInfo() *mesh.Info {
 	}
 	in.PublicKey = a.m.key.PublicKey().String()
 	in.IPv4, in.IPv6 = mesh.PublicAddrs()
+	in.ServerAddr = a.m.serverAddr
 	if a.m.node != nil {
 		in.ListenPort = a.m.node.ListenPort
 	}

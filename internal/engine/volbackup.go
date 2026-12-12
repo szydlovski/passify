@@ -74,6 +74,16 @@ func (e *Engine) volumeHelper(ctx context.Context) error {
 
 // DumpVolume writes a tar.gz of a Docker volume to w.
 func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error {
+	if id := volumeService(vol); id != "" {
+		x, cctx, err := e.atCLI(ctx, id)
+		if err != nil {
+			return err
+		}
+		if x != e {
+			return x.DumpVolume(cctx, vol, w)
+		}
+		ctx = cctx
+	}
 	if err := e.volumeHelper(ctx); err != nil {
 		return err
 	}
@@ -84,6 +94,16 @@ func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error 
 // RestoreVolume replaces the contents of a Docker volume with the tar.gz
 // in r. Nothing may be using the volume.
 func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) error {
+	if id := volumeService(vol); id != "" {
+		x, cctx, err := e.atCLI(ctx, id)
+		if err != nil {
+			return err
+		}
+		if x != e {
+			return x.RestoreVolume(cctx, vol, r)
+		}
+		ctx = cctx
+	}
 	var users strings.Builder
 	if err := runDocker(ctx, nil, &users, "ps", "-q", "--filter", "volume="+vol); err != nil {
 		return err
@@ -98,8 +118,22 @@ func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) err
 		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
 }
 
+// volumeService is the service id in a Passify volume's name
+// (pfy_<service id>_<name>), or "" for other volumes.
+func volumeService(vol string) string {
+	rest, ok := strings.CutPrefix(vol, "pfy_")
+	if !ok {
+		return ""
+	}
+	if i := strings.LastIndex(rest, "_"); i > 0 {
+		return rest[:i]
+	}
+	return ""
+}
+
 func runDocker(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = cliEnvOf(ctx)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	var stderr strings.Builder

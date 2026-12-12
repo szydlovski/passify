@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"passify/internal/mesh"
 	"sort"
 	"strings"
 
@@ -70,6 +71,18 @@ func imagesToRemove(images []builtImage, inUse map[string]bool, owned map[string
 // how many recent images to keep per service besides the running one.
 func (e *Engine) PruneImages(ctx context.Context, keep int) (PruneReport, error) {
 	rep := PruneReport{ImagesRemoved: []string{}}
+	if e == e.main {
+		for _, v := range e.allViews(ctx)[1:] {
+			r, err := v.PruneImages(ctx, keep)
+			if err != nil {
+				rep.Errors = append(rep.Errors, v.serverName(ctx)+": "+err.Error())
+				continue
+			}
+			rep.ImagesRemoved = append(rep.ImagesRemoved, r.ImagesRemoved...)
+			rep.Errors = append(rep.Errors, r.Errors...)
+			rep.SpaceReclaimed += r.SpaceReclaimed
+		}
+	}
 	svcs, err := e.st.Services(ctx, store.ServiceFilter{})
 	if err != nil {
 		return rep, err
@@ -96,7 +109,12 @@ func (e *Engine) PruneImages(ctx context.Context, keep int) (PruneReport, error)
 	var built []builtImage
 	for _, im := range list.Items {
 		for _, tag := range im.RepoTags {
-			repo, _, ok := strings.Cut(tag, ":")
+			i := strings.LastIndex(tag, ":")
+			ok := i > 0 && !strings.Contains(tag[i:], "/")
+			repo := ""
+			if ok {
+				repo = strings.TrimPrefix(tag[:i], mesh.Registry+"/")
+			}
 			if ok && strings.HasPrefix(repo, "passify/") {
 				built = append(built, builtImage{Tag: tag, Repo: repo, Created: im.Created, Size: im.Size})
 			}

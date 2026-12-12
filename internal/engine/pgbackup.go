@@ -44,6 +44,7 @@ func dockerExec(ctx context.Context, ctr string, env map[string]string, stdin io
 	}
 	args = append(args, ctr, "sh", "-c", script)
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = cliEnvOf(ctx)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	var stderr bytes.Buffer
@@ -73,6 +74,16 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // DumpPostgres writes database db of a Postgres service to w in pg_dump's
 // custom format (compressed; restore with pg_restore).
 func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, w io.Writer) error {
+	if !strings.Contains(serviceID, "/") {
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return err
+		}
+		if x != e {
+			return x.DumpPostgres(cctx, serviceID, admin, db, w)
+		}
+		ctx = cctx
+	}
 	if !ValidPGName(admin) || !ValidPGName(db) {
 		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
 	}
@@ -86,6 +97,16 @@ func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, 
 
 // VerifyDump checks that pg_restore can read a dump completely.
 func (e *Engine) VerifyDump(ctx context.Context, serviceID string, r io.Reader) error {
+	if !strings.Contains(serviceID, "/") {
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return err
+		}
+		if x != e {
+			return x.VerifyDump(cctx, serviceID, r)
+		}
+		ctx = cctx
+	}
 	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {
 		return err
@@ -105,6 +126,16 @@ func (e *Engine) VerifyDump(ctx context.Context, serviceID string, r io.Reader) 
 // restore next to the real database); otherwise db is replaced object by
 // object (pg_restore --clean).
 func (e *Engine) RestorePostgres(ctx context.Context, serviceID, admin, db string, create bool, r io.Reader, log io.Writer) error {
+	if !strings.Contains(serviceID, "/") {
+		x, cctx, err := e.atCLI(ctx, serviceID)
+		if err != nil {
+			return err
+		}
+		if x != e {
+			return x.RestorePostgres(cctx, serviceID, admin, db, create, r, log)
+		}
+		ctx = cctx
+	}
 	if !ValidPGName(admin) || !ValidPGName(db) {
 		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
 	}

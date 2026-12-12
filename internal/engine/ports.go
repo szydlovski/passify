@@ -245,6 +245,8 @@ func (e *Engine) upstream(s store.Service, p spec.Port) func(context.Context) (s
 			name = res.Items[0].ID
 		} else if name = e.Live(id); name == "" {
 			return "", errNoLive
+		} else if a, ok := e.remoteUpstream(id, e.meshAddrs(ctx)); ok {
+			return net.JoinHostPort(a, strconv.Itoa(port)), nil
 		}
 		in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 		if err != nil {

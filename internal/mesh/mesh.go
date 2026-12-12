@@ -107,6 +107,8 @@ type Info struct {
 	Error      string   `json:"error,omitempty"`
 	// Seen is the address the main server saw the report come from.
 	Seen string `json:"seen,omitempty"`
+	// ServerAddr is the address the agent reached the main server at.
+	ServerAddr string `json:"serverAddr,omitempty"`
 	// Handshakes: seconds since the last handshake per peer public key.
 	Handshakes map[string]int64 `json:"handshakes,omitempty"`
 }

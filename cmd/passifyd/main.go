@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"passify/internal/brand"
+	"passify/internal/fleet"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -183,6 +184,18 @@ func run(log *slog.Logger) error {
 	defer fwd.Close()
 	eng.SetForwarder(fwd)
 
+	// Other servers: the WireGuard mesh, agents' Docker, the registry.
+	var fl *fleet.Fleet
+	if env("PASSIFY_MESH", "on") != "off" {
+		fl = fleet.New(st, eng.Docker(), dataDir, log)
+		defer fl.Close()
+		eng.SetFleet(fl)
+		fl.OnReport(func(id string) { eng.DiscoverServer(ctx, id) })
+		if err := fl.Ensure(ctx); err != nil {
+			log.Warn("mesh: can't bring up WireGuard; services on other servers won't work", "err", err)
+		}
+	}
+
 	bootCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	err = eng.Boot(bootCtx)
 	cancel()
@@ -327,6 +340,7 @@ func run(log *slog.Logger) error {
 		MCP:      mcp.HTTPHandler,
 		Metrics:  collector,
 		Wildcard: issuer,
+		Fleet:    fl,
 		TrustedProxy: func(ip netip.Addr) bool {
 			for _, p := range trusted {
 				if p.Contains(ip) {

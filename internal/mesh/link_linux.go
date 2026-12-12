@@ -4,7 +4,6 @@ package mesh
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -211,26 +210,18 @@ func (l *Link) setAddrs(n Node) error {
 }
 
 func addrs() ([]string, error) {
-	out, err := exec.Command("ip", "-j", "addr", "show", "dev", Interface).Output()
+	ifc, err := net.InterfaceByName(Interface)
 	if err != nil {
-		return nil, fmt.Errorf("ip addr: %w", err)
+		return nil, err
 	}
-	var ifs []struct {
-		AddrInfo []struct {
-			Family    string `json:"family"`
-			Local     string `json:"local"`
-			PrefixLen int    `json:"prefixlen"`
-		} `json:"addr_info"`
-	}
-	if err := json.Unmarshal(out, &ifs); err != nil {
+	list, err := ifc.Addrs()
+	if err != nil {
 		return nil, err
 	}
 	var r []string
-	for _, i := range ifs {
-		for _, a := range i.AddrInfo {
-			if a.Family == "inet" {
-				r = append(r, fmt.Sprintf("%s/%d", a.Local, a.PrefixLen))
-			}
+	for _, a := range list {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+			r = append(r, p.String())
 		}
 	}
 	return r, nil

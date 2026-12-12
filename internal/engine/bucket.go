@@ -167,7 +167,11 @@ func (e *Engine) syncBucketWebsites(ctx context.Context, svcs []store.Service) {
 			continue
 		}
 		if live := e.Live(s.ID); live != "" {
-			if err := e.bucketWebsite(ctx, nil, s, live, s.Spec); err != nil {
+			x, err := e.at(ctx, s.ID)
+			if err != nil {
+				continue
+			}
+			if err := x.bucketWebsite(ctx, nil, s, live, s.Spec); err != nil {
 				e.log.Warn("bucket website", "service", s.Name, "err", err)
 			}
 		}

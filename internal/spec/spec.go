@@ -93,6 +93,12 @@ type Service struct {
 
 	// AutoDeploy redeploys on a push to Git.Branch that touches WatchPaths.
 	AutoDeploy bool `json:"autoDeploy,omitempty"`
+
+	// Server is the server the service runs on, by name (Servers in the
+	// panel); empty: the main server. Apps, workers, databases and
+	// buckets can run on any server; Compose stacks and static sites run
+	// on the main server.
+	Server string `json:"server,omitempty"`
 }
 
 // CronJob is one scheduled command.
@@ -535,6 +541,14 @@ func atoi(s string) int {
 func (s *Service) Validate() error {
 	var errs []error
 	add := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
+	if s.Server != "" {
+		if !ValidName(s.Server) {
+			add("server: %q is not a server name", s.Server)
+		}
+		if s.Kind == KindCompose || s.Kind == KindStatic {
+			add("server: %s services run on the main server", s.Kind)
+		}
+	}
 	switch s.Kind {
 	case KindApp:
 		if (s.Image == "") == (s.Git == nil) {
