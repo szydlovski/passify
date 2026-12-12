@@ -107,15 +107,27 @@ func drill(t *testing.T, e *Engine, d *spec.DB, dump []byte) DrillResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	drillCtrs := func() map[string]bool {
+		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+LabelDrill+"=true").Output()
+		m := map[string]bool{}
+		for _, id := range strings.Fields(string(out)) {
+			m[id] = true
+		}
+		return m
+	}
+	// A run that was cancelled (CI) can leave one behind: only this
+	// drill's count.
+	before := drillCtrs()
 	var log bytes.Buffer
 	res, err := e.DrillDatabase(ctx, d, bytes.NewReader(dump), &log)
 	if err != nil {
 		t.Fatalf("drill: %v\n%s", err, log.String())
 	}
 	// Nothing is left behind.
-	out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+LabelDrill+"=true").Output()
-	if strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("drill containers left: %s", out)
+	for id := range drillCtrs() {
+		if !before[id] {
+			t.Fatalf("drill container left: %s", id)
+		}
 	}
 	return res
 }
