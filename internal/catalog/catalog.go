@@ -67,7 +67,7 @@ var Routes = []Route{
 	{"services.env", "GET", "/api/v1/services/{id}/env", "A service's variables with references resolved: what its containers get (passify run and passify env pull use it). Values are hidden from agents.", false},
 
 	{"services.list", "GET", "/api/v1/services", "List services with spec and live status. Query: project, environment.", false},
-	{"services.create", "POST", "/api/v1/services", `Create a service. Body {"project","environment"?,"name","spec","deploy"?,"inputs"?:{"NAME":"where the value comes from"}}. inputs declares required project inputs first; a service whose ${{env.…}} references have no value yet is created but not deployed, and missingInputs lists them.`, false},
+	{"services.create", "POST", "/api/v1/services", `Create a service. Body {"project","environment"?,"name","spec","deploy"?,"inputs"?:{"NAME":"where the value comes from"}}. inputs declares required project inputs first; a service whose ${{env.…}} references have no value yet is created but not deployed, and missingInputs lists them. "upload": true (or {"context","output"}) creates an app or static site with no git or image that waits for a folder: the answer's upload has a single-use URL that deploys it (see services.upload_url).`, false},
 	{"services.get", "GET", "/api/v1/services/{id}", "One service: spec, live status, pending changes, running operation.", false},
 	{"services.plan", "POST", "/api/v1/services/{id}/plan", `Preview a spec change without saving it: returns the diff and its effect. Body {"spec"}.`, false},
 	{"services.save_spec", "PUT", "/api/v1/services/{id}/spec", `Save a new spec revision; ?deploy=1 deploys it. Body {"revision","spec"}; revision guards concurrent edits.`, false},

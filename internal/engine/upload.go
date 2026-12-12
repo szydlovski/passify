@@ -23,6 +23,10 @@ import (
 // its git.repo is "upload:<id>", exactly as it would from a clone.
 const UploadPrefix = "upload:"
 
+// UploadWaiting is the source of a service created to receive an upload
+// that hasn't arrived yet; it can't deploy until one does.
+const UploadWaiting = UploadPrefix + "waiting"
+
 // MaxUpload is the largest upload accepted (compressed).
 const MaxUpload = 512 << 20
 

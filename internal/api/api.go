@@ -622,9 +622,22 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		// before the service is created, typically the names its env
 		// references as ${{env.NAME}}.
 		Inputs map[string]string `json:"inputs"`
+		// Upload (true or {"context","output"}) creates the service to
+		// receive a folder: no other source is needed, and the answer
+		// carries a single-use upload URL that deploys it.
+		Upload json.RawMessage `json:"upload"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	upload, err := parseUploadOptions(body.Upload)
+	if err != nil {
+		return err
+	}
+	if upload != nil && body.Spec != nil && body.Spec.Git == nil && body.Spec.Image == "" &&
+		(body.Spec.Kind == spec.KindStatic || body.Spec.Kind == spec.KindApp || body.Spec.Kind == "") {
+		body.Spec.Git = &spec.Git{Repo: engine.UploadWaiting}
+		body.Deploy = false
 	}
 	for k := range body.Inputs {
 		if !varName.MatchString(k) {
@@ -671,6 +684,13 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
+	if upload != nil {
+		slot, err := s.newUploadSlot(r, v, upload.Context, upload.Output)
+		if err != nil {
+			return err
+		}
+		resp["upload"] = slot
+	}
 	missing, err := s.missingInputs(r.Context(), v, body.Spec)
 	if err != nil {
 		return err
@@ -955,6 +975,9 @@ func (s *Server) startDeployReuse(r *http.Request, v store.Service, rev int, kin
 	sp, err := s.st.Spec(r.Context(), v.ID, rev)
 	if err != nil {
 		return store.Operation{}, err
+	}
+	if sp.Git != nil && sp.Git.Repo == engine.UploadWaiting {
+		return store.Operation{}, errf(409, "waiting_for_upload", "send a folder first: POST /api/v1/services/{id}/upload-url (MCP: deploy upload=true)", "%s has no source yet: it waits for an upload", target(v))
 	}
 	missing, err := s.missingInputs(r.Context(), v, sp)
 	if err != nil {

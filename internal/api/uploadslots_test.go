@@ -135,6 +135,45 @@ func TestUploadURLDeploysFolder(t *testing.T) {
 	}
 }
 
+// A service created with upload has no source until the folder arrives.
+func TestCreateServiceForUpload(t *testing.T) {
+	s, _ := varsServer(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng, err := engine.New(engine.Config{DataDir: t.TempDir()}, s.st, nil, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.eng = eng
+	s.runner = ops.NewRunner(s.st, s.hub, log)
+	ctx := context.Background()
+	code, out := call(t, s, func(s *Server) handler { return s.createService }, "POST", "/",
+		`{"project":"shop","name":"hello","spec":{"kind":"static","domains":[{"host":"hello.example.com"}]},"deploy":true,"upload":{"output":"."}}`, nil)
+	if code != 201 || out["operation"] != nil {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	up, _ := out["upload"].(map[string]any)
+	if up == nil || !strings.Contains(up["url"].(string), "/api/v1/uploads/up_") {
+		t.Fatalf("upload %v", out["upload"])
+	}
+	v, _ := s.loadService(ctx, "shop.production.hello")
+	if v.Spec.Git == nil || v.Spec.Git.Repo != engine.UploadWaiting {
+		t.Fatalf("source %+v", v.Spec.Git)
+	}
+	req := httptest.NewRequest("POST", "/", nil)
+	if _, err := s.startDeploy(req, v, v.Revision, "deploy"); err == nil || !strings.Contains(err.Error(), "waits for an upload") {
+		t.Fatalf("deploy before upload: %v", err)
+	}
+	// An image app with upload keeps its image; upload only fills a missing source.
+	code, out = call(t, s, func(s *Server) handler { return s.createService }, "POST", "/",
+		`{"project":"shop","name":"img","spec":{"kind":"app","image":"nginx:1"},"upload":true}`, nil)
+	if code != 201 {
+		t.Fatalf("image app: %d %v", code, out)
+	}
+	if v, _ := s.loadService(ctx, "shop.production.img"); v.Spec.Git != nil || v.Spec.Image != "nginx:1" {
+		t.Fatalf("image app spec %+v", v.Spec)
+	}
+}
+
 func TestUploadSlotExpires(t *testing.T) {
 	var ss slotStore
 	tok := ss.add(&uploadSlot{ServiceID: "svc_1", Expires: time.Now().Add(-time.Second)})

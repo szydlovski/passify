@@ -77,6 +77,9 @@ type createServiceIn struct {
 	Name        string         `json:"name" jsonschema:"service name: lowercase letters, digits and dashes"`
 	Spec        map[string]any `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]} or {kind:database, database:{engine:postgres, version:17-alpine}} or {kind:bucket}"`
 	Deploy      bool           `json:"deploy,omitempty" jsonschema:"deploy right after creating"`
+	Upload      bool           `json:"upload,omitempty" jsonschema:"for an app or static site whose files come from your shell: no git or image needed; the answer has a single-use upload URL and the tar|curl command that deploys it"`
+	Context     *string        `json:"context,omitempty" jsonschema:"with upload: the folder inside the archive to build (default: its top)"`
+	Output      *string        `json:"output,omitempty" jsonschema:"with upload, static sites: the folder that holds the site; '.' when you upload finished files"`
 	waitOpts
 }
 
@@ -132,7 +135,8 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, references and any running operation. revisions=true adds the spec history.",
 		Annotations: readOnly}, t.getService)
 	sdk.AddTool(s, &sdk.Tool{Name: "create_service", Title: "Create service",
-		Description: "Create a service from a spec, creating its project and environment if they don't exist; deploy=true also deploys it (wait=true to follow). Database passwords are generated.",
+		Description: "Create a service from a spec, creating its project and environment if they don't exist; deploy=true also deploys it (wait=true to follow). Database passwords are generated. " +
+			"upload=true creates an app or static site whose files come from your shell (no git or image): the answer's upload has a single-use URL and the tar|curl command that sends the folder and deploys it.",
 		Annotations: safeWrite}, t.createService)
 	sdk.AddTool(s, &sdk.Tool{Name: "update_spec", Title: "Plan or apply a spec change",
 		Description: "Change a service's spec. Always shows the plan (diff and effect: none, routes, restart, rebuild…) first; nothing is saved unless apply=true. With apply=true and deploy=true the new revision is rolled out.",
@@ -369,6 +373,18 @@ func (t *tools) createService(ctx context.Context, _ *sdk.CallToolRequest, in cr
 		return nil, nil, err
 	}
 	body := map[string]any{"project": in.Project, "name": in.Name, "spec": in.Spec, "deploy": in.Deploy}
+	if in.Upload {
+		up := map[string]any{}
+		if in.Context != nil {
+			up["context"] = *in.Context
+		}
+		if in.Output != nil {
+			up["output"] = *in.Output
+		}
+		body["upload"] = up
+	} else if in.Context != nil || in.Output != nil {
+		return nil, nil, fmt.Errorf("context and output go with upload=true")
+	}
 	if in.Environment != "" {
 		body["environment"] = in.Environment
 	}

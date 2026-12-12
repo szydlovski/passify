@@ -14,6 +14,7 @@ import (
 
 	"passify/internal/engine"
 	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 // Upload slots let an agent deploy a folder without its bytes passing
@@ -105,22 +106,32 @@ func (s *Server) createUploadURL(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	out, err := s.newUploadSlot(r, v, body.Context, body.Output)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 201, out)
+	return nil
+}
+
+// newUploadSlot makes an upload URL for v and describes it.
+func (s *Server) newUploadSlot(r *http.Request, v store.Service, ctxDir, output *string) (map[string]any, error) {
 	switch v.Spec.Kind {
 	case spec.KindApp, spec.KindStatic:
 	default:
-		return errf(422, "not_buildable", "only apps and static sites build from source", "%s is a %s", target(v), v.Spec.Kind)
+		return nil, errf(422, "not_buildable", "only apps and static sites build from source", "%s is a %s", target(v), v.Spec.Kind)
 	}
-	if body.Output != nil && v.Spec.Kind != spec.KindStatic {
-		return errf(422, "invalid", "output is for static sites", "%s is not a static site", target(v))
+	if output != nil && v.Spec.Kind != spec.KindStatic {
+		return nil, errf(422, "invalid", "output is for static sites", "%s is not a static site", target(v))
 	}
 	base := s.publicBase(r)
 	if base == "" {
-		return errf(409, "no_public_url", "set a panel domain in Settings first", "Passify needs a public address for upload URLs")
+		return nil, errf(409, "no_public_url", "set a panel domain in Settings first", "Passify needs a public address for upload URLs")
 	}
-	sl := &uploadSlot{ServiceID: v.ID, Actor: actor(r), Expires: time.Now().Add(slotTTL), Context: body.Context, Output: body.Output}
+	sl := &uploadSlot{ServiceID: v.ID, Actor: actor(r), Expires: time.Now().Add(slotTTL), Context: ctxDir, Output: output}
 	token := s.slots.add(sl)
 	u := base + "/api/v1/uploads/" + token
-	writeJSON(w, 201, map[string]any{
+	return map[string]any{
 		"service":   target(v),
 		"url":       u,
 		"method":    "PUT",
@@ -129,8 +140,29 @@ func (s *Server) createUploadURL(w http.ResponseWriter, r *http.Request) error {
 		"command":   "tar czf - -C <folder> . | curl -fsS -T - '" + u + "'",
 		"next": "Send the folder as a .tar.gz to url (the command above, from a shell; up to 512 MB). " +
 			"The answer names the deploy operation it started; follow it with get_operation. The URL works once and expires in 15 minutes.",
-	})
-	return nil
+	}, nil
+}
+
+// uploadOptions is "upload" in a create request: true, or
+// {"context","output"}.
+type uploadOptions struct {
+	Context *string `json:"context"`
+	Output  *string `json:"output"`
+}
+
+func parseUploadOptions(raw json.RawMessage) (*uploadOptions, error) {
+	t := strings.TrimSpace(string(raw))
+	switch t {
+	case "", "null", "false":
+		return nil, nil
+	case "true":
+		return &uploadOptions{}, nil
+	}
+	var o uploadOptions
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return nil, errf(400, "bad_request", "upload is true or {\"context\",\"output\"}", "invalid upload: %v", err)
+	}
+	return &o, nil
 }
 
 // publicBase is the panel's public address, for links people and agents

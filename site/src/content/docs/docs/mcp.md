@@ -53,6 +53,8 @@ An agent with a shell (Claude Code, a sandbox) can deploy a folder that isn't in
 tar czf - -C dist . | curl -fsS -T - 'https://passify.example.com/api/v1/uploads/up_…'
 ```
 
+For a new service, `create_service` with `upload=true` needs no Git repository or image. Its answer already includes the upload URL, and the service waits until the folder arrives.
+
 The upload answers with the deploy operation, which the agent follows with `get_operation`. The archive becomes the service's source, so Git pushes stop redeploying it. It is the build context unless `context` names a folder inside it. For a static site whose files are already built, pass `output="."`: the files are published as they are, without a build. The URL carries no API token, so it can't do anything else. The API behind it is `POST /api/v1/services/{id}/upload-url`.
 
 ## Local, over stdio
