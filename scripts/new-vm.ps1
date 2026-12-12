@@ -10,9 +10,17 @@
   The token is kept in data\vm\<name>.token so the panel and passify-mcp
   can sign in. Re-running against an existing VM only reinstalls Passify.
 
+  With -AgentServer and -AgentToken (from Servers -> Add server on an
+  existing Passify) the VM becomes another server of that Passify instead:
+  nothing is built here, the VM runs that Passify's own install.sh, which
+  downloads passifyd from it (same version) as passify-agent.service and
+  joins its WireGuard mesh.
+
 .EXAMPLE
   .\scripts\new-vm.ps1
   .\scripts\new-vm.ps1 -Name passify-dev -Cpus 4 -MemoryGB 8 -DiskGB 60
+  .\scripts\new-vm.ps1 -Name passify-node2 -Cpus 1 -MemoryGB 2 -DiskGB 20 `
+    -AgentServer https://passify.example.com -AgentToken pfs_...
 #>
 param(
   [string]$Name = "passify-dev",
@@ -20,13 +28,53 @@ param(
   [int]$MemoryGB = 8,
   [int]$DiskGB = 60,
   [string]$Binary = "",
-  [string]$SshKey = "$HOME\.ssh\id_ed25519.pub"
+  [string]$SshKey = "$HOME\.ssh\id_ed25519.pub",
+  [string]$AgentServer = "",
+  [string]$AgentToken = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+$vmDir = Join-Path $root "data\vm"
+New-Item -ItemType Directory -Force $vmDir | Out-Null
 
 if (-not (Get-Command multipass -ErrorAction SilentlyContinue)) {
   throw "Multipass isn't installed. Install it with: winget install Canonical.Multipass"
+}
+$agent = [bool]$AgentServer
+if ($agent -and -not $AgentToken) { throw "-AgentServer needs -AgentToken (the pfs_... token Add server shows)" }
+if ($AgentToken -and -not $agent) { throw "-AgentToken needs -AgentServer (the main Passify's address)" }
+$AgentServer = $AgentServer.TrimEnd("/")
+
+function Start-Vm {
+  $exists = (multipass list --format csv) -match "^$Name,"
+  if ($exists) { return }
+  $keys = ""
+  if (Test-Path $SshKey) { $keys = "ssh_authorized_keys:`n  - " + (Get-Content $SshKey -Raw).Trim() }
+  $cloudInit = Join-Path $vmDir "$Name.cloud-init.yaml"
+  @"
+#cloud-config
+hostname: $Name
+package_update: true
+packages: [curl, ca-certificates, jq]
+$keys
+"@ | Set-Content -Encoding ascii $cloudInit
+  Write-Host "> Launching Ubuntu 24.04 VM '$Name' ($Cpus CPU, $MemoryGB GB RAM, $DiskGB GB disk)"
+  multipass launch 24.04 --name $Name --cpus $Cpus --memory "${MemoryGB}G" --disk "${DiskGB}G" --cloud-init $cloudInit --timeout 1200
+  if ($LASTEXITCODE -ne 0) { throw "multipass launch failed" }
+}
+
+if ($agent) {
+  Start-Vm
+  Write-Host "> Installing the Passify agent from $AgentServer"
+  # The token goes in as an argument, never into a file on this computer.
+  multipass exec $Name -- bash -c "curl -fsSL '$AgentServer/install.sh' | sudo bash -s -- --agent '$AgentServer' '$AgentToken'"
+  if ($LASTEXITCODE -ne 0) { throw "agent install failed" }
+  $ip = (multipass info $Name --format json | ConvertFrom-Json).info.$Name.ipv4[0]
+  Write-Host ""
+  Write-Host "Agent VM ready at $ip. It shows up under Servers on $AgentServer."
+  Write-Host "  Logs:   multipass exec $Name -- journalctl -u passify-agent -f"
+  Write-Host "  Shell:  multipass shell $Name"
+  return
 }
 
 if (-not $Binary) {
@@ -48,8 +96,6 @@ if (-not $Binary) {
 }
 
 # The API token: generated here so this computer can use it right away.
-$vmDir = Join-Path $root "data\vm"
-New-Item -ItemType Directory -Force $vmDir | Out-Null
 $tokenFile = Join-Path $vmDir "$Name.token"
 if (-not (Test-Path $tokenFile)) {
   $bytes = New-Object byte[] 24
@@ -58,22 +104,7 @@ if (-not (Test-Path $tokenFile)) {
   [IO.File]::WriteAllText($tokenFile, $tok)
 }
 
-$exists = (multipass list --format csv) -match "^$Name,"
-if (-not $exists) {
-  $keys = ""
-  if (Test-Path $SshKey) { $keys = "ssh_authorized_keys:`n  - " + (Get-Content $SshKey -Raw).Trim() }
-  $cloudInit = Join-Path $vmDir "$Name.cloud-init.yaml"
-  @"
-#cloud-config
-hostname: $Name
-package_update: true
-packages: [curl, ca-certificates, jq]
-$keys
-"@ | Set-Content -Encoding ascii $cloudInit
-  Write-Host "> Launching Ubuntu 24.04 VM '$Name' ($Cpus CPU, $MemoryGB GB RAM, $DiskGB GB disk)"
-  multipass launch 24.04 --name $Name --cpus $Cpus --memory "${MemoryGB}G" --disk "${DiskGB}G" --cloud-init $cloudInit --timeout 1200
-  if ($LASTEXITCODE -ne 0) { throw "multipass launch failed" }
-}
+Start-Vm
 
 Write-Host "> Copying Passify into the VM"
 multipass transfer $Binary "${Name}:/tmp/passifyd"
