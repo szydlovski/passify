@@ -180,7 +180,7 @@ func s3Error(res *http.Response) error {
 		Message string `xml:"Message"`
 	}
 	if xml.Unmarshal(b, &e) == nil && e.Code != "" {
-		return fmt.Errorf("storage said %s: %s (HTTP %d)", e.Code, e.Message, res.StatusCode)
+		return fmt.Errorf("storage returned %s: %s (HTTP %d)", e.Code, e.Message, res.StatusCode)
 	}
 	return fmt.Errorf("storage answered HTTP %d", res.StatusCode)
 }

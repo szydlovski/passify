@@ -85,7 +85,7 @@ func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, 
 		ctx = cctx
 	}
 	if !ValidPGName(admin) || !ValidPGName(db) {
-		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
+		return fmt.Errorf("invalid database or user name %q/%q", db, admin)
 	}
 	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {
@@ -137,7 +137,7 @@ func (e *Engine) RestorePostgres(ctx context.Context, serviceID, admin, db strin
 		ctx = cctx
 	}
 	if !ValidPGName(admin) || !ValidPGName(db) {
-		return fmt.Errorf("unusual database or user name %q/%q", db, admin)
+		return fmt.Errorf("invalid database or user name %q/%q", db, admin)
 	}
 	ctr, err := e.pgContainer(ctx, serviceID)
 	if err != nil {

@@ -126,7 +126,7 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 				}
 			}
 			if *port == 0 {
-				return fmt.Errorf("say which port %s listens on: --port 3000", pos[0])
+				return fmt.Errorf("pass the port %s listens on, e.g. --port 3000", pos[0])
 			}
 		}
 		if *port > 0 {

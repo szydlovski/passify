@@ -205,7 +205,7 @@ func (s *Server) installFrom(w http.ResponseWriter, r *http.Request, req updateS
 // install swaps in the binary from body and restarts.
 func (s *Server) install(w http.ResponseWriter, r *http.Request, body io.Reader, src, wantSum string) error {
 	if n := s.runner.Running(); n > 0 {
-		return errf(409, "busy", "wait for running operations to finish", "%d operation(s) running", n)
+		return errf(409, "busy", "wait for running operations to finish", "%d %s still running", n, map[bool]string{true: "operation is", false: "operations are"}[n == 1])
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -253,7 +253,7 @@ func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, 
 	}
 	if n < 1<<20 {
 		os.Remove(next)
-		return UpdateRecord{}, errf(400, "invalid", "", "that's %d bytes; a passifyd binary is much bigger", n)
+		return UpdateRecord{}, errf(400, "invalid", "", "the file is %d bytes, too small to be a passifyd binary", n)
 	}
 	// The new binary must run and say which version it is.
 	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)

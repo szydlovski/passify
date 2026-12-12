@@ -286,7 +286,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	ip := s.clientIP(r)
 	if d := s.limit.wait(ip); d > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
-		return errf(429, "too_many_attempts", "", "too many wrong attempts; try again in %d s", int(d.Seconds())+1)
+		return errf(429, "too_many_attempts", "", "too many failed sign-in attempts: try again in %d seconds", int(d.Seconds())+1)
 	}
 	var req struct {
 		Secret string `json:"secret"`
@@ -297,7 +297,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	method, ok := s.checkSecret(strings.TrimSpace(req.Secret))
 	s.limit.record(ip, ok)
 	if !ok {
-		return errf(401, "wrong_secret", "the API token is in data/api-token on the server", "that token is not right")
+		return errf(401, "wrong_secret", "the API token is in data/api-token on the server", "wrong API token")
 	}
 	if err := s.setSession(w, r, method, method); err != nil {
 		return err

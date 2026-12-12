@@ -10,7 +10,7 @@ export function Crash() {
   return (
     <div className="crash">
       <div className="crash-card">
-        <div className="crash-title">This page hit a bug</div>
+        <div className="crash-title">This page crashed</div>
         <div className="muted" style={{ fontSize: 14, lineHeight: 1.55 }}>
           Nothing on the server changed because of it: deployments and operations keep running.
           Reloading usually helps; if it keeps happening, the details below say what broke.

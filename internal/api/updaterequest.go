@@ -87,7 +87,7 @@ func (s *Server) approveUpdateRequest(w http.ResponseWriter, r *http.Request) er
 		return errf(409, "cannot_update", "", "%s", info.Why)
 	}
 	if n := s.runner.Running(); n > 0 {
-		return errf(409, "busy", "wait for running operations to finish", "%d operation(s) running", n)
+		return errf(409, "busy", "wait for running operations to finish", "%d %s still running", n, map[bool]string{true: "operation is", false: "operations are"}[n == 1])
 	}
 	req := s.updates.take(r.PathValue("id"))
 	if req == nil {

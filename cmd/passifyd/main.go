@@ -248,13 +248,13 @@ func run(log *slog.Logger) error {
 		if cfg, err := alerts.Config(ctx); err != nil || !cfg.FailedOperations {
 			return
 		}
-		title := fmt.Sprintf("%s of %s failed", op.Kind, op.Target)
+		title := fmt.Sprintf("%s of %s failed", capitalize(op.Kind), op.Target)
 		if job, ok := strings.CutPrefix(op.Kind, "job:"); ok {
 			title = fmt.Sprintf("Cron job %s of %s failed", job, op.Target)
 		}
 		_ = alerts.Send(ctx, alert.Alert{Kind: "operation_failed", Severity: "warning",
 			Title:   title,
-			Message: fmt.Sprintf("%s (by %s, %s). The previous version keeps serving where it could.", op.Error, op.Actor, op.ID),
+			Message: fmt.Sprintf("%s (by %s, %s). Where a previous version was running, it still is.", op.Error, op.Actor, op.ID),
 			Link:    panelLink("/activity"),
 		}, "", 0)
 	})
@@ -274,7 +274,7 @@ func run(log *slog.Logger) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = alerts.Send(ctx, alert.Alert{Kind: "drill_failed", Severity: "critical",
-			Title: "Restore drill " + d.ID + " failed", Message: d.Error + " A backup that doesn't restore protects nothing.", Link: panelLink("/backups")}, "", 0)
+			Title: "Restore drill " + d.ID + " failed", Message: d.Error + " Automatic updates wait until a drill passes.", Link: panelLink("/backups")}, "", 0)
 	}
 	go eng.RemoveDrillLeftovers(ctx)
 	go backups.Loop(ctx)
@@ -509,4 +509,13 @@ func loadOrCreate(path string) (string, error) {
 	}
 	tok := "pfy_" + secret.Token(32)
 	return tok, os.WriteFile(path, []byte(tok+"\n"), 0o600)
+}
+
+// capitalize upper-cases the first letter, for alert titles that start
+// with an operation kind ("deploy" → "Deploy").
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }

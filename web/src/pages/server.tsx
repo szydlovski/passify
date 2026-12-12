@@ -267,7 +267,7 @@ function MeshCard({ s }: { s: ServerInfo }) {
         <dl className="kv">
           <div><dt>Mesh address</dt><dd className="mono">{m.address}</dd></div>
           <div><dt>WireGuard port</dt><dd className="mono">UDP {port}</dd></div>
-          <div><dt>Reached over IPv4 at</dt><dd className="mono">{m.endpoint4 || <span className="muted">— (not known; it calls out)</span>}{m.settings.endpoint4 ? "" : m.endpoint4 ? <span className="muted"> · detected</span> : ""}</dd></div>
+          <div><dt>Reached over IPv4 at</dt><dd className="mono">{m.endpoint4 || <span className="muted">unknown (it connects out)</span>}{m.settings.endpoint4 ? "" : m.endpoint4 ? <span className="muted"> · detected</span> : ""}</dd></div>
           <div><dt>Reached over IPv6 at</dt><dd className="mono">{m.endpoint6 || <span className="muted">—</span>}{m.settings.endpoint6 ? "" : m.endpoint6 ? <span className="muted"> · detected</span> : ""}</dd></div>
           {m.publicKey && <div><dt>Public key</dt><dd className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{m.publicKey}</dd></div>}
         </dl>

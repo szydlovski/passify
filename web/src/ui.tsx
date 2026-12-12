@@ -140,9 +140,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// The API writes messages and hints in lower case so they read well inside
+// CLI and agent output; the panel shows them as sentences.
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
 export function describeError(e: unknown): { title: string; body?: string } {
-  if (e instanceof ApiError) return { title: e.message, body: e.hint };
-  return { title: e instanceof Error ? e.message : String(e) };
+  if (e instanceof ApiError) return { title: sentence(e.message), body: e.hint ? sentence(e.hint) : undefined };
+  return { title: sentence(e instanceof Error ? e.message : String(e)) };
 }
 
 // ---------- status ----------

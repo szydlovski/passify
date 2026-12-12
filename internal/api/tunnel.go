@@ -23,7 +23,7 @@ func (s *Server) enableTunnel(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if req.ConnectionID == "" {
-		return errf(400, "invalid", "pass connectionId from GET /api/v1/dns", "which Cloudflare connection should own the tunnel?")
+		return errf(400, "invalid", "pass connectionId from GET /api/v1/dns", "connectionId is required: the Cloudflare connection that will own the tunnel")
 	}
 	if req.Name == "" {
 		host, _ := os.Hostname()

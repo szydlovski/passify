@@ -100,7 +100,7 @@ func (s *Server) takeOverDNS(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if req.Host == "" {
-		return errf(400, "invalid", "", "which host?")
+		return errf(400, "invalid", "", "host is required")
 	}
 	if err := s.dns.TakeOver(r.Context(), req.Host); err != nil {
 		return err

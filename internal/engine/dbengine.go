@@ -86,7 +86,7 @@ func (e *Engine) ensureMySQLDatabases(ctx context.Context, rep *ops.Reporter, ct
 	for _, x := range d.Databases {
 		// Names are checked by the spec (lowercase letters, digits, _).
 		if !ValidPGName(x.Name) || !ValidPGName(x.User) {
-			return fmt.Errorf("unusual database or user name %q/%q", x.Name, x.User)
+			return fmt.Errorf("invalid database or user name %q/%q", x.Name, x.User)
 		}
 		sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;\nCREATE USER IF NOT EXISTS %s@'%%' IDENTIFIED BY %s;\nALTER USER %s@'%%' IDENTIFIED BY %s;\nGRANT ALL PRIVILEGES ON `%s`.* TO %s@'%%';\n",
 			x.Name, sqlString(x.User), sqlString(x.Password), sqlString(x.User), sqlString(x.Password), x.Name, sqlString(x.User))
@@ -126,7 +126,7 @@ else d.createUser(Object.assign({user: process.env.PFY_DU}, spec));`
 func (e *Engine) ensureMongoDatabases(ctx context.Context, rep *ops.Reporter, ctr string, d *spec.DB) error {
 	for _, x := range d.Databases {
 		if !ValidPGName(x.Name) || !ValidPGName(x.User) {
-			return fmt.Errorf("unusual database or user name %q/%q", x.Name, x.User)
+			return fmt.Errorf("invalid database or user name %q/%q", x.Name, x.User)
 		}
 		env := map[string]string{"PFY_U": d.User, "PFY_P": d.Password, "PFY_D": x.Name, "PFY_DU": x.User, "PFY_DP": x.Password}
 		var out bytes.Buffer
@@ -155,7 +155,7 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
 		if !ValidPGName(db) {
-			return fmt.Errorf("unusual database name %q", db)
+			return fmt.Errorf("invalid database name %q", db)
 		}
 		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
@@ -165,7 +165,7 @@ func (e *Engine) DumpDatabase(ctx context.Context, serviceID string, d *spec.DB,
 			`exec "$(command -v mariadb-dump || command -v mysqldump)" -u"$PFY_U" -h 127.0.0.1 --single-transaction --routines --triggers --events --no-tablespaces "$PFY_D"`)
 	case spec.EngineMongo:
 		if !ValidPGName(db) {
-			return fmt.Errorf("unusual database name %q", db)
+			return fmt.Errorf("invalid database name %q", db)
 		}
 		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
@@ -258,7 +258,7 @@ func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
 		if !ValidPGName(db) || strings.ContainsAny(db, "`$-") {
-			return fmt.Errorf("unusual database name %q", db)
+			return fmt.Errorf("invalid database name %q", db)
 		}
 		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {
@@ -275,7 +275,7 @@ func (e *Engine) RestoreDatabase(ctx context.Context, serviceID string, d *spec.
 		return dockerExec(ctx, ctr, env, r, log, `exec `+client+` "$PFY_D"`)
 	case spec.EngineMongo:
 		if !ValidPGName(db) {
-			return fmt.Errorf("unusual database name %q", db)
+			return fmt.Errorf("invalid database name %q", db)
 		}
 		ctr, err := e.pgContainer(ctx, serviceID)
 		if err != nil {

@@ -54,7 +54,7 @@ function Login({ session }: { session: Session }) {
   const [secret, setSecret] = useState("");
   const [sending, setSending] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
-  const [error, setError] = useState<string | null>(() => takeSigninError());
+  const [error, setError] = useState<{ title: string; body?: string } | null>(() => { const e = takeSigninError(); return e ? { title: e } : null; });
   // With a provider, the token form waits behind a small text button.
   const [showSecret, setShowSecret] = useState(!provider);
 
@@ -70,7 +70,7 @@ function Login({ session }: { session: Session }) {
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
       await qc.invalidateQueries({ queryKey: ["session"] });
     } catch (err) {
-      setError(describeError(err).title);
+      setError(describeError(err));
       setSending(false);
     }
   };
@@ -85,10 +85,10 @@ function Login({ session }: { session: Session }) {
             {redirecting ? <><span className="spinner" /> Opening {provider.name}…</> : <>Sign in with {provider.name}</>}
           </a>
         )}
-        {error && <div className="error-box">{error}</div>}
+        {error && <div className="error-box"><b>{error.title}</b>{error.body && <div>{error.body}</div>}</div>}
         {provider && !showSecret && (
           <button type="button" className="link-btn login-alt" onClick={() => setShowSecret(true)}>
-            Log in with token
+            Sign in with the API token
           </button>
         )}
         {showSecret && (

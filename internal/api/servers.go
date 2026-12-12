@@ -225,7 +225,7 @@ func (s *Server) setServerMesh(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, e := range []string{m.Endpoint4, m.Endpoint6} {
 		if err := mesh.CheckEndpoint(e); err != nil {
-			return errf(400, "invalid", err.Error(), "endpoint %q", e)
+			return errf(400, "invalid", err.Error(), "invalid endpoint %q", e)
 		}
 	}
 	if s.fleet == nil {
@@ -384,7 +384,7 @@ func (s *Server) agentBinary(w http.ResponseWriter, r *http.Request) error {
 	}
 	arch := r.URL.Query().Get("arch")
 	if arch != "amd64" && arch != "arm64" {
-		return errf(400, "invalid", "", "arch is amd64 or arm64")
+		return errf(400, "invalid", "", "arch must be amd64 or arm64")
 	}
 	if v := r.URL.Query().Get("version"); v != "" && v != s.version {
 		return errf(409, "version", "", "this server runs %s, not %s", s.version, v)

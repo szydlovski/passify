@@ -95,7 +95,7 @@ func (s *Server) putAutoUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if c.Hour < 0 || c.Hour > 23 {
-		return errf(400, "invalid", "", "hour is 0–23")
+		return errf(400, "invalid", "", "hour must be 0–23")
 	}
 	if cur, _ := s.autoUpdate(r.Context()); c.Enabled && !cur.Enabled && !byPerson(r) {
 		return errf(403, "people_only", "ask a person to turn them on in the panel (Update Passify)", "only a person signed in to the panel can turn on automatic updates")
@@ -147,7 +147,7 @@ func (s *Server) autoUpdateTick(ctx context.Context, now time.Time) {
 			st.Alerted = version
 			s.saveAutoUpdateStatus(ctx, st)
 			_ = s.alerts.Send(ctx, alert.Alert{Kind: "update_waiting", Severity: "warning",
-				Title:   "Passify " + version + " waits to be installed",
+				Title:   "Update to Passify " + version + " is on hold",
 				Message: why + ". Automatic updates try again tomorrow; you can also update by hand under Server → Passify.",
 			}, "", 0)
 		}

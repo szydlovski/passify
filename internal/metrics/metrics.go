@@ -315,11 +315,11 @@ func (c *Collector) checkLevels(ctx context.Context, avg Sample) {
 			c.setHigh(x.key, true)
 			c.send(ctx, Alert{Kind: x.key + "_high", Severity: "warning",
 				Title:   fmt.Sprintf("%s at %.0f%%", x.what, x.v),
-				Message: fmt.Sprintf("%s use averaged %.0f%% over the last 5 minutes (alert at %d%%). The Server page shows which services use the most.", x.what, x.v, x.limit)})
+				Message: fmt.Sprintf("%s usage averaged %.0f%% over the last 5 minutes (alert at %d%%). The Server page shows which services use the most.", x.what, x.v, x.limit)})
 		case high && x.v < float64(x.limit-10):
 			c.setHigh(x.key, false)
 			c.send(ctx, Alert{Kind: x.key + "_ok", Severity: "info",
-				Title: fmt.Sprintf("%s back to %.0f%%", x.what, x.v), Message: fmt.Sprintf("%s use averaged %.0f%% over the last 5 minutes.", x.what, x.v)})
+				Title: fmt.Sprintf("%s back down to %.0f%%", x.what, x.v), Message: fmt.Sprintf("%s usage averaged %.0f%% over the last 5 minutes.", x.what, x.v)})
 		}
 	}
 }

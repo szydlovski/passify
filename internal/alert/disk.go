@@ -35,7 +35,7 @@ func (n *Notifier) WatchDisk(ctx context.Context, paths func(context.Context) []
 			case pct >= float64(cfg.DiskFreePercent)+5 && low[p]:
 				low[p] = false
 				_ = n.Send(ctx, Alert{Kind: "disk_ok", Severity: "info",
-					Title:   fmt.Sprintf("Disk space back: %.0f%% free", pct),
+					Title:   fmt.Sprintf("Disk space recovered: %.0f%% free", pct),
 					Message: fmt.Sprintf("%s has %s free of %s.", p, human(free), human(total)),
 				}, "", 0)
 			}

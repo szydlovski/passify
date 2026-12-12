@@ -99,7 +99,7 @@ func (m *Manager) DrillConfig(ctx context.Context) (DrillConfig, error) {
 
 func (m *Manager) SetDrillConfig(ctx context.Context, c DrillConfig) (DrillConfig, error) {
 	if c.Weekday < 0 || c.Weekday > 6 || c.Hour < 0 || c.Hour > 23 {
-		return c, errors.New("weekday is 0–6 (Sunday first) and hour 0–23")
+		return c, errors.New("weekday must be 0–6 (Sunday first) and hour 0–23")
 	}
 	return c, m.save(ctx, drillConfigKey, c)
 }

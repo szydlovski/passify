@@ -115,7 +115,7 @@ export function TrafficView({ range, setRange, data, error, empty, title, bare }
           <table className="t">
             <thead><tr><th>Referring site</th><th className="num">Requests</th></tr></thead>
             <tbody>
-              {data.referrers.length === 0 && <tr><td colSpan={2} className="muted">Nobody arrived from another site.</td></tr>}
+              {data.referrers.length === 0 && <tr><td colSpan={2} className="muted">No visits from other sites.</td></tr>}
               {data.referrers.slice(0, 15).map((r) => (
                 <tr key={r.host}><td className="mono">{r.host}</td><td className="num mono">{count(r.requests)}</td></tr>
               ))}
