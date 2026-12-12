@@ -40,6 +40,8 @@ export interface Spec {
   autoDeploy?: boolean;
   stopGrace?: number;
   preDeploy?: string;
+  // server runs the service on another server (its name); unset: the main server.
+  server?: string;
   cron?: CronJob[];
   ports?: PortSpec[];
   limits?: { cpus?: number; memory?: number };
@@ -163,6 +165,13 @@ export interface ServerInfo {
   containers: number; containersRunning: number; images: number; status: string;
   httpPort: number; httpsPort: number; github: boolean;
   remote?: boolean; lastSeen?: string; hostname?: string; version?: string;
+  services?: number; mesh?: MeshInfo;
+}
+export interface MeshSettings { listenPort?: number; endpoint4?: string; endpoint6?: string; noIPv6?: boolean }
+// MeshInfo: a server's side of the WireGuard mesh.
+export interface MeshInfo {
+  address: string; settings: MeshSettings; endpoint4?: string; endpoint6?: string;
+  mode?: string; error?: string; publicKey?: string; handshake?: number; joined: boolean;
 }
 
 export interface ReleaseInfo {
@@ -500,7 +509,8 @@ export const api = {
 
   routes: () => call<Route[]>("GET", "/routes"),
   servers: () => call<ServerInfo[]>("GET", "/servers"),
-  addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string }>("POST", "/servers", { name }),
+  addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string; install: string }>("POST", "/servers", { name }),
+  setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),
   removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),
 };

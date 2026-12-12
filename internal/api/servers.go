@@ -189,9 +189,21 @@ func (s *Server) addServer(w http.ResponseWriter, r *http.Request) error {
 	writeJSON(w, 201, map[string]any{
 		"server": remoteView(srv, time.Now()), "token": token,
 		"command": "passifyd agent -server " + base + " -token " + token,
-		"install": "curl -fsSL https://raw.githubusercontent.com/szydlovski/passify/main/scripts/install.sh | sudo sh -s -- --agent --server " + base + " --token " + token,
+		"install": s.agentInstall(r.Context(), base, token),
 	})
 	return nil
+}
+
+// agentInstall is the one-liner that installs this Passify's release as
+// an agent on another server.
+func (s *Server) agentInstall(ctx context.Context, base, token string) string {
+	repo := s.releaseRepo(ctx)
+	ref, bin := "main", "https://github.com/"+repo+"/releases/latest/download/passifyd-linux-$(dpkg --print-architecture)"
+	if strings.HasPrefix(s.version, "v") {
+		ref, bin = s.version, "https://github.com/"+repo+"/releases/download/"+s.version+"/passifyd-linux-$(dpkg --print-architecture)"
+	}
+	return "curl -fsSL https://raw.githubusercontent.com/" + repo + "/" + ref + "/scripts/install.sh | sudo bash -s -- --agent " +
+		base + " " + token + " " + bin
 }
 
 // setServerMesh: PUT /api/v1/servers/{id}/mesh — how other servers reach

@@ -17,7 +17,7 @@ import { MetricsTab, bytes } from "../metrics";
 // xterm.js is large; load it only when a terminal is opened.
 const TerminalTab = lazy(() => import("../terminal").then((m) => ({ default: m.TerminalTab })));
 import { ChangeList } from "../changes";
-import { BucketCard, BucketConnection, CronTab, describeSchedule, LimitsCard, PortsCard, PreDeployCard } from "../serviceExtras";
+import { BucketCard, BucketConnection, CronTab, describeSchedule, LimitsCard, PortsCard, PreDeployCard, ServerCard } from "../serviceExtras";
 
 // ---------- the draft ----------
 // Settings live in one draft shared by the Domains, Variables, Volumes,
@@ -434,6 +434,7 @@ function Overview({ s }: { s: Service }) {
             )}
             <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
             {s.kind === "app" && !sp.domains?.length && <div><dt>Runs as</dt><dd>Worker: no public address. <Link to={`${base}/domains`}>Add a domain</Link></dd></div>}
+            {sp.server && <div><dt>Server</dt><dd>{sp.server}</dd></div>}
             {sp.preDeploy && <div><dt>Pre-deploy</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.preDeploy}</dd></div>}
             {(sp.cron?.length ?? 0) > 0 && <div><dt>Cron jobs</dt><dd><Link to={`${base}/cron`}>{sp.cron!.map((j) => `${j.name} (${describeSchedule(j.schedule) || j.schedule}${j.paused ? ", paused" : ""})`).join(", ")}</Link></dd></div>}
             {(sp.ports?.length ?? 0) > 0 && <div><dt>TCP ports</dt><dd className="mono" style={{ fontSize: 12 }}><Link to={`${base}/domains`}>{sp.ports!.map((p) => `${p.public ?? "?"}→${p.port}`).join(", ")}</Link></dd></div>}
@@ -1237,6 +1238,7 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
 
       {s.kind === "static" && <StaticCard e={e} />}
       {s.kind === "bucket" && <BucketCard s={s} value={d.bucket} onChange={(bucket) => e.set((x) => ({ ...x, bucket }))} />}
+      {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <ServerCard s={s} value={d.server} onChange={(server) => e.set((x) => ({ ...x, server }))} />}
       {s.kind === "app" && <PreDeployCard value={d.preDeploy} onChange={(preDeploy) => e.set((x) => ({ ...x, preDeploy }))} />}
       {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <LimitsCard value={d.limits} onChange={(limits) => e.set((x) => ({ ...x, limits }))} />}
 

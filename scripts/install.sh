@@ -11,8 +11,20 @@
 #   passify-rollback.service      puts passifyd.prev back if a new version
 #                                 keeps failing to start
 # Docker Engine is installed from Docker's apt repository when missing.
+#
+# Another server for an existing Passify (Servers → Add server prints this):
+#   sudo ./install.sh --agent https://passify.example.com pfs_… ./passifyd
+# installs /opt/passify/passifyd as passify-agent.service, which reports to
+# that Passify and joins its WireGuard mesh, so services can run here.
 set -euo pipefail
 
+AGENT=""
+if [ "${1:-}" = "--agent" ]; then
+  AGENT=1
+  AGENT_SERVER="${2:?--agent needs the main Passify URL}"
+  AGENT_TOKEN="${3:?--agent needs the token from Add server}"
+  shift 3
+fi
 SRC="${1:-./passifyd}"
 # Where the panel listens on a new install. Keep loopback on any server the
 # internet can reach; a VM on a private network may pass
@@ -38,8 +50,12 @@ if ! command -v docker >/dev/null 2>&1; then
   systemctl enable --now docker
 fi
 
+if ! command -v ip >/dev/null 2>&1; then
+  apt-get install -y -qq iproute2
+fi
+
 echo "▸ Installing passifyd to $DIR"
-install -d -m 0755 "$DIR" "$DIR/data" /etc/passify
+install -d -m 0755 "$DIR" /etc/passify
 TMP="$(mktemp)"
 case "$SRC" in
   http://*|https://*) curl -fsSL "$SRC" -o "$TMP" ;;
@@ -50,6 +66,49 @@ chmod 0755 "$TMP"
 [ -f "$DIR/passifyd" ] && cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
 mv "$TMP" "$DIR/passifyd"
 
+if [ -n "$AGENT" ]; then
+  AGENT_ENV=/etc/passify/agent.env
+  install -d -m 0700 "$DIR/agent"
+  cat > "$AGENT_ENV" <<CONF
+# Passify agent. Restart after changing: systemctl restart passify-agent
+PASSIFY_SERVER=$AGENT_SERVER
+PASSIFY_AGENT_TOKEN=$AGENT_TOKEN
+PASSIFY_AGENT_DATA=$DIR/agent
+CONF
+  chmod 0600 "$AGENT_ENV"
+  cat > /etc/systemd/system/passify-agent.service <<UNIT
+[Unit]
+Description=Passify agent
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+EnvironmentFile=$AGENT_ENV
+ExecStart=$DIR/passifyd agent
+Restart=always
+RestartSec=5
+# Containers belong to Docker: stopping the agent leaves them running.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable passify-agent.service >/dev/null
+  systemctl restart passify-agent.service
+  sleep 3
+  systemctl --no-pager --lines=5 status passify-agent.service | head -8 || true
+  echo
+  echo "Passify agent $("$DIR/passifyd" --version) is running and reports to $AGENT_SERVER."
+  echo "  The servers talk WireGuard over UDP 51820 (change it under the server's"
+  echo "  Mesh card in the panel). Open it in the firewall here, or on the main"
+  echo "  server: one side being reachable is enough."
+  echo "  Logs:      journalctl -u passify-agent -f"
+  exit 0
+fi
+
+install -d -m 0755 "$DIR/data"
 if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<CONF
 # Passify settings. Restart after changing: systemctl restart passify

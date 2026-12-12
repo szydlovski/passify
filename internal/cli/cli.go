@@ -51,6 +51,8 @@ Everyday:
   restart|stop|start <service>
   rollback <service>         redeploy the revision before (--to N); no rebuild
                              while its build is still on the server
+  machines                   the Passify's servers and their WireGuard mesh
+  move <service> <server>    run a service on another server ("main": the main one)
   jobs <service>             cron jobs: schedule, next and last run
   jobs run <service> <job>   run a cron job now and follow it
   logs <service>             recent logs (-n 200, -f to follow)
@@ -159,6 +161,10 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdLogs(ctx, c, rest)
 	case "ops":
 		return a.cmdOps(ctx, c, rest)
+	case "machines":
+		return a.cmdMachines(ctx, c, rest)
+	case "move":
+		return a.cmdMove(ctx, c, rest)
 	case "jobs":
 		return a.cmdJobs(ctx, c, rest)
 	case "vars":
@@ -348,6 +354,7 @@ type serviceView struct {
 		Domains []struct {
 			Host string `json:"host"`
 		} `json:"domains"`
+		Server string `json:"server"`
 	} `json:"spec"`
 	URLs []string `json:"urls"`
 }
@@ -412,7 +419,11 @@ func (a *app) cmdStatus(ctx context.Context, c *mcp.Client, args []string) error
 				}
 			}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.ref(), state, rev, s.source(), strings.Join(hosts, " "))
+		src := s.source()
+		if s.Spec.Server != "" {
+			src += " @ " + s.Spec.Server
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.ref(), state, rev, src, strings.Join(hosts, " "))
 	}
 	if err := w.Flush(); err != nil {
 		return err

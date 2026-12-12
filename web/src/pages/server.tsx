@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { ago, Crumbs, describeError, Empty, Sheet, useConfirm, useToast } from "../ui";
-import type { ServerInfo, SystemInfo } from "../api";
+import type { MeshSettings, ServerInfo, SystemInfo } from "../api";
 import { startUpdating } from "../updating";
 import { ServerHistory } from "../serverMetrics";
 
@@ -26,8 +26,8 @@ export function ServerPage() {
       </div>
       {s.remote && (
         <div className="notice quiet"><span className="muted" style={{ fontSize: 13 }}>
-          {s.status === "waiting" ? "Waiting for its agent to report for the first time." : <>Reports as an agent{s.hostname ? <> from <span className="mono">{s.hostname}</span></> : ""}{s.version ? `, Passify ${s.version}` : ""}{s.lastSeen ? `, last ${ago(s.lastSeen)}` : ""}.</>}
-          {" "}Services run on {servers.data?.[0]?.name ?? "the main server"} for now; this server reports its metrics.
+          {s.status === "waiting" ? "Waiting for its agent to report for the first time." : <>Runs as an agent{s.hostname ? <> on <span className="mono">{s.hostname}</span></> : ""}{s.version ? `, Passify ${s.version}` : ""}{s.lastSeen ? `, last report ${ago(s.lastSeen)}` : ""}.</>}
+          {" "}{s.services ? `${s.services} service${s.services === 1 ? "" : "s"} run here.` : "No services run here yet: pick this server under a service's Settings → Server."}
         </span></div>
       )}
       <div className="card card-pad">
@@ -40,6 +40,7 @@ export function ServerPage() {
           <div><dt>Images</dt><dd>{s.images} {!s.remote && <CleanupButton />}</dd></div>
         </dl>
       </div>
+      {(s.remote || (servers.data?.length ?? 0) > 1) && <MeshCard s={s} />}
       <ServerHistory id={s.id} />
       {!s.remote && <PassifyCard />}
       {!s.remote && <OtherServers servers={servers.data!.slice(1)} />}
@@ -194,14 +195,16 @@ function OtherServers({ servers }: { servers: ServerInfo[] }) {
       <div className="card-head">
         <div>
           <div className="card-title">Other servers</div>
-          <div className="muted" style={{ fontSize: 13 }}>Servers that report their CPU, memory, disks and Docker here. Running services on them comes later.</div>
+          <div className="muted" style={{ fontSize: 13 }}>Servers joined over a WireGuard mesh. Services run on them when their settings say so; this server still builds images and serves every domain.</div>
         </div>
         <button type="button" className="btn sm" onClick={() => setAdding(true)}>Add server</button>
       </div>
       {servers.map((x) => (
         <Link key={x.id} to={`/servers/${x.id}`} className="op-row">
           <div className="top"><span style={{ fontWeight: 600 }}>{x.name}</span><span className={"pill " + (x.status === "online" ? "ok" : x.status === "waiting" ? "warn" : "bad")}>{STATUS[x.status] ?? x.status}</span></div>
-          <div className="muted" style={{ fontSize: 13 }}>{x.lastSeen ? `${x.hostname ?? ""} · last report ${ago(x.lastSeen)}` : "No report yet"}</div>
+          <div className="muted" style={{ fontSize: 13 }}>{x.lastSeen
+            ? `${x.hostname ?? ""} · last report ${ago(x.lastSeen)} · ${meshLine(x)} · ${x.services ?? 0} service${x.services === 1 ? "" : "s"}`
+            : "No report yet"}</div>
         </Link>
       ))}
       {adding && <AddServer onClose={() => setAdding(false)} />}
@@ -216,12 +219,14 @@ function AddServer({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [cmd, setCmd] = useState("");
+  const [install, setInstall] = useState("");
   const add = async () => {
     setBusy(true);
     setErr("");
     try {
       const r = await api.addServer(name.trim());
       setCmd(r.command);
+      setInstall(r.install);
       qc.invalidateQueries({ queryKey: ["servers"] });
     } catch (e) {
       setErr(describeError(e).title);
@@ -241,11 +246,18 @@ function AddServer({ onClose }: { onClose: () => void }) {
       ) : (
         <>
           <div className="muted" style={{ fontSize: 13 }}>
-            On the new server, download <span className="mono">passifyd</span> from the same release as this one, then run it as an agent (as a systemd service to keep it running).
+            On the new server (Ubuntu or Debian with Docker), run this as root. It installs the same Passify release as an agent under systemd.
             The token is shown only now.
           </div>
-          <pre className="diff code" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{cmd}</pre>
-          <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(cmd); toast({ title: "Copied" }); }}>Copy command</button>
+          <pre className="diff code" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{install}</pre>
+          <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(install); toast({ title: "Copied" }); }}>Copy install command</button>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Or, with <span className="mono">passifyd</span> already there: <span className="mono" style={{ wordBreak: "break-all" }}>{cmd}</span>
+          </div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            The servers connect over WireGuard on UDP port {MESH_PORT}. Open it on both sides (or at least on one: a server behind NAT calls out and stays connected).
+            Behind NAT with forwarded ports, set the forwarded port under the server's Mesh card once it reports.
+          </div>
         </>
       )}
     </Sheet>
@@ -258,8 +270,104 @@ function RemoveServer({ s }: { s: ServerInfo }) {
   const nav = useNavigate();
   const run = () => ask({
     title: `Remove ${s.name}?`, danger: true, confirmLabel: "Remove", busyLabel: "Removing",
-    body: <>Its agent token stops working and its metrics are deleted. Stop <span className="mono">passifyd agent</span> on that server too.</>,
+    body: <>Its agent token stops working, it leaves the mesh and its metrics are deleted. Services must move off it first. Stop <span className="mono">passifyd agent</span> on that server too.</>,
     run: async () => { await api.removeServer(s.id); await qc.invalidateQueries({ queryKey: ["servers"] }); nav("/servers/local"); },
   });
   return <button type="button" className="btn" onClick={run}>Remove…</button>;
+}
+
+const MESH_PORT = 51820;
+
+function meshLine(x: ServerInfo): string {
+  const m = x.mesh;
+  if (!m?.joined) return "not in the mesh";
+  if (m.error) return "mesh error";
+  if (m.handshake === undefined || m.handshake < 0) return "mesh: no handshake yet";
+  return m.handshake < 180 ? "mesh connected" : `mesh: last handshake ${Math.round(m.handshake / 60)} min ago`;
+}
+
+// MeshCard: how this server takes part in the WireGuard mesh, and the
+// addresses other servers use to reach it.
+function MeshCard({ s }: { s: ServerInfo }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const m = s.mesh;
+  const [edit, setEdit] = useState<MeshSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  if (!m) return null;
+  const save = async () => {
+    if (!edit) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await api.setServerMesh(s.id, { ...edit, listenPort: edit.listenPort || undefined });
+      await qc.invalidateQueries({ queryKey: ["servers"] });
+      setEdit(null);
+      toast({ title: "Mesh settings saved", body: s.remote ? "The agent picks them up with its next report." : undefined });
+    } catch (e) {
+      setErr(describeError(e).title);
+    } finally {
+      setBusy(false);
+    }
+  };
+  let state: React.ReactNode;
+  if (!s.remote) state = m.error ? <span className="pill bad">error</span> : m.mode ? <span className="pill ok">up</span> : <span className="pill">off</span>;
+  else if (!m.joined) state = <span className="pill warn">not joined</span>;
+  else if (m.error) state = <span className="pill bad">error</span>;
+  else if (m.handshake === undefined || m.handshake < 0) state = <span className="pill warn">no handshake</span>;
+  else state = <span className={"pill " + (m.handshake < 180 ? "ok" : "warn")}>{m.handshake < 180 ? "connected" : "stale"}</span>;
+  const port = m.settings.listenPort || MESH_PORT;
+  return (
+    <div className="card card-pad" style={{ marginTop: 16 }}>
+      <div className="card-head">
+        <div>
+          <div className="card-title">Mesh {state}</div>
+          <div className="muted" style={{ fontSize: 13 }}>WireGuard between this Passify's servers{m.mode ? ` (${m.mode === "kernel" ? "kernel" : "built into passifyd"})` : ""}.</div>
+        </div>
+        {!edit && <button type="button" className="btn sm" onClick={() => setEdit({ ...m.settings })}>Edit</button>}
+      </div>
+      {m.error && <div className="error-box" style={{ marginBottom: 12 }}>{m.error}</div>}
+      {s.remote && !m.joined && <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+        Its agent doesn't take part in the mesh: update it to this Passify's version, run it as root, and without <span className="mono">-no-mesh</span>.
+      </div>}
+      {s.remote && m.joined && (m.handshake === undefined || m.handshake < 0) && <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+        The servers haven't reached each other yet. Check that UDP {port} is open on this server (or on the main server), and that the addresses below are right; behind NAT, set the forwarded port.
+      </div>}
+      {!edit ? (
+        <dl className="kv">
+          <div><dt>Mesh address</dt><dd className="mono">{m.address}</dd></div>
+          <div><dt>WireGuard port</dt><dd className="mono">UDP {port}</dd></div>
+          <div><dt>Reached over IPv4 at</dt><dd className="mono">{m.endpoint4 || <span className="muted">— (not known; it calls out)</span>}{m.settings.endpoint4 ? "" : m.endpoint4 ? <span className="muted"> · detected</span> : ""}</dd></div>
+          <div><dt>Reached over IPv6 at</dt><dd className="mono">{m.endpoint6 || <span className="muted">—</span>}{m.settings.endpoint6 ? "" : m.endpoint6 ? <span className="muted"> · detected</span> : ""}</dd></div>
+          {m.publicKey && <div><dt>Public key</dt><dd className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{m.publicKey}</dd></div>}
+        </dl>
+      ) : (
+        <>
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "1 1 120px" }}><span>WireGuard port (UDP)</span>
+              <input className="input mono" value={edit.listenPort ?? ""} placeholder={String(MESH_PORT)} inputMode="numeric"
+                onChange={(e) => setEdit({ ...edit, listenPort: Number(e.target.value.replace(/\D/g, "")) || undefined })} />
+              <small>What WireGuard listens on here.</small></label>
+            <label className="field" style={{ flex: "2 1 220px" }}><span>IPv4 address:port others send to</span>
+              <input className="input mono" value={edit.endpoint4 ?? ""} placeholder={m.endpoint4 || "203.0.113.7:51820"}
+                onChange={(e) => setEdit({ ...edit, endpoint4: e.target.value || undefined })} />
+              <small>Behind NAT: the public address and the forwarded port. Empty: detected.</small></label>
+          </div>
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "2 1 220px" }}><span>IPv6 [address]:port</span>
+              <input className="input mono" value={edit.endpoint6 ?? ""} placeholder={m.endpoint6 || "[2001:db8::7]:51820"}
+                onChange={(e) => setEdit({ ...edit, endpoint6: e.target.value || undefined })} />
+              <small>Empty: its first public IPv6 address. Used whenever both sides have IPv6.</small></label>
+          </div>
+          <label className="check"><input type="checkbox" checked={!!edit.noIPv6} onChange={(e) => setEdit({ ...edit, noIPv6: e.target.checked || undefined })} /> Don't use IPv6 for the mesh</label>
+          {err && <div className="error-box">{err}</div>}
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button type="button" className="btn primary sm" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+            <button type="button" className="btn sm" onClick={() => { setEdit(null); setErr(""); }}>Cancel</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }

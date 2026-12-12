@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Detection, type Engine, type Service, type Spec } from "./api";
 import { describeError, Dialog, ENGINE, useToast } from "./ui";
 import { DNSHint } from "./dns";
@@ -96,6 +96,9 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [composeTarget, setComposeTarget] = useState("");
   const [env, setEnv] = useState<Record<string, string>>({});
   const [autoDeploy, setAutoDeploy] = useState(true);
+  const [server, setServer] = useState("");
+  const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, staleTime: 30_000 }).data;
+  const remotes = (servers ?? []).filter((x) => x.remote && x.mesh?.joined);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ title: string; body?: string } | null>(null);
 
@@ -204,6 +207,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     setError(null);
     try {
       const sp = build();
+      if (server && sp.kind !== "compose" && sp.kind !== "static") sp.server = server;
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;
@@ -463,6 +467,15 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
             <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>
           </label>
+          {remotes.length > 0 && src !== "compose" && src !== "static" && (
+            <label className="field"><span>Server</span>
+              <select className="select" value={server} onChange={(e) => setServer(e.target.value)}>
+                <option value="">{servers?.[0]?.name ?? "main"} (main)</option>
+                {remotes.map((x) => <option key={x.id} value={x.name}>{x.name}{x.status === "online" ? "" : ` (${x.status})`}</option>)}
+              </select>
+              <small>Where it runs. Domains are still served by the main server; traffic reaches it over the mesh.</small>
+            </label>
+          )}
 
           {src === "bucket" && (
             <div className="row">

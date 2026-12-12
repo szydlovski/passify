@@ -278,3 +278,40 @@ export function BucketConnection({ s }: { s: Service }) {
     </div>
   );
 }
+
+// ---------- server ----------
+
+// ServerCard picks the server a service runs on. Shown once there is more
+// than one server; services whose data lives in volumes stay put once
+// deployed (they move by backup and restore).
+export function ServerCard({ s, value, onChange }: { s: Service; value?: string; onChange: (v?: string) => void }) {
+  const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, staleTime: 30_000 }).data;
+  const remotes = servers?.filter((x) => x.remote) ?? [];
+  if (!remotes.length) return null;
+  const main = servers?.[0]?.name ?? "main";
+  const stateful = s.kind === "database" || s.kind === "bucket" || (s.spec?.volumes ?? []).some((v) => v.name);
+  const locked = stateful && s.deployedRevision > 0;
+  const current = remotes.find((x) => x.name === value);
+  return (
+    <div className="card card-pad">
+      <div className="card-title">Server</div>
+      {locked ? (
+        <div style={{ fontSize: 13 }}>
+          Runs on <b>{value || `${main} (main)`}</b>.{" "}
+          <span className="muted">Its data is in volumes there, so it doesn't move by itself: back it up, create a new service on the other server and restore the backup into it.</span>
+        </div>
+      ) : (
+        <label className="field"><span>Runs on</span>
+          <select className="select" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)}>
+            <option value="">{main} (main)</option>
+            {remotes.map((x) => <option key={x.id} value={x.name} disabled={!x.mesh?.joined}>{x.name}{x.mesh?.joined ? (x.status === "online" ? "" : ` (${x.status})`) : " (not in the mesh)"}</option>)}
+          </select>
+          <small>
+            The main server builds images and serves every domain; the service's traffic reaches it over the WireGuard mesh.
+            Services of this environment find each other by name on any server.
+            {current && current.status !== "online" && <> {current.name} is {current.status}: deploys there fail until it reports again.</>}
+          </small></label>
+      )}
+    </div>
+  );
+}
