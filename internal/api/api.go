@@ -144,6 +144,8 @@ func (s *Server) Handler() http.Handler {
 	open("POST /oauth/register", s.oauthRegister)
 	open("POST /oauth/token", s.oauthToken)
 	open("POST /api/v1/agent/report", s.agentReport)
+	open("GET /api/v1/agent/binary", s.agentBinary)
+	m.Handle("GET /install.sh", s.wrap(s.installScript))
 	open("POST /oauth/revoke", s.oauthRevoke)
 	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
 		"/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke"} {
@@ -258,6 +260,8 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
+	h("GET /api/v1/system/auto-update", s.getAutoUpdate)
+	h("PUT /api/v1/system/auto-update", s.putAutoUpdate)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
 	h("GET /api/v1/system/platform-domain", s.getPlatform)
 	h("PUT /api/v1/system/platform-domain", s.putPlatform)

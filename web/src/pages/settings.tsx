@@ -61,6 +61,7 @@ export function Settings() {
       <PlatformDomainCard />
       <AddressCard />
       <PortsSettingsCard />
+      <TrafficSettingsCard />
     </>,
   };
 
@@ -621,6 +622,28 @@ function PanelDomainCard() {
 
 // PortsSettingsCard: where published TCP ports come from. A NAT server
 // forwards only a few IPv4 ports, sometimes under other numbers.
+// TrafficSettingsCard turns traffic analytics on or off.
+function TrafficSettingsCard() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["traffic-settings"], queryFn: api.trafficSettings });
+  if (!q.data) return null;
+  const set = async (enabled: boolean) => qc.setQueryData(["traffic-settings"], await api.setTrafficSettings(enabled));
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title">Traffic analytics</div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Requests, errors, latency, bandwidth, visitors and top paths per service, counted from the proxy's access log on this server.
+            No visitor addresses are stored. Minutes are kept 48 hours, hours 90 days.
+          </div>
+        </div>
+        <label className="check"><input type="checkbox" checked={q.data.enabled} onChange={(e) => set(e.target.checked)} /> On</label>
+      </div>
+    </div>
+  );
+}
+
 function PortsSettingsCard() {
   const q = useQuery({ queryKey: ["ports"], queryFn: api.ports });
   const qc = useQueryClient();

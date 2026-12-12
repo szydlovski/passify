@@ -56,6 +56,10 @@ Everyday:
   jobs <service>             cron jobs: schedule, next and last run
   jobs run <service> <job>   run a cron job now and follow it
   logs <service>             recent logs (-n 200, -f to follow)
+  traffic <service>          requests, errors, latency, visitors, top paths
+                             (--range 1h|24h|7d|30d)
+  drill [run]                the last restore drill, or run one and follow it
+                             (exits 1 when it failed)
   ops [service]              recent operations
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
@@ -167,6 +171,10 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdMove(ctx, c, rest)
 	case "jobs":
 		return a.cmdJobs(ctx, c, rest)
+	case "traffic":
+		return a.cmdTraffic(ctx, c, rest)
+	case "drill":
+		return a.cmdDrill(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
 	case "link":

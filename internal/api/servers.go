@@ -8,7 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"passify/internal/metrics"
 	"passify/internal/spec"
 	"passify/internal/store"
+	"passify/scripts"
 )
 
 // Servers: this one ("local"), plus remote servers whose passifyd runs as
@@ -194,16 +198,18 @@ func (s *Server) addServer(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// agentInstall is the one-liner that installs this Passify's release as
-// an agent on another server.
-func (s *Server) agentInstall(ctx context.Context, base, token string) string {
-	repo := s.releaseRepo(ctx)
-	ref, bin := "main", "https://github.com/"+repo+"/releases/latest/download/passifyd-linux-$(dpkg --print-architecture)"
-	if strings.HasPrefix(s.version, "v") {
-		ref, bin = s.version, "https://github.com/"+repo+"/releases/download/"+s.version+"/passifyd-linux-$(dpkg --print-architecture)"
-	}
-	return "curl -fsSL https://raw.githubusercontent.com/" + repo + "/" + ref + "/scripts/install.sh | sudo bash -s -- --agent " +
-		base + " " + token + " " + bin
+// agentInstall is the one-liner that installs an agent on another server:
+// this Passify's own install.sh, which downloads passifyd from here too
+// (the very build running here, see agentBinary).
+func (s *Server) agentInstall(_ context.Context, base, token string) string {
+	return "curl -fsSL " + base + "/install.sh | sudo bash -s -- --agent " + base + " " + token
+}
+
+// installScript: GET /install.sh, no sign-in (it holds no secrets).
+func (s *Server) installScript(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	_, err := w.Write(scripts.Install)
+	return err
 }
 
 // setServerMesh: PUT /api/v1/servers/{id}/mesh — how other servers reach
@@ -282,6 +288,8 @@ func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Agents follow this version (see agent/update.go).
+	w.Header().Set(agent.VersionHeader, s.version)
 	var rep agent.Report
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&rep); err != nil {
 		return errf(400, "bad_request", "", "invalid report: %s", err)
@@ -360,4 +368,51 @@ func (s *Server) serverMetrics(w http.ResponseWriter, r *http.Request) error {
 	writeJSON(w, 200, map[string]any{"range": rng, "step": int(step.Seconds()), "points": pts,
 		"latest": latest, "services": names})
 	return nil
+}
+
+// agentBinary serves passifyd to an agent updating itself:
+// GET /api/v1/agent/binary?arch=amd64&version=x.y.z (agent token). The
+// same architecture gets this server's own binary; another one the
+// release asset of this version.
+func (s *Server) agentBinary(w http.ResponseWriter, r *http.Request) error {
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !strings.HasPrefix(tok, agent.TokenPrefix) {
+		return errf(401, "unauthorized", "", "an agent token is required")
+	}
+	if _, err := s.st.ServerByToken(r.Context(), hashAgentToken(tok)); err != nil {
+		return errf(401, "unauthorized", "", "unknown agent token")
+	}
+	arch := r.URL.Query().Get("arch")
+	if arch != "amd64" && arch != "arm64" {
+		return errf(400, "invalid", "", "arch is amd64 or arm64")
+	}
+	if v := r.URL.Query().Get("version"); v != "" && v != s.version {
+		return errf(409, "version", "", "this server runs %s, not %s", s.version, v)
+	}
+	if arch == runtime.GOARCH {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, err = io.Copy(w, f)
+		return err
+	}
+	if _, ok := semver(s.version); !ok {
+		return errf(409, "dev_build", "", "a development build can only serve its own architecture (%s)", runtime.GOARCH)
+	}
+	rc, _, sum, err := s.releaseSourceFor(r.Context(), s.version, arch)
+	if err != nil {
+		return errf(502, "release", "", "%s", err)
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Checksum-Sha256", sum)
+	_, err = io.Copy(w, rc)
+	return err
 }

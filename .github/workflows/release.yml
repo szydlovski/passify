@@ -66,6 +66,7 @@ jobs:
                 -ldflags "-s -w" -o dist/passify-$OS-$ARCH$EXT ./cmd/passify
             done
           done
+          cp scripts/install.sh dist/install.sh
           for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
           ./dist/passifyd-linux-amd64 --version
 

@@ -135,6 +135,12 @@ var repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 // releaseSource resolves {"release": "latest" | "0.2.0" | "v0.2.0"} to the
 // binary's stream and its published checksum.
 func (s *Server) releaseSource(ctx context.Context, which string) (io.ReadCloser, string, string, error) {
+	return s.releaseSourceFor(ctx, which, runtime.GOARCH)
+}
+
+// releaseSourceFor is releaseSource for another architecture (agents).
+func (s *Server) releaseSourceFor(ctx context.Context, which, arch string) (io.ReadCloser, string, string, error) {
+	asset := "passifyd-linux-" + arch
 	repo := s.releaseRepo(ctx)
 	var rel github.Release
 	var err error
@@ -149,14 +155,14 @@ func (s *Server) releaseSource(ctx context.Context, which string) (io.ReadCloser
 	var bin, sum *github.Asset
 	for i, a := range rel.Assets {
 		switch a.Name {
-		case assetName():
+		case asset:
 			bin = &rel.Assets[i]
-		case assetName() + ".sha256":
+		case asset + ".sha256":
 			sum = &rel.Assets[i]
 		}
 	}
 	if bin == nil || sum == nil {
-		return nil, "", "", fmt.Errorf("release %s needs %s and %s.sha256", rel.Tag, assetName(), assetName())
+		return nil, "", "", fmt.Errorf("release %s needs %s and %s.sha256", rel.Tag, asset, asset)
 	}
 	sr, err := s.gh.DownloadAsset(ctx, repo, sum.ID)
 	if err != nil {
@@ -166,7 +172,7 @@ func (s *Server) releaseSource(ctx context.Context, which string) (io.ReadCloser
 	sr.Close()
 	want := strings.ToLower(strings.Fields(string(raw) + " ")[0])
 	if len(want) != 64 {
-		return nil, "", "", fmt.Errorf("%s.sha256 in %s isn't a sha256 checksum", assetName(), rel.Tag)
+		return nil, "", "", fmt.Errorf("%s.sha256 in %s isn't a sha256 checksum", asset, rel.Tag)
 	}
 	body, err := s.gh.DownloadAsset(ctx, repo, bin.ID)
 	if err != nil {

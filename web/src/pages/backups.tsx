@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as BackupsInfo, } from "../api";
 import { StorageField } from "../storage";
+import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
 import { ago, Crumbs, describeError, Dialog, Icon, Sheet, useToast } from "../ui";
 
@@ -30,6 +31,7 @@ export function Backups() {
           {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}.</div>}
           {d.apps.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
           <JobList info={d} onSettings={setSheet} />
+          <RestoreDrills />
           <div className="list-head"><span className="section-label">Recent runs</span></div>
           <Runs kind="system" info={d} />
           <Runs kind="apps" info={d} />

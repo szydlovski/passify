@@ -1,3 +1,4 @@
+import { TrafficTab } from "../traffic";
 import { FromRepoNotice } from "../stack";
 import { ServiceBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -99,7 +100,7 @@ function stable(v: unknown): string {
 type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean; dirty?: boolean };
 
 // ---------- page ----------
-const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["metrics", "Metrics"], ["terminal", "Terminal"], ["backups", "Backups"]] as const;
+const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["traffic", "Traffic"], ["metrics", "Metrics"], ["terminal", "Terminal"], ["backups", "Backups"]] as const;
 
 export function ServicePage() {
   useTick();
@@ -227,7 +228,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       )}
 
       <nav className="tabs" aria-label="Service sections">
-        {RUNTIME_TABS.filter(([k]) => s.kind !== "static" || k === "overview" || k === "deployments").map(([k, label]) => (
+        {RUNTIME_TABS.filter(([k]) => s.kind !== "static" || k === "overview" || k === "deployments" || k === "traffic").map(([k, label]) => (
           <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (tab === k ? "active" : "")}>{label}</NavLink>
         ))}
         <span className="tabs-sep" aria-hidden="true" />
@@ -243,6 +244,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "overview" && <Overview s={s} />}
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}
+        {tab === "traffic" && <TrafficTab s={s} />}
         {tab === "metrics" && <MetricsTab s={s} />}
         {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
         {tab === "domains" && <DomainsTab s={s} e={edit} />}

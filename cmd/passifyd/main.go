@@ -393,6 +393,7 @@ func run(log *slog.Logger) error {
 	})
 	eng.CleanOneOffs(ctx)
 	go apiSrv.CronLoop(ctx)
+	go apiSrv.AutoUpdateLoop(ctx)
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           apiSrv.Handler(),

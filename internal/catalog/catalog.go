@@ -148,6 +148,8 @@ var Routes = []Route{
 	{"system.release", "GET", "/api/v1/system/release", "Whether a newer Passify release is on GitHub. Query: fresh=1.", false},
 	{"system.release_repo.set", "PUT", "/api/v1/system/release-repo", `The GitHub repository releases come from. Body {"repo": "owner/name"}; "" = default.`, false},
 	{"system.update", "POST", "/api/v1/system/update", `Install a new passifyd and restart. Body: the binary (application/octet-stream) or {"url","sha256"?}. Running operations block it.`, false},
+	{"system.autoupdate.get", "GET", "/api/v1/system/auto-update", "Automatic updates: whether they're on, the hour, the last daily check (current, waiting and why, installing, failed) and whether the restore-drill gate would let an update through now.", false},
+	{"system.autoupdate.set", "PUT", "/api/v1/system/auto-update", `Turn automatic updates on or off. Body {"enabled","hour":0-23}. Once a day in that hour Passify installs a newer release itself, only if nothing is running, the last restore drill passed and a fresh backup of Passify succeeds first; a version that doesn't start is rolled back.`, true},
 	{"events", "GET", "/api/v1/events", "Server-Sent Events stream of operation updates and log lines (not usable through call).", false},
 
 	{"dns.get", "GET", "/api/v1/dns", "DNS overview: provider connections, the public address records point at, and per-host status.", false},

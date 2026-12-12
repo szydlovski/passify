@@ -42,7 +42,7 @@ type Event struct {
 
 // LatencyBounds are the upper edges of the latency histogram, in
 // milliseconds; one more bucket holds everything slower.
-var LatencyBounds = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000}
+var LatencyBounds = []float64{1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000}
 
 // Counts is one service's traffic over some span.
 type Counts struct {

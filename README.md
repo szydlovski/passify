@@ -36,7 +36,32 @@ container.
 
 ## Running it on a server
 
-`scripts/install.sh` sets Passify up on Ubuntu/Debian with systemd. The panel
+One line on a fresh Ubuntu/Debian server (amd64 or arm64):
+
+```sh
+curl -fsSL https://github.com/szydlovski/passify/releases/latest/download/install.sh | sudo bash
+```
+
+It checks the machine first (architecture, memory, disk, whether something
+else holds ports 80/443), installs Docker when missing, downloads the latest
+release's `passifyd` and checks its sha256, and sets up `passify.service`
+with a rollback unit. Running it again upgrades in place (the old binary
+stays as `passifyd.prev`). `… | sudo bash -s -- --version 1.0.0` installs a
+given release, `sudo ./install.sh ./passifyd` a binary you built,
+`PASSIFY_REPO=owner/name` a fork's releases. While the repository is
+private, add a token that can read it: `… | sudo PASSIFY_GITHUB_TOKEN=… bash`.
+
+**Updates.** Server → Passify shows when a newer release is out and installs
+it (download, checksum, a `--version` check, swap, restart; a version that
+doesn't start is put back by `passify-rollback.service`). Tick **Install new
+releases automatically** to let Passify do it once a day in an hour you
+pick, but only when nothing is running, the last restore drill passed and a
+fresh backup of Passify succeeded right before; otherwise it waits a day and
+says why (and alerts once per version). Development builds never update
+themselves. Agents on other servers follow the main server's version by
+themselves.
+
+The panel
 listens on `127.0.0.1:7171` only: it controls Docker, so it never goes on
 the internet over plain HTTP. Reach it one of two ways:
 
@@ -141,6 +166,20 @@ sudo systemctl start passify
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump
 ```
 
+**Restore drills** (Backups → Restore drills) prove that backups come back.
+Every Sunday at 05:00 (adjustable) and on demand (`passify drill run`),
+Passify takes the newest copy of every backed-up file, reads it from S3 when
+the run went offsite (the copy that matters once the server is gone),
+decrypts it and restores it somewhere harmless: Passify's data archive is
+unpacked to a temporary folder, its database must pass SQLite's integrity
+check and every stored secret must open with the restored master key;
+database dumps load into a throwaway server of the same engine and version
+with no network (tables and rows counted); volume archives unpack in a
+throwaway container (files counted). Everything is removed afterwards. A
+failed drill sends a critical alert, and automatic updates wait for a
+passing one. The release workflow runs the same drills against real
+Postgres, MariaDB and MongoDB before it publishes anything.
+
 **More servers** (Servers → Other servers → Add server). Other machines run
 the same binary as an agent; Add server prints a one-line install
 (`install.sh --agent <panel> <token> <binary>`, a `passify-agent` systemd
@@ -217,6 +256,20 @@ them over 1 hour to 30 days and lists the services using the most;
 → Alerts) fire when the 5-minute CPU or memory average reaches a threshold
 (90 % by default) and when a container keeps restarting. Host numbers come
 from `/proc`, so metrics are collected on Linux only.
+
+## Traffic analytics
+
+Every request the proxy serves is counted per service from Caddy's access
+log: requests by status class, server-error rate, bandwidth, latency (p50,
+p95, p99 from a histogram), unique visitors, top paths (ids grouped as
+`:id`) and referring sites. The service's **Traffic** tab and the project's
+Traffic tab chart it over 1 hour to 30 days; `passify traffic
+acme.production.web` prints it. Nothing leaves the server and no addresses
+are stored: visitors are a HyperLogLog sketch per day over a hash salted
+with a random value that is thrown away after two days. Bots and scripts are
+counted but kept out of visitors. Caddy's own HTTP → HTTPS redirects are not
+counted. Minutes are kept 48 hours, hours (with paths) and days 90 days.
+Settings → Server turns it off.
 
 ## Appearance
 

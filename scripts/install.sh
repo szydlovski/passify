@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Installs Passify on a fresh Ubuntu/Debian server:
-#   sudo ./install.sh ./passifyd            # binary next to the script
-#   sudo ./install.sh https://…/passifyd    # or a URL
+# Installs (or upgrades) Passify on an Ubuntu/Debian server. One line:
+#
+#   curl -fsSL https://github.com/szydlovski/passify/releases/latest/download/install.sh | sudo bash
+#
+# That downloads the latest release for this machine (amd64 or arm64),
+# checks its sha256 and sets everything up. Running it again upgrades.
+#   … | sudo bash -s -- --version 1.0.0   # a specific release
+#   sudo ./install.sh ./passifyd           # a binary you built
+#   sudo ./install.sh https://…/passifyd   # or one at a URL
+# PASSIFY_REPO=owner/name picks a fork's releases.
 #
 # What it sets up, all visible afterwards:
 #   /opt/passify/passifyd         the daemon (one file, panel included)
@@ -13,19 +20,31 @@
 # Docker Engine is installed from Docker's apt repository when missing.
 #
 # Another server for an existing Passify (Servers → Add server prints this):
-#   sudo ./install.sh --agent https://passify.example.com pfs_… ./passifyd
-# installs /opt/passify/passifyd as passify-agent.service, which reports to
-# that Passify and joins its WireGuard mesh, so services can run here.
+#   … | sudo bash -s -- --agent https://passify.example.com pfs_…
+# installs passifyd from that Passify (same version) as
+# passify-agent.service, which reports to it and joins its WireGuard mesh,
+# so services can run here. Agents update themselves to follow it.
 set -euo pipefail
 
 AGENT=""
-if [ "${1:-}" = "--agent" ]; then
-  AGENT=1
-  AGENT_SERVER="${2:?--agent needs the main Passify URL}"
-  AGENT_TOKEN="${3:?--agent needs the token from Add server}"
-  shift 3
-fi
-SRC="${1:-./passifyd}"
+VERSION="${PASSIFY_VERSION:-latest}"
+REPO="${PASSIFY_REPO:-szydlovski/passify}"
+SRC=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent)
+      AGENT=1
+      AGENT_SERVER="${2:?--agent needs the main Passify URL}"
+      AGENT_TOKEN="${3:?--agent needs the token from Add server}"
+      AGENT_SERVER="${AGENT_SERVER%/}"
+      shift 3 ;;
+    --version) VERSION="${2:?--version needs a version, like 1.0.0}"; VERSION="${VERSION#v}"; shift 2 ;;
+    --repo) REPO="${2:?--repo needs owner/name}"; shift 2 ;;
+    -h|--help) sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
+    -*) echo "Unknown option $1" >&2; exit 2 ;;
+    *) SRC="$1"; shift ;;
+  esac
+done
 # Where the panel listens on a new install. Keep loopback on any server the
 # internet can reach; a VM on a private network may pass
 #   sudo PASSIFY_LISTEN=0.0.0.0:7171 ./install.sh
@@ -34,6 +53,30 @@ DIR=/opt/passify
 ENV_FILE=/etc/passify/passify.env
 
 [ "$(id -u)" = 0 ] || { echo "Run as root (sudo)." >&2; exit 1; }
+
+# ---- preflight: say what's wrong before changing anything ----
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "Passify runs on amd64 and arm64 Linux, not $(uname -m)." >&2; exit 1 ;;
+esac
+if ! command -v docker >/dev/null 2>&1 && ! command -v apt-get >/dev/null 2>&1; then
+  echo "No Docker and no apt-get: install Docker Engine first, then run this again." >&2
+  exit 1
+fi
+command -v curl >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq curl ca-certificates; }
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+[ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 900 ] && echo "⚠ Only ${MEM_MB} MB of memory: builds may run out. 2 GB or more is comfortable." >&2
+FREE_GB=$(df -Pk / | awk 'NR==2 {print int($4/1048576)}')
+[ "${FREE_GB:-0}" -lt 10 ] && echo "⚠ ${FREE_GB} GB free on /: images and backups need room. 20 GB or more is comfortable." >&2
+if [ -z "$AGENT" ] && command -v ss >/dev/null 2>&1; then
+  BUSY="$(ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null | grep -v -e docker-proxy -e passify || true)"
+  if [ -n "$BUSY" ]; then
+    echo "⚠ Something else listens on port 80 or 443; Passify's proxy needs them:" >&2
+    echo "$BUSY" | sed 's/^/    /' >&2
+    echo "  Stop it (or set PASSIFY_HTTP_PORT/PASSIFY_HTTPS_PORT in $ENV_FILE) and restart passify." >&2
+  fi
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "▸ Installing Docker Engine"
@@ -56,14 +99,55 @@ fi
 
 echo "▸ Installing passifyd to $DIR"
 install -d -m 0755 "$DIR" /etc/passify
+# fetch NAME DEST downloads a release asset. A private repository needs
+# PASSIFY_GITHUB_TOKEN (a token that can read it); then the API is used.
+fetch() {
+  if [ -z "${PASSIFY_GITHUB_TOKEN:-}" ]; then
+    if [ "$VERSION" = latest ]; then BASE="https://github.com/$REPO/releases/latest/download"
+    else BASE="https://github.com/$REPO/releases/download/v$VERSION"; fi
+    curl -fsSL "$BASE/$1" -o "$2" || {
+      echo "Couldn't download $1 from github.com/$REPO. If the repository is private," >&2
+      echo "set PASSIFY_GITHUB_TOKEN to a token that can read it: … | sudo PASSIFY_GITHUB_TOKEN=… bash" >&2
+      exit 1
+    }
+    return
+  fi
+  local api="https://api.github.com/repos/$REPO/releases" rel url
+  if [ "$VERSION" = latest ]; then rel="$api/latest"; else rel="$api/tags/v$VERSION"; fi
+  # The asset's API url is the nearest "url" line above its "name".
+  url="$(curl -fsSL -H "Authorization: Bearer $PASSIFY_GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "$rel" |
+    awk -v want="\"name\": \"$1\"," '/"url": ".*\/releases\/assets\//{u=$2} index($0, want){gsub(/[",]/, "", u); print u; exit}')"
+  [ -n "$url" ] || { echo "Release $VERSION of $REPO has no $1." >&2; exit 1; }
+  curl -fsSL -H "Authorization: Bearer $PASSIFY_GITHUB_TOKEN" -H "Accept: application/octet-stream" "$url" -o "$2"
+}
+
 TMP="$(mktemp)"
+trap 'rm -f "$TMP" "$TMP.sha256"' EXIT
 case "$SRC" in
   http://*|https://*) curl -fsSL "$SRC" -o "$TMP" ;;
+  "")
+    if [ -n "$AGENT" ]; then
+      # The main server hands out the exact build it runs.
+      echo "▸ Downloading passifyd ($ARCH) from $AGENT_SERVER"
+      curl -fsSL -H "Authorization: Bearer $AGENT_TOKEN" "$AGENT_SERVER/api/v1/agent/binary?arch=$ARCH" -o "$TMP"
+    else
+      echo "▸ Downloading passifyd-linux-$ARCH ($VERSION) from github.com/$REPO"
+      fetch "passifyd-linux-$ARCH" "$TMP"
+      fetch "passifyd-linux-$ARCH.sha256" "$TMP.sha256"
+      WANT="$(awk '{print $1}' "$TMP.sha256")"
+      GOT="$(sha256sum "$TMP" | awk '{print $1}')"
+      [ "$WANT" = "$GOT" ] || { echo "Checksum mismatch: got $GOT, the release says $WANT." >&2; exit 1; }
+      echo "  sha256 $GOT ✓"
+    fi ;;
   *) cp "$SRC" "$TMP" ;;
 esac
 chmod 0755 "$TMP"
-"$TMP" --version >/dev/null || { echo "That file doesn't run as passifyd." >&2; exit 1; }
-[ -f "$DIR/passifyd" ] && cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
+NEW_VERSION="$("$TMP" --version)" || { echo "That file doesn't run as passifyd." >&2; exit 1; }
+if [ -f "$DIR/passifyd" ]; then
+  OLD_VERSION="$("$DIR/passifyd" --version 2>/dev/null || echo unknown)"
+  echo "▸ Upgrading passifyd $OLD_VERSION → $NEW_VERSION (the old one stays as passifyd.prev)"
+  cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
+fi
 mv "$TMP" "$DIR/passifyd"
 
 if [ -n "$AGENT" ]; then

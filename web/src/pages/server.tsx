@@ -134,6 +134,42 @@ function ReleaseBlock() {
   );
 }
 
+// AutoUpdateRow: install new releases by themselves, once a day in a
+// chosen hour, behind the restore-drill gate.
+function AutoUpdateRow() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["auto-update"], queryFn: api.autoUpdate });
+  const [err, setErr] = useState("");
+  const v = q.data;
+  if (!v) return null;
+  const save = async (next: { enabled: boolean; hour: number }) => {
+    setErr("");
+    try { qc.setQueryData(["auto-update"], await api.setAutoUpdate(next)); } catch (e) { setErr(describeError(e).title); }
+  };
+  const st = v.status;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, margin: "0 0 12px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 13 }}>
+        <label className="check"><input type="checkbox" checked={v.enabled} onChange={(e) => save({ enabled: e.target.checked, hour: v.hour })} /> Install new releases automatically</label>
+        <span className="muted">daily at</span>
+        <select className="select sm" style={{ width: "auto" }} value={v.hour} aria-label="Update hour" onChange={(e) => save({ enabled: v.enabled, hour: +e.target.value })}>
+          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+        </select>
+      </div>
+      <div className="muted" style={{ fontSize: 12 }}>
+        Only when nothing is running, the last <Link to="/backups">restore drill</Link> passed and a fresh backup of Passify succeeds first. A version that doesn't start is rolled back.
+        {!v.gate.ok && <> <b style={{ color: "var(--warn)" }}>On hold now:</b> {v.gate.why}.</>}
+      </div>
+      {st.state && st.at && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          Last check {ago(st.at)}: <span className={"pill " + (st.state === "current" ? "ok" : st.state === "waiting" ? "warn" : st.state === "failed" ? "bad" : "info")}>{st.state}</span> {st.message}
+        </div>
+      )}
+      {err && <div className="error-box">{err}</div>}
+    </div>
+  );
+}
+
 // PassifyCard shows which Passify runs here and installs a new one.
 function PassifyCard() {
   const sys = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: (q) => (q.state.data?.lastUpdate?.state === "restarting" ? 2000 : false) });
@@ -166,6 +202,7 @@ function PassifyCard() {
         )}
       </div>
       {i.canUpdate && <ReleaseBlock />}
+      {i.canUpdate && <AutoUpdateRow />}
       <dl className="kv">
         <div><dt>Version</dt><dd className="mono">{i.version}</dd></div>
         <div><dt>Running since</dt><dd>{ago(i.startedAt)}</dd></div>

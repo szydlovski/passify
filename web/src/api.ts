@@ -513,7 +513,37 @@ export const api = {
   setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),
   removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),
+  traffic: (id: string, range: string) => call<TrafficReport>("GET", `/services/${encodeURIComponent(id)}/traffic?range=${range}`),
+  projectTraffic: (ref: string, range: string, env?: string) =>
+    call<{ report: TrafficReport; services: Record<string, { totals: TrafficSummary; spark: number[] }> }>("GET",
+      `/projects/${encodeURIComponent(ref)}/traffic?range=${range}${env ? `&environment=${encodeURIComponent(env)}` : ""}`),
+  trafficSettings: () => call<{ enabled: boolean }>("GET", "/system/traffic"),
+  setTrafficSettings: (enabled: boolean) => call<{ enabled: boolean }>("PUT", "/system/traffic", { enabled }),
+  autoUpdate: () => call<AutoUpdate>("GET", "/system/auto-update"),
+  setAutoUpdate: (v: { enabled: boolean; hour: number }) => call<AutoUpdate>("PUT", "/system/auto-update", v),
+  drills: () => call<Drills>("GET", "/backups/drills"),
+  setDrills: (c: DrillConfig) => call<Drills>("PUT", "/backups/drills", c),
+  runDrill: () => call<Drill>("POST", "/backups/drills/run"),
 };
+
+export type TrafficSummary = {
+  requests: number; s2xx: number; s3xx: number; s4xx: number; s5xx: number; bytes: number; bots: number;
+  errorRate: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; visitors: number;
+};
+export type TrafficPoint = { t: number; requests: number; s2xx: number; s3xx: number; s4xx: number; s5xx: number; bytes: number; p95Ms: number };
+export type TrafficReport = {
+  range: string; step: number; from: number; to: number; totals: TrafficSummary; series: TrafficPoint[];
+  paths: { path: string; requests: number; errors: number; avgMs: number }[];
+  referrers: { host: string; requests: number }[];
+  pathsSince: number; enabled: boolean;
+};
+export type DrillConfig = { enabled: boolean; weekday: number; hour: number };
+export type DrillCheck = {
+  kind: string; backup: string; file: string; service?: string; source?: string; state: "passed" | "failed" | "skipped";
+  result?: string; seconds: number; error?: string; backedUpAt: string;
+};
+export type Drill = { id: string; trigger: string; state: "running" | "passed" | "failed" | "empty"; startedAt: string; finishedAt?: string; checks: DrillCheck[]; error?: string };
+export type Drills = { config: DrillConfig; drills: Drill[]; running?: string; gate: { ok: boolean; why?: string } };
 
 // streamLogs follows a service's container output until aborted.
 export async function streamLogs(id: string, tail: number, onChunk: (text: string) => void, signal: AbortSignal) {
@@ -529,3 +559,9 @@ export async function streamLogs(id: string, tail: number, onChunk: (text: strin
     onChunk(value);
   }
 }
+
+export type AutoUpdate = {
+  enabled: boolean; hour: number;
+  status: { day?: string; at?: string; version?: string; state?: "current" | "installing" | "waiting" | "failed"; message?: string };
+  gate: { ok: boolean; why?: string };
+};

@@ -56,14 +56,7 @@ func (s *Server) systemInfo(ctx context.Context) systemInfo {
 	exe, _ := os.Executable()
 	info := systemInfo{Version: s.version, OS: runtime.GOOS, Arch: runtime.GOARCH, StartedAt: s.started, Binary: exe,
 		Systemd: os.Getenv("INVOCATION_ID") != ""}
-	switch {
-	case runtime.GOOS != "linux":
-		info.Why = "self-update runs on Linux servers; rebuild and restart passifyd here"
-	case !info.Systemd:
-		info.Why = "passifyd isn't running under systemd, so nothing would start the new version"
-	default:
-		info.CanUpdate = true
-	}
+	info.CanUpdate, info.Why = selfUpdatable()
 	var rec UpdateRecord
 	if raw, err := s.st.Setting(ctx, keyUpdate); err == nil && json.Unmarshal(raw, &rec) == nil && rec.To != "" {
 		info.LastUpdate = &rec
@@ -153,7 +146,6 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	next := exe + ".new"
 	src := "upload"
 	var body io.Reader = r.Body
 	wantSum := ""
@@ -190,54 +182,10 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 		body, src, wantSum = resp.Body, req.URL, strings.ToLower(req.SHA256)
 	}
 write:
-	f, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r))
 	if err != nil {
 		return err
 	}
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, 512<<20))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(next)
-		return err
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	if wantSum != "" && wantSum != sum {
-		os.Remove(next)
-		return errf(400, "checksum", "", "sha256 is %s, expected %s", sum, wantSum)
-	}
-	if n < 1<<20 {
-		os.Remove(next)
-		return errf(400, "invalid", "", "that's %d bytes; a passifyd binary is much bigger", n)
-	}
-	// The new binary must run and say which version it is.
-	vctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(vctx, next, "--version").Output()
-	ver := strings.TrimSpace(string(out))
-	if err != nil || ver == "" {
-		os.Remove(next)
-		return errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
-	}
-	if err := os.Rename(exe, exe+".prev"); err != nil {
-		os.Remove(next)
-		return err
-	}
-	if err := os.Rename(next, exe); err != nil {
-		_ = os.Rename(exe+".prev", exe)
-		return err
-	}
-	// Marks the new binary as unproven until it boots (FinishUpdate removes
-	// it). passify-rollback.service only restores .prev while it exists.
-	_ = os.WriteFile(exe+".pending", []byte(ver+"\n"), 0o644)
-	rec := UpdateRecord{From: s.version, To: ver, Actor: actor(r), Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
-	b, _ := json.Marshal(rec)
-	if err := s.st.SetSetting(r.Context(), keyUpdate, b); err != nil {
-		return err
-	}
-	s.log.Info("update installed, restarting", "from", s.version, "to", ver, "by", rec.Actor)
 	writeJSON(w, 202, rec)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
@@ -247,4 +195,73 @@ write:
 		os.Exit(0) // systemd (Restart=always) starts the new binary
 	}()
 	return nil
+}
+
+// installBinary writes a new passifyd from body next to exe, checks it
+// (checksum when given, size, that it runs and names its version), swaps
+// it in keeping the old one as .prev, and records the update. The caller
+// restarts.
+func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, src, wantSum, who string) (UpdateRecord, error) {
+	next := exe + ".new"
+	f, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return UpdateRecord{}, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, 512<<20))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(next)
+		return UpdateRecord{}, err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if wantSum != "" && wantSum != sum {
+		os.Remove(next)
+		return UpdateRecord{}, errf(400, "checksum", "", "sha256 is %s, expected %s", sum, wantSum)
+	}
+	if n < 1<<20 {
+		os.Remove(next)
+		return UpdateRecord{}, errf(400, "invalid", "", "that's %d bytes; a passifyd binary is much bigger", n)
+	}
+	// The new binary must run and say which version it is.
+	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, next, "--version").Output()
+	ver := strings.TrimSpace(string(out))
+	if err != nil || ver == "" {
+		os.Remove(next)
+		return UpdateRecord{}, errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
+	}
+	if err := os.Rename(exe, exe+".prev"); err != nil {
+		os.Remove(next)
+		return UpdateRecord{}, err
+	}
+	if err := os.Rename(next, exe); err != nil {
+		_ = os.Rename(exe+".prev", exe)
+		return UpdateRecord{}, err
+	}
+	// Marks the new binary as unproven until it boots (FinishUpdate removes
+	// it). passify-rollback.service only restores .prev while it exists.
+	_ = os.WriteFile(exe+".pending", []byte(ver+"\n"), 0o644)
+	rec := UpdateRecord{From: s.version, To: ver, Actor: who, Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
+	b, _ := json.Marshal(rec)
+	if err := s.st.SetSetting(ctx, keyUpdate, b); err != nil {
+		return UpdateRecord{}, err
+	}
+	s.log.Info("update installed, restarting", "from", s.version, "to", ver, "by", rec.Actor)
+	return rec, nil
+}
+
+// selfUpdatable says whether passifyd can replace itself here: Linux, and
+// systemd to start the new binary. A variable, so tests can pretend.
+var selfUpdatable = func() (bool, string) {
+	switch {
+	case runtime.GOOS != "linux":
+		return false, "self-update runs on Linux servers; rebuild and restart passifyd here"
+	case os.Getenv("INVOCATION_ID") == "":
+		return false, "passifyd isn't running under systemd, so nothing would start the new version"
+	}
+	return true, ""
 }

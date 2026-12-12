@@ -58,9 +58,9 @@ type accessLine struct {
 		TLS      *struct{}           `json:"tls"`
 	} `json:"request"`
 	RespHeaders map[string][]string `json:"resp_headers"`
-	Duration float64 `json:"duration"` // seconds
-	Size     int64   `json:"size"`
-	Status   int     `json:"status"`
+	Duration    float64             `json:"duration"` // seconds
+	Size        int64               `json:"size"`
+	Status      int                 `json:"status"`
 }
 
 // ParseAccess reads one access log line; ok is false for anything else.

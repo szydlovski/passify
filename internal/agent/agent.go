@@ -79,6 +79,9 @@ type Agent struct {
 	docker  *client.Client
 
 	m meshState
+
+	mainVersion string    // the main server's version, from its replies
+	triedUpdate time.Time // the last self-update attempt
 }
 
 // buffered samples kept while the main server can't be reached: an hour.
@@ -166,7 +169,17 @@ func (a *Agent) flush(ctx context.Context) {
 	}
 	a.mu.Lock()
 	a.pending = a.pending[min(len(batch), len(a.pending)):]
+	want := a.mainVersion
+	due := time.Since(a.triedUpdate) > time.Hour
 	a.mu.Unlock()
+	if ShouldUpdate(a.Version, want) && due && os.Getenv("INVOCATION_ID") != "" {
+		a.mu.Lock()
+		a.triedUpdate = time.Now()
+		a.mu.Unlock()
+		if err := a.selfUpdate(ctx, want); err != nil {
+			a.Log.Warn("self-update failed; trying again in an hour", "to", want, "err", err)
+		}
+	}
 }
 
 // post sends a report; the reply may carry the mesh configuration.
@@ -197,6 +210,11 @@ func (a *Agent) post(ctx context.Context, r Report) (*mesh.AgentConfig, error) {
 	if res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
 		return nil, fmt.Errorf("%s: %s", res.Status, strings.TrimSpace(string(body)))
+	}
+	if v := res.Header.Get(VersionHeader); v != "" {
+		a.mu.Lock()
+		a.mainVersion = v
+		a.mu.Unlock()
 	}
 	if res.StatusCode != 200 {
 		return nil, nil // an older main server: report only
