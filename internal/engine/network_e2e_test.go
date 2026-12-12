@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"passify/internal/proxy"
+	"passify/internal/spec"
+	"passify/internal/store"
 
 	"github.com/moby/moby/client"
 )
@@ -73,5 +75,49 @@ func TestE2ECaddyAdminIsPrivate(t *testing.T) {
 	}
 	if err := e.waitCaddy(ctx); err != nil {
 		t.Fatalf("admin socket after restart: %v", err)
+	}
+}
+
+// TestE2EEdgeNetworkSync: syncEdge takes a database off the shared edge
+// network and puts a routed app on it, on a live Docker.
+func TestE2EEdgeNetworkSync(t *testing.T) {
+	e := dockerEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	image(t, "busybox:latest")
+	if err := e.ensureNetwork(ctx, EdgeNetwork); err != nil {
+		t.Fatal(err)
+	}
+	run := func(id string, edge bool) string {
+		args := []string{"run", "-d", "--label", LabelService + "=" + id, "--label", LabelManaged + "=true"}
+		if edge {
+			args = append(args, "--network", EdgeNetwork)
+		}
+		out, err := exec.CommandContext(ctx, "docker", append(args, "busybox:latest", "sleep", "300")...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker run: %v %s", err, out)
+		}
+		cid := strings.TrimSpace(string(out))
+		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", cid).Run() })
+		return cid
+	}
+	dbID, webID := "e2eedgedb"+suffix(), "e2eedgeweb"+suffix()
+	dbC, webC := run(dbID, true), run(webID, false)
+	e.syncEdge(ctx, []store.Service{
+		{ID: dbID, Kind: spec.KindDatabase, Spec: &spec.Service{Kind: spec.KindDatabase}},
+		{ID: webID, Kind: spec.KindApp, Spec: &spec.Service{Kind: spec.KindApp, Domains: []spec.Domain{{Host: "x.test", Port: 80}}}},
+	})
+	onEdge := func(cid string) bool {
+		in, err := e.docker.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.Container.NetworkSettings.Networks[EdgeNetwork] != nil
+	}
+	if onEdge(dbC) {
+		t.Error("the database is still on the edge network")
+	}
+	if !onEdge(webC) {
+		t.Error("the routed app was not put on the edge network")
 	}
 }

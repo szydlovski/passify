@@ -178,13 +178,17 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, file stri
 		return "", err
 	}
 	envNet := envNetwork(s.EnvID)
+	targets := edgeTargets(s.Spec)
 	for name, svc := range parsed.Services {
 		o := map[string]any{"labels": lbls}
 		if svc.NetworkMode == "" {
 			nets := map[string]any{
-				EdgeNetwork: map[string]any{"aliases": []string{composeAlias(s.ID, name)}},
 				// Other services of the environment reach this stack by name.
 				envNet: map[string]any{"aliases": StackAliases(s.Name, name, len(parsed.Services))},
+			}
+			if targets[name] {
+				// Only what a domain routes to joins the shared edge network.
+				nets[EdgeNetwork] = map[string]any{"aliases": []string{composeAlias(s.ID, name)}}
 			}
 			if len(svc.Networks) == 0 {
 				// Naming any network drops the implicit default one, which

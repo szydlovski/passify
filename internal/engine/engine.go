@@ -392,6 +392,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 		return nil, err
 	}
 	if svcs, err := e.st.AllDeployed(ctx); err == nil {
+		e.syncEdge(ctx, svcs)
 		e.syncPorts(svcs)
 		e.syncMesh(ctx, svcs)
 		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)

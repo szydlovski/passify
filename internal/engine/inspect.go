@@ -414,8 +414,8 @@ func (e *Engine) ServiceAddr(ctx context.Context, serviceID string, port int) (s
 	if err != nil {
 		return "", err
 	}
-	if ep := in.Container.NetworkSettings.Networks[EdgeNetwork]; ep != nil && ep.IPAddress.IsValid() {
-		return fmt.Sprintf("http://%s:%d", ep.IPAddress, port), nil
+	if ip := containerIP(in.Container.NetworkSettings.Networks); ip != "" {
+		return fmt.Sprintf("http://%s:%d", ip, port), nil
 	}
-	return "", errors.New("the container has no address on the edge network")
+	return "", errors.New("the container has no address")
 }

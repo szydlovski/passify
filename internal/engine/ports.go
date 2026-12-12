@@ -256,13 +256,8 @@ func (e *Engine) upstream(s store.Service, p spec.Port) func(context.Context) (s
 		if c.State == nil || !c.State.Running {
 			return "", errStopped
 		}
-		if ep := c.NetworkSettings.Networks[EdgeNetwork]; ep != nil && ep.IPAddress.IsValid() {
-			return net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(port)), nil
-		}
-		for _, ep := range c.NetworkSettings.Networks {
-			if ep != nil && ep.IPAddress.IsValid() {
-				return net.JoinHostPort(ep.IPAddress.String(), strconv.Itoa(port)), nil
-			}
+		if ip := containerIP(c.NetworkSettings.Networks); ip != "" {
+			return net.JoinHostPort(ip, strconv.Itoa(port)), nil
 		}
 		return "", fmt.Errorf("%s has no address", strings.TrimPrefix(c.Name, "/"))
 	}

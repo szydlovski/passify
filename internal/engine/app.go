@@ -326,14 +326,15 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
 	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
+	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {Aliases: []string{s.Name}}}
+	if wantsEdge(sp) {
+		nets[EdgeNetwork] = &network.EndpointSettings{}
+	}
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name:       name,
-		Config:     cfg,
-		HostConfig: hc,
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-			envNetwork(s.EnvID): {Aliases: []string{s.Name}},
-			EdgeNetwork:         {},
-		}},
+		Name:             name,
+		Config:           cfg,
+		HostConfig:       hc,
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: nets},
 	})
 	if err != nil {
 		return "", fmt.Errorf("create container: %w", err)
@@ -475,10 +476,7 @@ func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string
 			}
 			note("waiting for the container health check")
 		case probe:
-			ip := ""
-			if ep := c.NetworkSettings.Networks[EdgeNetwork]; ep != nil && ep.IPAddress.IsValid() {
-				ip = ep.IPAddress.String()
-			}
+			ip := containerIP(c.NetworkSettings.Networks)
 			url := fmt.Sprintf("http://%s:%d%s", ip, port, h.Path)
 			if code, err := e.probe(ctx, url); err == nil && code < 400 {
 				rep.Logf("healthy: GET %s → %d", h.Path, code)
