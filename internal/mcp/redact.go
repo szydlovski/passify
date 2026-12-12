@@ -171,6 +171,9 @@ func RestoreHidden(next, current map[string]any) error {
 			}
 		}
 	}
+	if nb := sub(next, "bucket"); nb != nil && nb["secretKey"] == Hidden {
+		delete(nb, "secretKey") // the API keeps the stored key
+	}
 	if nf, ok := next["files"].([]any); ok {
 		cur, _ := current["files"].([]any)
 		key := func(m map[string]any) string { return fmt.Sprint(m["service"], "|", m["target"]) }

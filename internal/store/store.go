@@ -750,6 +750,23 @@ func (s *Store) Op(ctx context.Context, id string) (Operation, error) {
 type OpFilter struct {
 	ServiceID, ProjectID string
 	Offset               int
+	// Job lists one cron job's runs ("*" for every job's). Without it,
+	// job runs are left out: they would bury everything else.
+	Job string
+}
+
+// PruneJobRuns keeps the newest keep runs of a cron job and their logs.
+func (s *Store) PruneJobRuns(ctx context.Context, serviceID, job string, keep int) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM op_logs WHERE op_id IN (
+		SELECT id FROM operations WHERE service_id=? AND kind=? AND state NOT IN ('queued','running')
+		ORDER BY created_at DESC LIMIT -1 OFFSET ?)`, serviceID, "job:"+job, keep)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM operations WHERE id IN (
+		SELECT id FROM operations WHERE service_id=? AND kind=? AND state NOT IN ('queued','running')
+		ORDER BY created_at DESC LIMIT -1 OFFSET ?)`, serviceID, "job:"+job, keep)
+	return err
 }
 
 func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, error) {
@@ -757,8 +774,10 @@ func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, er
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
-		WHERE (?='' OR service_id=?) AND (?='' OR project_id=?) ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, limit, max(f.Offset, 0))
+		WHERE (?='' OR service_id=?) AND (?='' OR project_id=?)
+		AND (CASE ? WHEN '' THEN kind NOT LIKE 'job:%' WHEN '*' THEN kind LIKE 'job:%' ELSE kind=? END)
+		ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, f.Job, "job:"+f.Job, limit, max(f.Offset, 0))
 	if err != nil {
 		return nil, err
 	}

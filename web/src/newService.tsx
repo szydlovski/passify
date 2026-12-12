@@ -9,7 +9,7 @@ import { EnvEditor } from "./envEditor";
 export { parseEnv } from "./envEditor";
 
 // ---------- what can be made ----------
-type Source = "github" | "static" | "image" | "compose" | "database" | `preset:${string}`;
+type Source = "github" | "static" | "image" | "worker" | "compose" | "database" | "bucket" | `preset:${string}`;
 
 type Preset = {
   id: string; title: string; sub: string; name: string; image: string;
@@ -27,8 +27,10 @@ const SOURCES: { id: Source; title: string; sub: string }[] = [
   { id: "github", title: "GitHub repository", sub: "Built from its Dockerfile, or by Railpack without one. Redeployed on push" },
   { id: "static", title: "Static site", sub: "Built from GitHub, files served by the proxy. Instant rollbacks" },
   { id: "image", title: "Docker image", sub: "Run a published image as it is" },
+  { id: "worker", title: "Worker", sub: "A background process without a domain: queues, bots, consumers. Can run cron jobs" },
   { id: "compose", title: "Compose stack", sub: "Several containers from one compose file" },
   { id: "database", title: "Database", sub: "Postgres, MySQL, MariaDB, MongoDB or Redis, with a volume and a generated password" },
+  { id: "bucket", title: "Bucket", sub: "S3-compatible storage with generated keys, for uploads and backups. Optional public files" },
 ];
 
 // Image tags offered per engine, newest first.
@@ -82,6 +84,9 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [composeMode, setComposeMode] = useState<"repo" | "inline">("repo");
   const [composePath, setComposePath] = useState("docker-compose.yml");
   const [composeInline, setComposeInline] = useState("");
+  const [workerFrom, setWorkerFrom] = useState<"repo" | "image">("repo");
+  const [startCmd, setStartCmd] = useState("");
+  const [quota, setQuota] = useState("");
 
   // settings
   const [name, setName] = useState("");
@@ -95,8 +100,8 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
   const [error, setError] = useState<{ title: string; body?: string } | null>(null);
 
   const preset = src?.startsWith("preset:") ? PRESETS.find((p) => `preset:${p.id}` === src) : undefined;
-  const fromRepo = src === "github" || src === "static" || (src === "compose" && composeMode === "repo");
-  const steps = ["Source", ...(src === "database" || preset ? [] : ["Details"]), "Settings"];
+  const fromRepo = src === "github" || src === "static" || (src === "compose" && composeMode === "repo") || (src === "worker" && workerFrom === "repo");
+  const steps = ["Source", ...(src === "database" || src === "bucket" || preset ? [] : ["Details"]), "Settings"];
   const last = steps.length - 1;
   const at = steps[step];
 
@@ -129,6 +134,8 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     const p = s.startsWith("preset:") ? PRESETS.find((x) => `preset:${x.id}` === s) : undefined;
     if (p) { suggestName(p.name); setPort(p.port ? String(p.port) : ""); setImage(p.image); }
     else if (s === "database") suggestName("db");
+    else if (s === "bucket") suggestName("files");
+    else if (s === "worker") suggestName("worker");
     else if (s === "image") setPort("");
     setStep(1);
   };
@@ -142,12 +149,18 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       if (host.trim() && preset.port) sp.domains = [{ host: host.trim().toLowerCase(), port: Number(port) || preset.port, ...(isLocal(host) ? { https: false } : {}) }];
       return sp;
     }
-    const kind = src === "database" ? "database" : src === "compose" ? "compose" : src === "static" ? "static" : "app";
+    const kind = src === "database" ? "database" : src === "compose" ? "compose" : src === "static" ? "static" : src === "bucket" ? "bucket" : "app";
     const sp: Spec = { kind };
+    if (src === "bucket") {
+      if (Number(quota) > 0) sp.bucket = { quota: Number(quota) };
+      if (host.trim()) sp.domains = [{ host: host.trim().toLowerCase(), port: 3902, ...(isLocal(host) ? { https: false } : {}) }];
+      return sp;
+    }
     if (Object.keys(env).length) sp.env = env;
     if (fromRepo) { sp.git = { repo: repo.trim(), branch: branch.trim() || "main" }; sp.autoDeploy = autoDeploy; }
-    if (src === "github" || src === "static") {
+    if (src === "github" || src === "static" || (src === "worker" && workerFrom === "repo")) {
       sp.build = {
+        ...(src === "worker" && startCmd.trim() && builder !== "dockerfile" ? { start: startCmd.trim() } : {}),
         ...(builder ? { builder } : {}),
         ...(builder !== "railpack" ? { dockerfile: dockerfile.trim() || "Dockerfile" } : {}),
         ...(target.trim() && builder !== "railpack" ? { target: target.trim() } : {}),
@@ -155,10 +168,11 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       };
     }
     if (src === "static" && output.trim()) sp.static = { output: output.trim() };
-    if (src === "image") sp.image = image.trim();
+    if (src === "image" || (src === "worker" && workerFrom === "image")) sp.image = image.trim();
+    if (src === "worker" && workerFrom === "image" && startCmd.trim()) sp.command = ["sh", "-c", startCmd.trim()];
     if (src === "database") sp.database = { engine, version: dbVersion };
     if (src === "compose") sp.compose = composeMode === "repo" ? { path: composePath.trim() } : { inline: composeInline };
-    if (host.trim() && src !== "database") {
+    if (host.trim() && src !== "database" && src !== "worker") {
       sp.domains = [{
         host: host.trim().toLowerCase(), port: src === "static" ? 80 : Number(port) || 80,
         ...(src === "compose" && composeTarget.trim() ? { target: composeTarget.trim() } : {}),
@@ -174,12 +188,12 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
     if (at === "Details") {
       if (fromRepo && !/^[\w.-]+\/[\w.-]+$/.test(repo.trim())) return "Pick a repository";
       if (src === "static" && builder === "dockerfile" && !output.trim()) return "Where are the built files in the image?";
-      if (src === "image" && !image.trim()) return "Enter an image";
+      if ((src === "image" || (src === "worker" && workerFrom === "image")) && !image.trim()) return "Enter an image";
       if (src === "compose" && composeMode === "inline" && !composeInline.trim()) return "Paste a compose file";
       return "";
     }
     if (!name) return "Name the service";
-    if (host.trim() && !port && src !== "compose" && src !== "static") return "Which port does it listen on?";
+    if (host.trim() && !port && src !== "compose" && src !== "static" && src !== "bucket" && src !== "worker") return "Which port does it listen on?";
     return "";
   };
   const block = blocker();
@@ -193,7 +207,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;
-      if ((src === "github" || src === "static") && useExample && det?.env?.length) {
+      if ((src === "github" || src === "static" || src === "worker") && useExample && det?.env?.length) {
         inputs = {};
         sp.env = { ...(sp.env ?? {}) };
         for (const h of det.env) {
@@ -342,6 +356,39 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
         </>
       )}
 
+      {at === "Details" && src === "worker" && (
+        <>
+          <div className="seg" role="tablist" aria-label="Worker source">
+            <button type="button" className={workerFrom === "repo" ? "on" : ""} onClick={() => setWorkerFrom("repo")}>From a repository</button>
+            <button type="button" className={workerFrom === "image" ? "on" : ""} onClick={() => setWorkerFrom("image")}>Docker image</button>
+          </div>
+          {workerFrom === "repo" ? (
+            <>
+              <div className="row">
+                <label className="field" style={{ flex: 3 }}><span>Repository</span>
+                  <RepoPicker value={repo} onChange={setRepo} onPick={(r) => { setRepo(r.fullName); setBranch(r.defaultBranch); }} /></label>
+                <label className="field" style={{ flex: 1 }}><span>Branch</span>
+                  <input className="input" value={branch} placeholder="main" onChange={(e) => setBranch(e.target.value)} /></label>
+              </div>
+              <Detected det={det} err={detErr} busy={detecting} />
+              {(det || detErr) && <BuildFields det={det} builder={builder} setBuilder={setBuilder} dockerfile={dockerfile} setDockerfile={setDockerfile}
+                target={target} setTarget={setTarget} buildCmd={buildCmd} setBuildCmd={setBuildCmd} noDockerfile={noDockerfile} />}
+            </>
+          ) : (
+            <label className="field"><span>Image</span>
+              <input className="input mono" value={image} autoFocus placeholder="ghcr.io/owner/worker:latest"
+                onChange={(e) => { setImage(e.target.value); suggestName(e.target.value.split("/").pop()!.split(":")[0]); }} />
+            </label>
+          )}
+          {(workerFrom === "image" || builder !== "dockerfile") && (
+            <label className="field"><span>Start command <span className="faint">(optional)</span></span>
+              <input className="input mono" value={startCmd} placeholder={workerFrom === "image" ? "the image's own command" : "detected, e.g. node worker.js"} onChange={(e) => setStartCmd(e.target.value)} />
+              <small>A repository can hold the web app and the worker: make two services from it, each with its own start command.</small>
+            </label>
+          )}
+        </>
+      )}
+
       {at === "Details" && src === "image" && (
         <label className="field"><span>Image</span>
           <input className="input mono" value={image} autoFocus placeholder="ghcr.io/owner/app:latest"
@@ -405,13 +452,30 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
               </label>
             </>
           )}
+          {src === "bucket" && (
+            <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+              Runs <b style={{ color: "var(--text)" }}>Garage</b>, an S3-compatible server, with one bucket and a generated access key.
+              Other services connect with <span className="mono">{"${{"}{name || "files"}.endpoint{"}}"}</span>, <span className="mono">.bucket</span>, <span className="mono">.accessKeyId</span> and <span className="mono">.secretAccessKey</span>.
+            </div>
+          )}
           <label className="field"><span>Name</span>
-            <input className="input" value={name} autoFocus placeholder={src === "database" ? "db" : "web"}
+            <input className="input" value={name} autoFocus placeholder={src === "database" ? "db" : src === "bucket" ? "files" : "web"}
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
             <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>
           </label>
 
-          {src !== "database" && (!preset || preset.port) && (
+          {src === "bucket" && (
+            <div className="row">
+              <label className="field" style={{ flex: 3 }}><span>Public files at <span className="faint">(optional)</span></span>
+                <input className="input" value={host} placeholder="cdn.example.com" onChange={(e) => setHost(e.target.value)} />
+                <small>Anyone can read the bucket's files there. Leave empty to keep it private; the S3 API can get a domain later.</small>
+                <DNSHint host={host} />
+              </label>
+              <label className="field" style={{ flex: 1 }}><span>Quota (GiB)</span>
+                <input className="input mono" value={quota} inputMode="numeric" placeholder="none" onChange={(e) => setQuota(e.target.value.replace(/\D/g, ""))} /></label>
+            </div>
+          )}
+          {src !== "database" && src !== "bucket" && src !== "worker" && (!preset || preset.port) && (
             <div className="row">
               <label className="field" style={{ flex: 3 }}><span>Domain <span className="faint">(optional)</span></span>
                 <input className="input" value={host} placeholder={`${name || (src === "static" ? "site" : "app")}.example.com`} onChange={(e) => setHost(e.target.value)} />
@@ -429,7 +493,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated }: {
             </div>
           )}
 
-          {src !== "database" && (
+          {src !== "database" && src !== "bucket" && (
             <div className="field"><span>Variables <span className="faint">(optional)</span></span>
               <EnvEditor value={env} onChange={setEnv} />
             </div>

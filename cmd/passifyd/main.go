@@ -33,6 +33,7 @@ import (
 	"passify/internal/proxy"
 	"passify/internal/secret"
 	"passify/internal/store"
+	"passify/internal/tcpfwd"
 	"passify/internal/wildcard"
 	"passify/web"
 )
@@ -177,6 +178,11 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Published TCP ports: passifyd listens and forwards to containers.
+	fwd := tcpfwd.New(log)
+	defer fwd.Close()
+	eng.SetForwarder(fwd)
+
 	bootCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	err = eng.Boot(bootCtx)
 	cancel()
@@ -228,8 +234,12 @@ func run(log *slog.Logger) error {
 		if cfg, err := alerts.Config(ctx); err != nil || !cfg.FailedOperations {
 			return
 		}
+		title := fmt.Sprintf("%s of %s failed", op.Kind, op.Target)
+		if job, ok := strings.CutPrefix(op.Kind, "job:"); ok {
+			title = fmt.Sprintf("Cron job %s of %s failed", job, op.Target)
+		}
 		_ = alerts.Send(ctx, alert.Alert{Kind: "operation_failed", Severity: "warning",
-			Title:   fmt.Sprintf("%s of %s failed", op.Kind, op.Target),
+			Title:   title,
 			Message: fmt.Sprintf("%s (by %s, %s). The previous version keeps serving where it could.", op.Error, op.Actor, op.ID),
 			Link:    panelLink("/deployments"),
 		}, "", 0)
@@ -328,6 +338,8 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	eng.CleanOneOffs(ctx)
+	go apiSrv.CronLoop(ctx)
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           apiSrv.Handler(),

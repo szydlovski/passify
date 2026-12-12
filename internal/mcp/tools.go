@@ -15,10 +15,12 @@ import (
 )
 
 // Version is reported to MCP clients.
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, static sites from Git, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
 Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way and its files are served by the proxy, no container; rollback to a build still on the server is instant.
+Workers are apps without domains. Apps can also have preDeploy (a sh -c command run once per deploy in the new image before it gets traffic, e.g. migrations), cron ([{name, schedule:"*/15 * * * *" or @daily, command, timeout?}] run in one-off containers of the deployed image), ports ([{port, public?, public6?}] raw TCP published on the server; public 0 lets Passify pick one) and limits ({cpus:0.5, memory:512} MiB). Cron and port changes apply without a restart.
+A bucket ({kind:bucket, bucket:{name?, quota?}}) is S3-compatible storage (Garage); other services use ${{files.endpoint}}, .bucket, .accessKeyId, .secretAccessKey, .region; a domain on port 3900 exposes the S3 API, on 3902 the files publicly.
 Address a service by id or as "project.environment.name", e.g. "acme.production.api".
 Changes are operations: deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it.
 To change a service: get_service, edit the spec, update_spec without apply to see the plan, then again with apply=true (and deploy=true to roll it out).
@@ -71,7 +73,7 @@ type createServiceIn struct {
 	Project     string         `json:"project" jsonschema:"project name or id"`
 	Environment string         `json:"environment,omitempty" jsonschema:"environment name, default production"`
 	Name        string         `json:"name" jsonschema:"service name: lowercase letters, digits and dashes"`
-	Spec        map[string]any `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]} or {kind:database, database:{engine:postgres, version:17-alpine}}"`
+	Spec        map[string]any `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]} or {kind:database, database:{engine:postgres, version:17-alpine}} or {kind:bucket}"`
 	Deploy      bool           `json:"deploy,omitempty" jsonschema:"deploy right after creating"`
 	waitOpts
 }

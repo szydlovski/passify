@@ -67,7 +67,8 @@ func effect(cs []Change, static bool) string {
 	e := "routes"
 	for _, c := range cs {
 		switch {
-		case strings.HasPrefix(c.Path, "domains"):
+		case strings.HasPrefix(c.Path, "domains"), strings.HasPrefix(c.Path, "cron"), strings.HasPrefix(c.Path, "ports"):
+			// the proxy, the port forwarder and the scheduler pick these up
 		case static && (strings.HasPrefix(c.Path, "static.spa") || strings.HasPrefix(c.Path, "static.headers")):
 		case static && !strings.HasPrefix(c.Path, "autoDeploy") && !strings.HasPrefix(c.Path, "git.watchPaths"):
 			return "rebuild"
@@ -87,7 +88,7 @@ func summary(p Plan) string {
 	case "none":
 		return "No changes."
 	case "routes":
-		return fmt.Sprintf("%d change(s). Only proxy routes change; nothing restarts.", len(p.Changes))
+		return fmt.Sprintf("%d change(s). Routes, ports or cron jobs change; nothing restarts.", len(p.Changes))
 	case "redeploy":
 		return fmt.Sprintf("%d change(s). The service will be redeployed.", len(p.Changes))
 	default:
@@ -97,7 +98,7 @@ func summary(p Plan) string {
 
 func secretPath(k string) bool {
 	return strings.HasPrefix(k, "env.") || strings.HasPrefix(k, "build.secrets.") ||
-		strings.HasPrefix(k, "build.args.") || k == "postgres.password" || k == "database.password" ||
+		strings.HasPrefix(k, "build.args.") || k == "postgres.password" || k == "database.password" || k == "bucket.secretKey" ||
 		((strings.HasPrefix(k, "postgres.databases[") || strings.HasPrefix(k, "database.databases[")) && strings.HasSuffix(k, ".password")) ||
 		(strings.HasPrefix(k, "files[") && strings.HasSuffix(k, ".content"))
 }

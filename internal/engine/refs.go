@@ -24,6 +24,10 @@ import (
 //	                              (also .user .password .name .host .port)
 //	${{web.url}}                  a web service's public address: its
 //	                              first domain, or its platform address
+//	${{files.endpoint}}           a bucket's S3 endpoint in the network
+//	                              (also .bucket .accessKeyId
+//	                              .secretAccessKey .region .publicEndpoint
+//	                              .publicUrl, and the AWS_* / S3_* names)
 //
 // They are resolved when a deploy starts, so the panel and the spec keep
 // the reference and every service picks up a change on its next deploy.
@@ -96,6 +100,9 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	host := parts[0]
 	if len(parts) == 2 && parts[1] == "host" {
 		return host, nil
+	}
+	if sp.Kind == spec.KindBucket && sp.Bucket != nil && len(parts) == 2 {
+		return e.bucketRef(ctx, r.services[parts[0]], sp, parts[1])
 	}
 	if sp.Kind != spec.KindDatabase || sp.Database == nil {
 		if len(parts) == 2 && parts[1] == "url" {

@@ -105,6 +105,9 @@ type Request struct {
 	Revision  int
 	Steps     []string
 	IdemKey   string
+	// Lock is what the operation holds while it runs; default ServiceID.
+	// Cron job runs lock the job, so they never block a deploy.
+	Lock string
 }
 
 // Start records the operation and runs job in the background. It returns
@@ -119,7 +122,11 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 			return prev, nil
 		}
 	}
-	if id, ok := r.busy[req.ServiceID]; ok {
+	lock := req.Lock
+	if lock == "" {
+		lock = req.ServiceID
+	}
+	if id, ok := r.busy[lock]; ok {
 		cur, err := r.st.Op(ctx, id)
 		if err != nil {
 			return cur, err
@@ -140,7 +147,7 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 		return op, err
 	}
 	jobCtx, cancel := context.WithCancel(context.Background())
-	r.busy[req.ServiceID] = op.ID
+	r.busy[lock] = op.ID
 	r.cancels[op.ID] = cancel
 	r.publishOp(op)
 
@@ -153,7 +160,7 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 		// Free the service before announcing the result: clients refetch on
 		// that event and must not see the service as still busy.
 		r.mu.Lock()
-		delete(r.busy, req.ServiceID)
+		delete(r.busy, lock)
 		delete(r.cancels, op.ID)
 		fn := r.onFinish
 		r.mu.Unlock()

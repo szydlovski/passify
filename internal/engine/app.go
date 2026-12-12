@@ -24,9 +24,25 @@ import (
 // DeploySteps lists the steps a deploy of sp will report, so the UI can
 // show the whole plan before the first one starts.
 func DeploySteps(sp *spec.Service) []string {
+	steps := deploySteps(sp)
+	if sp.PreDeploy != "" {
+		// After the image is ready, before anything stops.
+		for i, st := range steps {
+			if st == "Build image" || st == "Pull image" {
+				steps = append(steps[:i+1], append([]string{"Pre-deploy command"}, steps[i+1:]...)...)
+				break
+			}
+		}
+	}
+	return steps
+}
+
+func deploySteps(sp *spec.Service) []string {
 	switch {
 	case sp.Kind == spec.KindStatic:
 		return []string{"Fetch source", "Build site", "Publish files", "Switch traffic"}
+	case sp.Kind == spec.KindBucket:
+		return []string{"Pull image", "Stop old container", "Start new container", "Health check", "Set up bucket", "Switch traffic", "Remove old container"}
 	case sp.Kind == spec.KindCompose:
 		s := []string{"Compose up", "Switch traffic"}
 		if sp.Git != nil {
@@ -84,6 +100,9 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		if sp.Kind == spec.KindDatabase {
 			image = sp.Database.Image()
 		}
+		if sp.Kind == spec.KindBucket {
+			image = sp.Bucket.Image()
+		}
 		w := rep.Writer()
 		err := e.pull(ctx, image, w)
 		w.Flush()
@@ -103,6 +122,18 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		sp.Env["PORT"] = strconv.Itoa(sp.Domains[0].Port)
 		rep.Logf("PORT=%d (the domain's port)", sp.Domains[0].Port)
+	}
+
+	if sp.Kind == spec.KindBucket {
+		sp.Files = append(append([]spec.File{}, sp.Files...), spec.File{Target: "/etc/garage.toml", Content: garageConfig(sp.Bucket), Mode: "0400"})
+	}
+
+	// Migrations and the like, while the old version still serves.
+	if sp.PreDeploy != "" {
+		rep.Step("Pre-deploy command")
+		if err := e.oneOff(ctx, rep, s, sp, rev, image, "pre-deploy", sp.PreDeploy, 30*time.Minute); err != nil {
+			return fmt.Errorf("pre-deploy command: %w; the previous version keeps running", err)
+		}
 	}
 
 	old := e.Live(s.ID)
@@ -140,6 +171,14 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if sp.Kind == spec.KindDatabase && len(sp.Database.Databases) > 0 {
 		rep.Step("Create databases")
 		if err := e.ensureDatabases(ctx, rep, name, sp.Database); err != nil {
+			e.tailLogs(ctx, rep, name, 20)
+			return e.recover(ctx, rep, sp, old, name, err)
+		}
+	}
+
+	if sp.Kind == spec.KindBucket {
+		rep.Step("Set up bucket")
+		if err := e.setupBucket(ctx, rep, s, name, sp); err != nil {
 			e.tailLogs(ctx, rep, name, 20)
 			return e.recover(ctx, rep, sp, old, name, err)
 		}
@@ -196,6 +235,37 @@ func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Servic
 }
 
 func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.Service, rev int, image string) (string, error) {
+	cfg, hc, err := e.containerConfig(s, sp, rev, image)
+	if err != nil {
+		return "", err
+	}
+	if sp.Kind == spec.KindBucket {
+		cfg.Cmd = nil // the image runs the server
+	}
+	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
+	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
+	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:       name,
+		Config:     cfg,
+		HostConfig: hc,
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			envNetwork(s.EnvID): {Aliases: []string{s.Name}},
+			EdgeNetwork:         {},
+		}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create container: %w", err)
+	}
+	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
+		return "", fmt.Errorf("start container: %w", err)
+	}
+	return name, nil
+}
+
+// containerConfig is what every container of a service shares: image,
+// variables, files, volumes, limits. The caller adds the rest.
+func (e *Engine) containerConfig(s store.Service, sp *spec.Service, rev int, image string) (*container.Config, *container.HostConfig, error) {
 	env := make(map[string]string, len(sp.Env)+3)
 	for k, v := range sp.Env {
 		env[k] = v
@@ -211,7 +281,7 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	var mounts []mount.Mount
 	files, err := e.writeFiles(s, sp, rev)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	for _, f := range files {
 		mounts = append(mounts, bindMount(f.host, f.target, true))
@@ -223,29 +293,24 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 			mounts = append(mounts, bindMount(v.Source, v.Target, v.ReadOnly))
 		}
 	}
+	return cfg, &container.HostConfig{Mounts: mounts, LogConfig: logConfig(), Resources: resources(sp.Limits)}, nil
+}
 
-	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name:   name,
-		Config: cfg,
-		HostConfig: &container.HostConfig{
-			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
-			Mounts:        mounts,
-			LogConfig:     logConfig(),
-		},
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-			envNetwork(s.EnvID): {Aliases: []string{s.Name}},
-			EdgeNetwork:         {},
-		}},
-	})
-	if err != nil {
-		return "", fmt.Errorf("create container: %w", err)
+// resources turns limits into Docker's. Swap is capped at the memory
+// limit, so a limit means what it says.
+func resources(l *spec.Limits) container.Resources {
+	var r container.Resources
+	if l == nil {
+		return r
 	}
-	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
-		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
-		return "", fmt.Errorf("start container: %w", err)
+	if l.CPUs > 0 {
+		r.NanoCPUs = int64(l.CPUs * 1e9)
 	}
-	return name, nil
+	if l.Memory > 0 {
+		r.Memory = int64(l.Memory) << 20
+		r.MemorySwap = r.Memory
+	}
+	return r
 }
 
 // suffix makes container names unique: 5 lowercase letters/digits.

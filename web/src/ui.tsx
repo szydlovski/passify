@@ -199,24 +199,29 @@ const ENGINE_BADGE: Record<string, string> = { postgres: "PG", mysql: "MY", mari
 
 export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] }) {
   if (s.kind === "database") return ENGINE_BADGE[s.spec?.database?.engine ?? "postgres"] ?? "DB";
+  if (s.kind === "bucket") return "S3";
+  if (s.kind === "app" && s.spec && !(s.spec.domains ?? []).length) return "WRK";
   return s.kind === "compose" ? "YML" : s.kind === "static" ? "WEB" : "APP";
 }
 export function sourceLine(s: Service): string {
   const sp = s.spec;
-  if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : s.kind === "static" ? "Static site" : "App";
+  if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : s.kind === "static" ? "Static site" : s.kind === "bucket" ? "Bucket" : "App";
+  if (sp.kind === "bucket") return `S3 bucket · ${sp.bucket?.name ?? s.name}`;
   if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
   const how = sp.build?.builder === "railpack" ? "Railpack" : sp.build?.builder === "dockerfile" ? "Dockerfile" : "Git";
   const from = (g: { repo: string; branch: string }) => g.repo.startsWith("upload:") ? `uploaded folder ${g.repo.slice(7, 14)}` : `${repoName(g.repo)}@${g.branch}`;
   if (sp.kind === "static") return `Static site · ${sp.git ? from(sp.git) : ""}`;
-  if (sp.git) return `${how === "Git" && sp.git.repo.startsWith("upload:") ? "Folder" : how} · ${from(sp.git)}`;
-  return `Image · ${sp.image}`;
+  const worker = (sp.domains ?? []).length ? "" : "Worker · ";
+  if (sp.git) return `${worker}${how === "Git" && sp.git.repo.startsWith("upload:") ? "Folder" : how} · ${from(sp.git)}`;
+  return `${worker}Image · ${sp.image}`;
 }
 export function repoName(r?: string) {
   if (!r) return "";
   return r.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").split(/[\\/]/).slice(-2).join("/");
 }
 export function opTitle(op: Operation): string {
+  if (op.kind.startsWith("job:")) return `Cron job ${op.kind.slice(4)}`;
   const verb = op.kind.charAt(0).toUpperCase() + op.kind.slice(1);
   return op.revision && op.kind === "deploy" ? `${verb} r${op.revision}` : verb;
 }

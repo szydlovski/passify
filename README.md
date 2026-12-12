@@ -195,6 +195,46 @@ sliders. Changes preview on the whole panel before you save them. The look is
 served inside the page, so it is right from the first paint;
 `GET /api/v1/appearance` returns it and `PUT /api/v1/appearance` sets it.
 
+## Workers, cron jobs, pre-deploy, limits
+
+- **Workers** are apps without a domain: queue consumers, bots, schedulers.
+  New service → Worker, from a repository (with its own start command) or an image.
+- **Cron jobs** (`"cron": [{"name","schedule","command","timeout"?,"paused"?}]`)
+  run a command on a schedule in a one-off container of the deployed image,
+  with the service's variables, volumes and network. Schedules are cron
+  expressions in the server's time zone (`CRON_TZ=…` to pick another) or
+  `@hourly`/`@daily`/`@every 10m`. A run still going makes the next skip.
+  The Cron jobs tab shows the last runs with logs and has Run now;
+  `passify jobs <service>` and `passify jobs run <service> <job>` too. A
+  failed run sends the "operation failed" alert.
+- **Pre-deploy** (`"preDeploy": "npx prisma migrate deploy"`) runs once per
+  deploy, in a one-off container of the new image, before it gets traffic. If
+  it fails, the deploy stops and the running version keeps serving.
+- **Limits** (`"limits": {"cpus": 0.5, "memory": 512}`, MiB) cap an app,
+  database or bucket, and its pre-deploy and cron runs.
+
+## TCP ports
+
+`"ports": [{"port": 5432, "public"?: 21001, "public6"?: 5432}]` publishes a
+container port as raw TCP: passifyd listens and forwards each connection to
+the running container, so deploys switch over without closing the port.
+Leave `public` out and Passify picks one: from the IPv4 ranges in **Settings →
+Server → TCP ports** when you set them, else the container's own port when
+free. On a NAT server, list the ports your provider forwards there (with the
+outside number when the NAT maps them differently, e.g. 40000-40019 →
+20000-20019); IPv6 has every port, so `public6` can keep the usual one.
+Changing ports restarts nothing. Clones and previews don't copy ports.
+
+## Buckets
+
+`{"kind": "bucket", "bucket": {"quota"?: 10}}` runs S3-compatible storage
+([Garage](https://garagehq.deuxfleurs.fr)) with one bucket and a generated
+key. Other services connect with `${{files.endpoint}}`, `${{files.bucket}}`,
+`${{files.accessKeyId}}`, `${{files.secretAccessKey}}` and `${{files.region}}`
+(path-style). A domain on port 3900 exposes the S3 API; on port 3902 it serves
+the bucket's files read-only to anyone, like a CDN. Its data volume is backed
+up like any other.
+
 ## API in one minute
 
 Send `Authorization: Bearer $(cat data/api-token)`. Agents should also send

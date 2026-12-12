@@ -30,6 +30,7 @@ import (
 	"passify/internal/proxy"
 	"passify/internal/spec"
 	"passify/internal/store"
+	"passify/internal/tcpfwd"
 )
 
 const (
@@ -82,6 +83,8 @@ type Engine struct {
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
 	proxies proxyIPs
+
+	fwd *tcpfwd.Forwarder // publishes TCP ports; nil: none
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -322,6 +325,10 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	routes, err := e.Routes(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if svcs, err := e.st.AllDeployed(ctx); err == nil {
+		e.syncPorts(svcs)
+		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
 	e.caddy.SetCertificates(e.loadedCerts(ctx, e.PlatformDomain(ctx)))

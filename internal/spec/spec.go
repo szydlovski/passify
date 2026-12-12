@@ -21,6 +21,10 @@ const (
 	// KindStatic is a site built from Git and served as files by the proxy:
 	// no container runs, and a rollback only switches which build is served.
 	KindStatic Kind = "static"
+	// KindBucket is S3-compatible object storage: a Garage server with one
+	// bucket and one access key, reachable from the environment and,
+	// through domains, from outside.
+	KindBucket Kind = "bucket"
 	// KindPostgres is the kind Postgres services had before databases got
 	// engines. Upgrade turns it into KindDatabase with engine postgres.
 	KindPostgres Kind = "postgres"
@@ -58,9 +62,25 @@ type Service struct {
 	// Postgres is the pre-engine form of Database; Upgrade moves it there.
 	Postgres *DB `json:"postgres,omitempty"`
 
+	// Bucket: S3-compatible object storage run by Passify (KindBucket).
+	Bucket *Bucket `json:"bucket,omitempty"`
+
 	Env     map[string]string `json:"env,omitempty"`
 	Command []string          `json:"command,omitempty"`
-	Volumes []Volume          `json:"volumes,omitempty"`
+	// PreDeploy runs once per deploy, before the new version gets
+	// traffic, in a one-off container of the new image with the service's
+	// variables and volumes (database migrations). It runs with sh -c; a
+	// failure stops the deploy and the old version keeps serving.
+	PreDeploy string `json:"preDeploy,omitempty"`
+	// Cron jobs run a command on a schedule in a one-off container of the
+	// deployed image, with the service's variables, network and volumes.
+	Cron []CronJob `json:"cron,omitempty"`
+	// Ports are published as raw TCP on the server, for clients that
+	// don't speak HTTP (databases, game servers, MQTT, SSH).
+	Ports []Port `json:"ports,omitempty"`
+	// Limits cap the CPU and memory of the service's containers.
+	Limits  *Limits  `json:"limits,omitempty"`
+	Volumes []Volume `json:"volumes,omitempty"`
 	// Files are written by Passify and mounted read-only: config files,
 	// certificates, keys. Their content lives in the (encrypted) spec, so
 	// nothing has to be placed on the server by hand.
@@ -74,6 +94,92 @@ type Service struct {
 	// AutoDeploy redeploys on a push to Git.Branch that touches WatchPaths.
 	AutoDeploy bool `json:"autoDeploy,omitempty"`
 }
+
+// CronJob is one scheduled command.
+type CronJob struct {
+	Name string `json:"name"`
+	// Schedule is a cron expression in the server's time zone:
+	// "*/15 * * * *", "0 3 * * *", or @hourly, @daily, @weekly,
+	// @every 10m.
+	Schedule string `json:"schedule"`
+	// Command runs with sh -c in the service's image.
+	Command string `json:"command"`
+	// Timeout in seconds; a run still going after it is stopped.
+	// Default 3600.
+	Timeout int `json:"timeout,omitempty"`
+	// Paused jobs stay in the spec but don't run on schedule (a run can
+	// still be started by hand).
+	Paused bool `json:"paused,omitempty"`
+}
+
+// JobTimeout is the timeout with its default.
+func (j CronJob) JobTimeout() int {
+	if j.Timeout > 0 {
+		return j.Timeout
+	}
+	return 3600
+}
+
+// Port publishes a container port as raw TCP on the server. Passify
+// itself listens and forwards each connection to the live container, so
+// deploys switch over without freeing and re-binding the port.
+type Port struct {
+	// Port is the port inside the container.
+	Port int `json:"port"`
+	// Public is the server port on IPv4. 0: Passify picks one from the
+	// IPv4 port range in Settings (the container port when no range is
+	// set and it is free).
+	Public int `json:"public,omitempty"`
+	// Public6 is the server port on IPv6, when it should differ from
+	// Public: a NAT server forwards only a few high IPv4 ports, but has
+	// every IPv6 port, so a database can keep 5432 there. 0: same as Public.
+	Public6 int `json:"public6,omitempty"`
+	// Target is the compose service that receives the connections.
+	Target string `json:"target,omitempty"`
+}
+
+// V6 is the IPv6 port.
+func (p Port) V6() int {
+	if p.Public6 > 0 {
+		return p.Public6
+	}
+	return p.Public
+}
+
+// Limits cap a service's resources. Zero means no limit.
+type Limits struct {
+	// CPUs is how many CPU cores it may use, e.g. 0.5 or 2.
+	CPUs float64 `json:"cpus,omitempty"`
+	// Memory in MiB. The container is killed (and restarted) above it.
+	Memory int `json:"memory,omitempty"`
+}
+
+// Bucket is S3-compatible storage, served by Garage.
+type Bucket struct {
+	// Version is the Garage image tag. Default GarageVersion.
+	Version string `json:"version,omitempty"`
+	// Name of the bucket. Default: the service name.
+	Name string `json:"name,omitempty"`
+	// AccessKey and SecretKey are generated on create.
+	AccessKey string `json:"accessKey,omitempty"`
+	SecretKey string `json:"secretKey,omitempty"`
+	// Quota in GiB; 0 is no quota.
+	Quota int `json:"quota,omitempty"`
+}
+
+// Garage image and the ports its server listens on. A domain on
+// BucketAPIPort serves the S3 API; on BucketWebPort, the bucket's files
+// read-only to anyone (index.html for directories), like a static site.
+const (
+	GarageVersion = "v2.6.0"
+	BucketAPIPort = 3900
+	BucketWebPort = 3902
+	BucketRegion  = "garage"
+	BucketDataDir = "/var/lib/garage"
+)
+
+// Image is the Garage image.
+func (b *Bucket) Image() string { return "dxflrs/garage:" + b.Version }
 
 type Git struct {
 	Repo       string   `json:"repo"`   // https URL, owner/name (GitHub), or a local path for testing
@@ -274,6 +380,7 @@ var (
 	pgIdent  = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
 	headerRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	bucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 	hostRe   = regexp.MustCompile(`^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$`)
 )
 
@@ -322,6 +429,29 @@ func (s *Service) Normalize(name string) {
 				d.User = d.Name
 			}
 		}
+	}
+	if s.Kind == KindBucket {
+		if s.Bucket == nil {
+			s.Bucket = &Bucket{}
+		}
+		if s.Bucket.Version == "" {
+			s.Bucket.Version = GarageVersion
+		}
+		if s.Bucket.Name == "" {
+			s.Bucket.Name = name
+		}
+		if len(s.Volumes) == 0 {
+			s.Volumes = []Volume{{Name: "data", Target: BucketDataDir}}
+		}
+	}
+	for i := range s.Cron {
+		s.Cron[i].Name = strings.TrimSpace(s.Cron[i].Name)
+		s.Cron[i].Schedule = strings.Join(strings.Fields(s.Cron[i].Schedule), " ")
+		s.Cron[i].Command = strings.TrimSpace(s.Cron[i].Command)
+	}
+	s.PreDeploy = strings.TrimSpace(s.PreDeploy)
+	if s.Limits != nil && *s.Limits == (Limits{}) {
+		s.Limits = nil
 	}
 	if s.Kind == KindStatic {
 		if s.Static == nil {
@@ -429,6 +559,23 @@ func (s *Service) Validate() error {
 		if len(s.Domains) > 0 {
 			add("database: databases cannot have public domains")
 		}
+	case KindBucket:
+		if s.Bucket == nil {
+			add("bucket: bucket is required")
+		} else if !bucketRe.MatchString(s.Bucket.Name) {
+			add("bucket.name: 3-63 lowercase letters, digits, dots and dashes")
+		}
+		if s.Image != "" || s.Git != nil || s.Compose != nil || s.Database != nil {
+			add("bucket: image, git, compose and database are not used by buckets")
+		}
+		if s.Bucket != nil && s.Bucket.Quota < 0 {
+			add("bucket.quota: must be 0 (none) or more GiB")
+		}
+		for i, d := range s.Domains {
+			if d.Port != BucketAPIPort && d.Port != BucketWebPort {
+				add("domains[%d]: port must be %d (S3 API) or %d (public files)", i, BucketAPIPort, BucketWebPort)
+			}
+		}
 	case KindStatic:
 		if s.Git == nil {
 			add("static: git is required")
@@ -453,7 +600,74 @@ func (s *Service) Validate() error {
 			}
 		}
 	default:
-		add("kind must be app, static, compose or database")
+		add("kind must be app, static, compose, database or bucket")
+	}
+	if s.PreDeploy != "" && s.Kind != KindApp {
+		add("preDeploy: only apps run a pre-deploy command")
+	}
+	jobs := map[string]bool{}
+	for i, j := range s.Cron {
+		if s.Kind != KindApp {
+			add("cron: only apps run cron jobs")
+			break
+		}
+		if !nameRe.MatchString(j.Name) {
+			add("cron[%d]: name: lowercase letters, digits and dashes", i)
+		} else if jobs[j.Name] {
+			add("cron[%d]: %s is listed twice", i, j.Name)
+		}
+		jobs[j.Name] = true
+		if _, err := ParseSchedule(j.Schedule); err != nil {
+			add("cron[%d]: schedule %q: %v", i, j.Schedule, err)
+		}
+		if j.Command == "" {
+			add("cron[%d]: command is required", i)
+		}
+		if j.Timeout < 0 {
+			add("cron[%d]: timeout must be positive", i)
+		}
+	}
+	pub4, pub6 := map[int]bool{}, map[int]bool{}
+	for i, p := range s.Ports {
+		if s.Kind == KindStatic {
+			add("ports: static sites have no container to publish")
+			break
+		}
+		if p.Port <= 0 || p.Port > 65535 {
+			add("ports[%d]: port must be 1-65535", i)
+		}
+		if p.Public < 0 || p.Public > 65535 || p.Public6 < 0 || p.Public6 > 65535 {
+			add("ports[%d]: public ports must be 1-65535", i)
+		}
+		if s.Kind == KindCompose && p.Target == "" {
+			add("ports[%d]: target (compose service) is required", i)
+		}
+		if s.Kind != KindCompose && p.Target != "" {
+			add("ports[%d]: target is only for compose stacks", i)
+		}
+		if p.Public > 0 {
+			if pub4[p.Public] {
+				add("ports[%d]: public port %d is listed twice", i, p.Public)
+			}
+			pub4[p.Public] = true
+		}
+		if v := p.V6(); v > 0 {
+			if pub6[v] && p.Public6 > 0 {
+				add("ports[%d]: IPv6 port %d is listed twice", i, v)
+			}
+			pub6[v] = true
+		}
+	}
+	if l := s.Limits; l != nil {
+		if s.Kind == KindStatic || s.Kind == KindCompose {
+			add("limits: set limits for compose stacks in the compose file (deploy.resources); static sites run no container")
+		}
+		if l.CPUs < 0 || l.CPUs > 1024 {
+			add("limits.cpus: between 0.01 and 1024")
+		}
+		if l.Memory < 0 || (l.Memory > 0 && l.Memory < 6) {
+			add("limits.memory: at least 6 MiB")
+		}
 	}
 	if s.Build != nil && !slices.Contains([]string{BuilderAuto, BuilderDockerfile, BuilderRailpack}, s.Build.Builder) {
 		add("build.builder must be dockerfile or railpack (or empty for auto)")
@@ -536,7 +750,7 @@ func (s *Service) Validate() error {
 // Stateful services cannot run two copies at once (a volume is in use,
 // or a database holds a lock), so they are replaced stop-then-start.
 func (s *Service) Stateful() bool {
-	return s.Kind == KindDatabase || len(s.Volumes) > 0
+	return s.Kind == KindDatabase || s.Kind == KindBucket || len(s.Volumes) > 0
 }
 
 // Grace is the stop timeout in seconds.

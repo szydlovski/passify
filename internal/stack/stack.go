@@ -148,7 +148,8 @@ func Parse(b []byte) (*File, error) {
 func (f *File) Names() []string {
 	names := slices.Collect(maps.Keys(f.Services))
 	sort.Slice(names, func(i, j int) bool {
-		di, dj := f.kind(names[i]) == spec.KindDatabase, f.kind(names[j]) == spec.KindDatabase
+		data := func(k spec.Kind) bool { return k == spec.KindDatabase || k == spec.KindBucket }
+		di, dj := data(f.kind(names[i])), data(f.kind(names[j]))
 		if di != dj {
 			return di
 		}
@@ -161,10 +162,14 @@ func (f *File) kind(name string) spec.Kind {
 	var k struct {
 		Kind     spec.Kind       `json:"kind"`
 		Database json.RawMessage `json:"database"`
+		Bucket   json.RawMessage `json:"bucket"`
 	}
 	_ = json.Unmarshal(f.Services[name], &k)
 	if k.Kind == "" && k.Database != nil {
 		return spec.KindDatabase
+	}
+	if k.Kind == "" && k.Bucket != nil {
+		return spec.KindBucket
 	}
 	return k.Kind
 }
@@ -236,7 +241,7 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		var fk spec.Service
 		_ = json.Unmarshal(raw, &fk)
 		k := fk.Kind
-		if k == "" && (fk.Database != nil || fk.Compose != nil || fk.Static != nil) {
+		if k == "" && (fk.Database != nil || fk.Compose != nil || fk.Static != nil || fk.Bucket != nil) {
 			k = inferKind(&fk)
 		}
 		if k == spec.KindPostgres {
@@ -308,6 +313,23 @@ func keepValues(cur, sp *spec.Service) {
 	if cur.Build != nil && sp.Build != nil && sp.Build.Secrets == nil {
 		sp.Build.Secrets = cur.Build.Secrets
 	}
+	if cur.Bucket != nil && sp.Bucket != nil {
+		if sp.Bucket.AccessKey == "" {
+			sp.Bucket.AccessKey = cur.Bucket.AccessKey
+		}
+		if sp.Bucket.SecretKey == "" {
+			sp.Bucket.SecretKey = cur.Bucket.SecretKey
+		}
+	}
+	// A port the file leaves to Passify keeps the number it was given.
+	for i := range sp.Ports {
+		p := &sp.Ports[i]
+		for _, o := range cur.Ports {
+			if p.Public == 0 && o.Port == p.Port && o.Target == p.Target {
+				p.Public, p.Public6 = o.Public, o.Public6
+			}
+		}
+	}
 	if cur.Database == nil || sp.Database == nil {
 		return
 	}
@@ -338,6 +360,8 @@ func gitRepoSet(file map[string]json.RawMessage) (string, bool) {
 
 func inferKind(sp *spec.Service) spec.Kind {
 	switch {
+	case sp.Bucket != nil:
+		return spec.KindBucket
 	case sp.Database != nil:
 		return spec.KindDatabase
 	case sp.Compose != nil:
@@ -422,6 +446,25 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 			}
 			if reflect.ValueOf(*b).IsZero() {
 				sp.Build = nil
+			}
+		}
+		for i := range sp.Ports {
+			// Server ports belong to this server; another picks its own.
+			sp.Ports[i].Public, sp.Ports[i].Public6 = 0, 0
+		}
+		if b := sp.Bucket; b != nil {
+			b.AccessKey, b.SecretKey = "", ""
+			if b.Name == n.Name {
+				b.Name = ""
+			}
+			if b.Version == spec.GarageVersion {
+				b.Version = ""
+			}
+			if reflect.ValueOf(*b).IsZero() {
+				sp.Bucket = nil
+			}
+			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == "data" && sp.Volumes[0].Target == spec.BucketDataDir {
+				sp.Volumes = nil
 			}
 		}
 		if db := sp.Database; db != nil {

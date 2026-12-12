@@ -4,6 +4,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,6 +225,10 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/services/{id}/volumes", s.serviceVolumes)
 	h("GET /api/v1/services/{id}/containers", s.serviceContainers)
 	h("GET /api/v1/services/{id}/terminal", s.terminal)
+	h("GET /api/v1/services/{id}/jobs", s.serviceJobs)
+	h("POST /api/v1/services/{id}/jobs/{job}/run", s.runJobNow)
+	h("GET /api/v1/system/ports", s.getPorts)
+	h("PUT /api/v1/system/ports", s.putPorts)
 
 	h("GET /api/v1/operations", s.listOps)
 	h("GET /api/v1/operations/{id}", s.getOp)
@@ -683,6 +689,26 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 // empty one keeps the saved value, or is generated for something new.
 func keepSecrets(old, new *spec.Service) {
 	new.Upgrade()
+	if new.Kind == spec.KindBucket {
+		if new.Bucket == nil {
+			new.Bucket = &spec.Bucket{}
+		}
+		b := new.Bucket
+		if old != nil && old.Bucket != nil {
+			if b.AccessKey == "" {
+				b.AccessKey = old.Bucket.AccessKey
+			}
+			if b.SecretKey == "" {
+				b.SecretKey = old.Bucket.SecretKey
+			}
+		}
+		if b.AccessKey == "" {
+			b.AccessKey = "GK" + randHex(12)
+		}
+		if b.SecretKey == "" {
+			b.SecretKey = randHex(32)
+		}
+	}
 	if new.Database == nil {
 		return
 	}
@@ -715,9 +741,19 @@ func keepSecrets(old, new *spec.Service) {
 	}
 }
 
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 // domainClash refuses a spec that routes a host and path another service
 // already routes: Caddy would send the traffic to whichever comes first.
 func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
+	// Published TCP ports: fill in the free ones, refuse taken ones.
+	if err := s.eng.AssignPorts(ctx, selfID, sp); err != nil {
+		return &apiError{Status: 409, Code: "port_taken", Message: err.Error(), Hint: "leave public at 0 to let Passify pick a free port"}
+	}
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
 		if d.Platform() {
@@ -1173,7 +1209,7 @@ func (s *Server) listOps(w http.ResponseWriter, r *http.Request) error {
 		}
 		svc = v.ID
 	}
-	f := store.OpFilter{ServiceID: svc}
+	f := store.OpFilter{ServiceID: svc, Job: r.URL.Query().Get("job")}
 	if ref := r.URL.Query().Get("project"); ref != "" {
 		p, err := s.st.Project(r.Context(), ref)
 		if err != nil {

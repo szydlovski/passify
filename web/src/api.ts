@@ -1,7 +1,7 @@
 // Typed client for the passifyd API. The panel has no private endpoints:
 // everything here is what the CLI and agents use too.
 
-export type Kind = "app" | "static" | "compose" | "database";
+export type Kind = "app" | "static" | "compose" | "database" | "bucket";
 export type Builder = "" | "dockerfile" | "railpack";
 export type Engine = "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
 
@@ -39,7 +39,22 @@ export interface Spec {
   health?: { path?: string; port?: number; timeout?: number; stableFor?: number };
   autoDeploy?: boolean;
   stopGrace?: number;
+  preDeploy?: string;
+  cron?: CronJob[];
+  ports?: PortSpec[];
+  limits?: { cpus?: number; memory?: number };
+  bucket?: { version?: string; name?: string; accessKey?: string; secretKey?: string; quota?: number };
 }
+
+export interface CronJob { name: string; schedule: string; command: string; timeout?: number; paused?: boolean }
+export interface PortSpec { port: number; public?: number; public6?: number; target?: string }
+export interface JobView extends CronJob { next?: string; running?: string; last: Operation[]; deployed: boolean }
+export interface PortRange { from: number; to: number; external?: number }
+export interface PublishedPort {
+  service: string; serviceId: string; port: number; target?: string; public: number; public6: number; external: number;
+  deployed: boolean; listening: boolean; error?: string; listening6: boolean; error6?: string; active: number;
+}
+export interface PortsView { settings: { ipv4?: PortRange[] }; address: { ipv4: string; ipv6: string }; ports: PublishedPort[] }
 
 export interface PgDatabase { name: string; user?: string; password?: string }
 export interface SpecFile { target: string; content: string; secret?: boolean; service?: string; mode?: string }
@@ -432,6 +447,10 @@ export const api = {
 
   services: () => call<Service[]>("GET", "/services"),
   service: (id: string) => call<Service>("GET", `/services/${id}`),
+  jobs: (id: string) => call<{ jobs: JobView[]; timezone: string; zoneOffset: string }>("GET", `/services/${id}/jobs`),
+  runJob: (id: string, job: string) => call<Operation>("POST", `/services/${id}/jobs/${encodeURIComponent(job)}/run`, undefined, true),
+  ports: () => call<PortsView>("GET", "/system/ports"),
+  setPorts: (body: { ipv4: PortRange[] }) => call<PortsView>("PUT", "/system/ports", body),
   createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean; inputs?: Record<string, string> }) =>
     call<{ service: Service; operation?: Operation; missingInputs?: string[] }>("POST", "/services", body, true),
   plan: (id: string, spec: Spec) => call<Plan>("POST", `/services/${id}/plan`, { spec }),

@@ -51,6 +51,8 @@ Everyday:
   restart|stop|start <service>
   rollback <service>         redeploy the revision before (--to N); no rebuild
                              while its build is still on the server
+  jobs <service>             cron jobs: schedule, next and last run
+  jobs run <service> <job>   run a cron job now and follow it
   logs <service>             recent logs (-n 200, -f to follow)
   ops [service]              recent operations
   vars <project>             variables per environment (values never shown)
@@ -157,6 +159,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdLogs(ctx, c, rest)
 	case "ops":
 		return a.cmdOps(ctx, c, rest)
+	case "jobs":
+		return a.cmdJobs(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
 	case "link":
@@ -585,6 +589,71 @@ func (a *app) cmdOps(ctx context.Context, c *mcp.Client, args []string) error {
 			state += ": " + trim(o.Error, 60)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", o.ID, o.Kind, o.Target, state, o.Actor, ago(o.CreatedAt))
+	}
+	return w.Flush()
+}
+
+// cmdJobs lists a service's cron jobs, or runs one now.
+func (a *app) cmdJobs(ctx context.Context, c *mcp.Client, args []string) error {
+	fs := flag.NewFlagSet("jobs", flag.ContinueOnError)
+	noWait := fs.Bool("no-wait", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 && pos[0] == "run" {
+		if len(pos) != 3 {
+			return errors.New("usage: passify jobs run <service> <job>")
+		}
+		return a.startOp(ctx, c, "/services/"+pos[1]+"/jobs/"+url.PathEscape(pos[2])+"/run", nil, nil, !*noWait)
+	}
+	svc, err := needService(pos, "jobs")
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Jobs []struct {
+			Name     string      `json:"name"`
+			Schedule string      `json:"schedule"`
+			Command  string      `json:"command"`
+			Paused   bool        `json:"paused"`
+			Next     string      `json:"next"`
+			Running  string      `json:"running"`
+			Deployed bool        `json:"deployed"`
+			Last     []operation `json:"last"`
+		} `json:"jobs"`
+		Timezone string `json:"timezone"`
+	}
+	if err := c.JSON(ctx, "GET", "/services/"+svc+"/jobs", nil, nil, &out); err != nil {
+		return err
+	}
+	if a.json {
+		return a.printJSON(out)
+	}
+	if len(out.Jobs) == 0 {
+		fmt.Fprintln(a.out, "No cron jobs. Add them to the spec's cron list.")
+		return nil
+	}
+	w := a.table()
+	fmt.Fprintf(w, "JOB\tSCHEDULE (%s)\tNEXT\tLAST RUN\tCOMMAND\n", out.Timezone)
+	for _, j := range out.Jobs {
+		next := j.Next
+		if t, err := time.Parse(time.RFC3339, j.Next); err == nil {
+			next = t.Local().Format("Jan 2 15:04")
+		}
+		switch {
+		case j.Paused:
+			next = "paused"
+		case !j.Deployed:
+			next = "not deployed"
+		}
+		last := "never"
+		if j.Running != "" {
+			last = "running " + j.Running
+		} else if len(j.Last) > 0 {
+			last = j.Last[0].State + " " + ago(j.Last[0].CreatedAt)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", j.Name, j.Schedule, next, last, trim(j.Command, 50))
 	}
 	return w.Flush()
 }

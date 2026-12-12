@@ -87,8 +87,12 @@ var Routes = []Route{
 	{"services.volumes", "GET", "/api/v1/services/{id}/volumes", "A service's Docker volumes.", false},
 	{"services.containers", "GET", "/api/v1/services/{id}/containers", "A service's containers with state, health and image.", false},
 	{"services.terminal", "GET", "/api/v1/services/{id}/terminal", "WebSocket shell into a container (not usable through call).", false},
+	{"services.jobs", "GET", "/api/v1/services/{id}/jobs", "A service's cron jobs: schedule, command, next run, whether the saved job is deployed, the run going now and the last 10 runs (operations; their logs via operations.logs). Also the server's time zone, which schedules use.", false},
+	{"services.jobs.run", "POST", "/api/v1/services/{id}/jobs/{job}/run", "Run a deployed cron job now, outside its schedule. Returns the run's operation. Refused while that job is already running.", false},
+	{"system.ports.get", "GET", "/api/v1/system/ports", "Published TCP ports: settings (IPv4 port ranges Passify picks from, with the NAT's external numbers), the server's addresses, and every published port with its service, IPv4/IPv6 ports, external port and whether it is listening.", false},
+	{"system.ports.set", "PUT", "/api/v1/system/ports", `Set the IPv4 port ranges published ports come from. Body {"ipv4":[{"from":20000,"to":20019,"external"?:40000}]}; [] = any free port. For a NAT server, list the ports the provider forwards; IPv6 ports are free to choose.`, false},
 
-	{"operations.list", "GET", "/api/v1/operations", "Recent operations (deploys, restarts, …). Query: service, project, limit.", false},
+	{"operations.list", "GET", "/api/v1/operations", "Recent operations (deploys, restarts, …). Query: service, project, limit, job (a cron job's runs; * for all jobs; without it cron runs are left out).", false},
 	{"operations.get", "GET", "/api/v1/operations/{id}", "One operation: state (queued, running, succeeded, failed), steps, error, actor.", false},
 	{"operations.logs", "GET", "/api/v1/operations/{id}/logs", "An operation's log lines. Query: after (line number) to page.", false},
 	{"operations.cancel", "POST", "/api/v1/operations/{id}/cancel", "Cancel a running operation.", false},

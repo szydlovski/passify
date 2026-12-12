@@ -17,6 +17,7 @@ import { MetricsTab, bytes } from "../metrics";
 // xterm.js is large; load it only when a terminal is opened.
 const TerminalTab = lazy(() => import("../terminal").then((m) => ({ default: m.TerminalTab })));
 import { ChangeList } from "../changes";
+import { BucketCard, BucketConnection, CronTab, describeSchedule, LimitsCard, PortsCard, PreDeployCard } from "../serviceExtras";
 
 // ---------- the draft ----------
 // Settings live in one draft shared by the Domains, Variables, Volumes,
@@ -68,6 +69,20 @@ function fromDraft(d: Draft): Spec {
     });
     out.database = { ...out.database, databases: dbs.length ? dbs : undefined };
     if (!dbs.length) delete out.database.databases;
+  }
+  if (out.cron) {
+    out.cron = out.cron.filter((j) => j.name.trim() || j.command.trim());
+    if (!out.cron.length) delete out.cron;
+  }
+  if (out.ports) {
+    out.ports = out.ports.filter((p) => p.port > 0).map((p) => {
+      const o = { ...p };
+      if (!o.public) delete o.public;
+      if (!o.public6) delete o.public6;
+      if (!o.target) delete o.target;
+      return o;
+    });
+    if (!out.ports.length) delete out.ports;
   }
   if (out.build) {
     if (out.build.args && !Object.keys(out.build.args).length) delete out.build.args;
@@ -129,7 +144,8 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false, dirty };
 
   const configTabs: [string, string, boolean][] = [
-    ["domains", "Domains", s.kind !== "database"],
+    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", true],
+    ["cron", "Cron jobs", s.kind === "app"],
     ["variables", "Variables", true],
     ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", s.kind !== "static"],
@@ -140,13 +156,14 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
     if (!dirty) return false;
     const a = fromDraft(draft), b = current;
     switch (t) {
-      case "domains": return stable(a.domains) !== stable(b.domains);
+      case "domains": return stable([a.domains, a.ports]) !== stable([b.domains, b.ports]);
+      case "cron": return stable(a.cron) !== stable(b.cron);
       case "variables": return stable(a.env ?? {}) !== stable(b.env ?? {});
       case "volumes": return stable([a.volumes, a.files]) !== stable([b.volumes, b.files]);
       case "databases": return stable(a.database?.databases) !== stable(b.database?.databases);
       case "compose": return stable(a.compose) !== stable(b.compose);
       default: {
-        const strip = (x: Spec) => stable({ ...x, domains: 0, env: 0, volumes: 0, files: 0, compose: 0, database: x.database ? { ...x.database, databases: 0 } : 0 });
+        const strip = (x: Spec) => stable({ ...x, domains: 0, ports: 0, cron: 0, env: 0, volumes: 0, files: 0, compose: 0, database: x.database ? { ...x.database, databases: 0 } : 0 });
         return strip(a) !== strip(b);
       }
     }
@@ -222,13 +239,14 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       </nav>
 
       <div className="tab-body">
-        {["domains", "variables", "volumes", "databases", "compose", "settings"].includes(tab) && <FromRepoNotice s={s} />}
+        {["domains", "cron", "variables", "volumes", "databases", "compose", "settings"].includes(tab) && <FromRepoNotice s={s} />}
         {tab === "overview" && <Overview s={s} />}
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}
         {tab === "metrics" && <MetricsTab s={s} />}
         {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
         {tab === "domains" && <DomainsTab s={s} e={edit} />}
+        {tab === "cron" && <CronTab s={s} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
         {tab === "variables" && <VariablesTab s={s} e={edit} />}
         {tab === "volumes" && <VolumesTab s={s} e={edit} />}
         {tab === "databases" && <DatabasesTab s={s} e={edit} />}
@@ -359,7 +377,8 @@ function Overview({ s }: { s: Service }) {
   return (
     <div className="columns">
       <div className="col-main">
-        {s.kind !== "database" && (
+        {s.kind === "bucket" && <BucketConnection s={s} />}
+        {s.kind !== "database" && !(s.kind === "app" && !sp.domains?.length) && (
           <div className="card card-pad">
             <div className="card-head">
               <div className="card-title">Domains</div>
@@ -414,6 +433,11 @@ function Overview({ s }: { s: Service }) {
               </>
             )}
             <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
+            {s.kind === "app" && !sp.domains?.length && <div><dt>Runs as</dt><dd>Worker: no public address. <Link to={`${base}/domains`}>Add a domain</Link></dd></div>}
+            {sp.preDeploy && <div><dt>Pre-deploy</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.preDeploy}</dd></div>}
+            {(sp.cron?.length ?? 0) > 0 && <div><dt>Cron jobs</dt><dd><Link to={`${base}/cron`}>{sp.cron!.map((j) => `${j.name} (${describeSchedule(j.schedule) || j.schedule}${j.paused ? ", paused" : ""})`).join(", ")}</Link></dd></div>}
+            {(sp.ports?.length ?? 0) > 0 && <div><dt>TCP ports</dt><dd className="mono" style={{ fontSize: 12 }}><Link to={`${base}/domains`}>{sp.ports!.map((p) => `${p.public ?? "?"}→${p.port}`).join(", ")}</Link></dd></div>}
+            {sp.limits && <div><dt>Limits</dt><dd>{[sp.limits.cpus && `${sp.limits.cpus} CPU`, sp.limits.memory && `${sp.limits.memory} MiB`].filter(Boolean).join(", ")}</dd></div>}
             <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
             {s.kind !== "static" && <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "database" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>}
           </dl>
@@ -683,12 +707,26 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   const deployed = s.deployedRevision > 0;
   const rows = e.draft.domains;
   const set = (i: number, patch: Partial<DomainRow>) => e.set((d) => ({ ...d, domains: d.domains.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
-  const add = (platform = false) => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "compose" || s.kind === "static" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target, ...(platform ? { platform: true } : {}) }] }));
+  const add = (platform = false) => e.set((d) => ({ ...d, domains: [...d.domains, { host: "", port: d.domains[0]?.port ?? (s.kind === "bucket" ? 3902 : s.kind === "compose" || s.kind === "static" ? 80 : 3000), pathsText: "", target: d.domains[0]?.target, ...(platform ? { platform: true } : {}) }] }));
   const platform = useQuery({ queryKey: ["platform"], queryFn: api.platform, staleTime: 60_000 }).data?.domain ?? "";
   const generated = platform ? `${s.name}-${s.environment}-${s.project}.${platform}` : "";
   const hasPlatform = rows.some((d) => d.platform);
   const platformSaved = (s.spec?.domains ?? []).some((d) => !d.host);
   const aliases = (s.urls ?? []).filter((u) => platform && new URL(u).host.endsWith("." + platform) && !(platformSaved && new URL(u).host === generated));
+  const ports = s.kind !== "static" && (
+    <PortsCard s={s} value={e.draft.ports ?? []} saved={s.spec?.ports ?? []} onChange={(p) => e.set((d) => ({ ...d, ports: p }))} />
+  );
+  if (s.kind === "database") return <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>{ports}</div>;
+  const portField = (d: DomainRow, i: number) => s.kind === "bucket" ? (
+    <label className="field" style={{ flex: "1 1 140px" }}><span>Serves</span>
+      <select className="select" value={d.port === 3902 ? 3902 : 3900} onChange={(ev) => set(i, { port: Number(ev.target.value) })}>
+        <option value={3900}>S3 API</option>
+        <option value={3902}>Public files (read-only)</option>
+      </select></label>
+  ) : s.kind !== "static" && (
+    <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
+      <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -701,7 +739,8 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
           <button type="button" className="btn primary" onClick={() => add()}>Add domain</button>
           {platform && <button type="button" className="btn" onClick={() => add(true)}>Use {generated.length > 40 ? "a platform address" : generated}</button>}
         </div>}>
-          Without one, {s.name} is only reachable by other services in {s.environment}, at <span className="mono">{s.name}</span>.
+          {s.kind === "app" ? <>Without one, {s.name} is a worker: it runs without a public address, and other services in {s.environment} reach it at <span className="mono">{s.name}</span>.</> :
+            <>Without one, {s.name} is only reachable by other services in {s.environment}, at <span className="mono">{s.name}</span>.</>}
         </Empty>
       )}
       {rows.map((d, i) => {
@@ -717,8 +756,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                   <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
                     <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
                 )}
-                {s.kind !== "static" && <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
-                  <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>}
+                {portField(d, i)}
                 <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove platform address" title="Remove"
                   onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
               </div>
@@ -745,8 +783,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                 <label className="field" style={{ flex: "1 1 110px" }}><span>Compose service</span>
                   <input className="input mono" value={d.target ?? ""} onChange={(ev) => set(i, { target: ev.target.value || undefined })} /></label>
               )}
-              {s.kind !== "static" && <label className="field" style={{ flex: "1 1 80px" }}><span>Port</span>
-                <input className="input mono" value={String(d.port)} inputMode="numeric" onChange={(ev) => set(i, { port: Number(ev.target.value.replace(/\D/g, "")) })} /></label>}
+              {portField(d, i)}
               <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label={`Remove ${d.host || "domain"}`} title="Remove"
                 onClick={() => e.set((x) => ({ ...x, domains: x.domains.filter((_, j) => j !== i) }))}><Icon name="x" size={15} /></button>
             </div>
@@ -804,6 +841,7 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
           Also answers at {aliases.map((u, i) => <span key={u}>{i ? ", " : ""}<a href={u} target="_blank" rel="noreferrer">{u.replace(/^https?:\/\//, "")}</a></span>)}, the platform's copy of its custom domains.
         </div>
       )}
+      {ports}
     </div>
   );
 }
@@ -1198,6 +1236,9 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
       )}
 
       {s.kind === "static" && <StaticCard e={e} />}
+      {s.kind === "bucket" && <BucketCard s={s} value={d.bucket} onChange={(bucket) => e.set((x) => ({ ...x, bucket }))} />}
+      {s.kind === "app" && <PreDeployCard value={d.preDeploy} onChange={(preDeploy) => e.set((x) => ({ ...x, preDeploy }))} />}
+      {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <LimitsCard value={d.limits} onChange={(limits) => e.set((x) => ({ ...x, limits }))} />}
 
       {s.kind === "app" && (
         <div className="card card-pad">

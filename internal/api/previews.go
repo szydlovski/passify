@@ -370,6 +370,12 @@ func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, pr
 		ds = append(ds, d)
 	}
 	sp.Domains = ds
+	// Server ports belong to one service; a copy would take them twice.
+	sp.Ports = nil
+	if pv != nil {
+		// A pull request's preview doesn't run the scheduled jobs.
+		sp.Cron = nil
+	}
 	mainU := ""
 	if pv != nil {
 		mainU = pv.MainURL

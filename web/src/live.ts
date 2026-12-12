@@ -46,6 +46,11 @@ const EMPTY: LogLine[] = [];
 
 function onOp(qc: QueryClient, op: Operation) {
   qc.setQueryData(["op", op.id], op);
+  // A cron job run only changes its service's job list.
+  if (op.kind.startsWith("job:")) {
+    qc.invalidateQueries({ queryKey: ["service", op.serviceId, "jobs"] });
+    return;
+  }
   // Anything that shows status or activity may have changed.
   for (const key of ["services", "service", "project", "ops", "routes", "servers", "dns", "activity", "system"]) {
     qc.invalidateQueries({ queryKey: [key] });

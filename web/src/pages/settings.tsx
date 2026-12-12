@@ -60,6 +60,7 @@ export function Settings() {
       <PanelDomainCard />
       <PlatformDomainCard />
       <AddressCard />
+      <PortsSettingsCard />
     </>,
   };
 
@@ -614,6 +615,79 @@ function PanelDomainCard() {
       {cur && <div className="muted" style={{ fontSize: 12 }}>
         Open <a href={`https://${cur}`} target="_blank" rel="noreferrer">https://{cur}</a>{st && st.state !== "ok" ? ` · ${st.message}` : ""}
       </div>}
+    </div>
+  );
+}
+
+// PortsSettingsCard: where published TCP ports come from. A NAT server
+// forwards only a few IPv4 ports, sometimes under other numbers.
+function PortsSettingsCard() {
+  const q = useQuery({ queryKey: ["ports"], queryFn: api.ports });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [rows, setRows] = useState<{ from: string; to: string; external: string }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!q.data) return null;
+  const saved = (q.data.settings.ipv4 ?? []).map((r) => ({ from: String(r.from), to: String(r.to), external: r.external ? String(r.external) : "" }));
+  const cur = rows ?? saved;
+  const dirty = JSON.stringify(cur) !== JSON.stringify(saved);
+  const set = (i: number, patch: Partial<(typeof cur)[number]>) => setRows(cur.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const digits = (v: string) => v.replace(/\D/g, "");
+  const save = async () => {
+    setBusy(true);
+    try {
+      const ipv4 = cur.filter((r) => r.from).map((r) => ({ from: Number(r.from), to: Number(r.to || r.from), ...(r.external ? { external: Number(r.external) } : {}) }));
+      qc.setQueryData(["ports"], await api.setPorts({ ipv4 }));
+      setRows(null);
+      toast({ title: "Port settings saved", body: "They apply to ports picked from now on." });
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    }
+    setBusy(false);
+  };
+  const ports = q.data.ports;
+  return (
+    <div className="card card-pad" id="ports">
+      <div className="card-title">TCP ports</div>
+      <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+        Services can publish raw TCP ports (a database, a game server) on a service's Domains & ports tab. Passify picks IPv4 ports from these ranges.
+        On a NAT server, list the ports your provider forwards, with the outside number when it differs. IPv6 has every port, so a service can keep its usual port there.
+      </div>
+      {cur.map((r, i) => (
+        <div key={i} className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+          <label className="field" style={{ flex: "1 1 100px" }}><span>From</span>
+            <input className="input mono" value={r.from} inputMode="numeric" placeholder="20000" onChange={(e) => set(i, { from: digits(e.target.value) })} /></label>
+          <label className="field" style={{ flex: "1 1 100px" }}><span>To</span>
+            <input className="input mono" value={r.to} inputMode="numeric" placeholder="20019" onChange={(e) => set(i, { to: digits(e.target.value) })} /></label>
+          <label className="field" style={{ flex: "1 1 160px" }}><span>Outside, from <span className="faint">(if different)</span></span>
+            <input className="input mono" value={r.external} inputMode="numeric" placeholder="same" onChange={(e) => set(i, { external: digits(e.target.value) })} /></label>
+          <button type="button" className="icon-btn" style={{ marginBottom: 5 }} aria-label="Remove range" title="Remove" onClick={() => setRows(cur.filter((_, k) => k !== i))}><Icon name="x" size={15} /></button>
+        </div>
+      ))}
+      {cur.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No ranges: any free port, the container's own port first.</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn sm" onClick={() => setRows([...cur, { from: "", to: "", external: "" }])}><Icon name="plus" size={13} /> Add a range</button>
+        <button type="button" className="btn sm primary" disabled={!dirty || busy} onClick={save}>{busy ? <><span className="spinner" /> Saving…</> : "Save"}</button>
+      </div>
+      {ports.length > 0 && (
+        <table className="t" style={{ fontSize: 12 }}>
+          <thead><tr><th>Service</th><th>Container</th><th>IPv4</th><th>IPv6</th><th>State</th></tr></thead>
+          <tbody>
+            {ports.map((p) => {
+              const [proj, env, name] = p.service.split(".");
+              return (
+                <tr key={p.service + p.port + (p.target ?? "")}>
+                  <td><Link to={`/p/${proj}/${env}/${name}/domains`}>{p.service}</Link></td>
+                  <td className="mono">{p.target ? `${p.target}:` : ""}{p.port}</td>
+                  <td className="mono">{p.external !== p.public ? `${p.external} → ${p.public}` : p.public}</td>
+                  <td className="mono">{p.public6}</td>
+                  <td>{!p.deployed ? "not deployed" : p.listening ? (p.listening6 ? "listening" : `IPv4 only${p.error6 ? ` (${p.error6})` : ""}`) : p.error ?? "closed"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

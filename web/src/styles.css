@@ -703,3 +703,13 @@ img.brand-mark { object-fit: cover; }
 .icon-preview { flex: none; display: grid; place-items: center; width: 80px; height: 80px; border: 1px dashed var(--line-2); border-radius: var(--radius); }
 .letter-icon { display: inline-grid; place-items: center; border-radius: 22%; font-weight: 600; line-height: 1; }
 @media (max-width: 760px) { .theme-grid { grid-template-columns: 1fr 1fr; } .icon-editor { flex-direction: column; } }
+
+/* v0.8: cron job runs, published ports */
+.job-runs { display: flex; flex-direction: column; border-top: 1px solid var(--line); margin-top: 2px; }
+.job-run {
+  display: flex; gap: 12px; align-items: center; width: 100%; padding: 7px 2px; font-size: 12px;
+  background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--text); cursor: pointer; text-align: left;
+}
+.job-run:hover { background: var(--surface-2); }
+.job-err { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.port-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
