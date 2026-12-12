@@ -82,7 +82,7 @@ export function ServerHistory({ id }: { id: string }) {
                 const [p, e, n] = r.name.split(".");
                 return (
                   <tr key={r.sid}>
-                    <td>{n ? <Link to={`/p/${p}/${e}/${n}/metrics`}>{r.name}</Link> : r.name}</td>
+                    <td>{n ? <Link to={`/p/${p}/${e}/${n}/observe`}>{r.name}</Link> : r.name}</td>
                     <td className="num mono">{r.cpu.toFixed(1)}%</td>
                     <td className="num mono">{r.avgCpu.toFixed(1)}%</td>
                     <td className="num mono">{bytes(r.mem)}</td>

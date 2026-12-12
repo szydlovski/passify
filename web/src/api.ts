@@ -545,6 +545,13 @@ export type DrillCheck = {
 export type Drill = { id: string; trigger: string; state: "running" | "passed" | "failed" | "empty"; startedAt: string; finishedAt?: string; checks: DrillCheck[]; error?: string };
 export type Drills = { config: DrillConfig; drills: Drill[]; running?: string; gate: { ok: boolean; why?: string } };
 
+// tailLogs returns a service's last lines of output, without following.
+export async function tailLogs(id: string, tail: number): Promise<string> {
+  const res = await fetch(`/api/v1/services/${id}/logs?tail=${tail}`);
+  if (!res.ok) return "";
+  return res.text();
+}
+
 // streamLogs follows a service's container output until aborted.
 export async function streamLogs(id: string, tail: number, onChunk: (text: string) => void, signal: AbortSignal) {
   const res = await fetch(`/api/v1/services/${id}/logs?tail=${tail}&follow=1`, { signal });

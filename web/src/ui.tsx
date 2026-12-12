@@ -36,6 +36,8 @@ const paths: Record<string, string> = {
   menu: "M4 7h16M4 12h16M4 17h16",
   plug: "M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4",
   server: "M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01",
+  activity: "M4 12h4l3-7 3 14 3-7h3",
+  help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7M12 17h.01",
   more: "M6.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M20.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0",
   settings: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
 };
@@ -430,6 +432,87 @@ export function ActionButton({
       {label}
     </button>
   );
+}
+
+// ---------- menus and help ----------
+// Menu is the "⋯" button: secondary actions live here instead of a row of
+// equal buttons. Closes on outside click, Escape and after a choice.
+export type MenuItem = { label: ReactNode; onSelect: () => void; danger?: boolean; disabled?: boolean; title?: string } | "sep";
+
+export function Menu({ items, label = "More actions", align = "right" }: { items: MenuItem[]; label?: string; align?: "left" | "right" }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const click = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", click);
+    window.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", click); window.removeEventListener("keydown", key); };
+  }, [open]);
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button type="button" className="btn icon-only" aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((o) => !o)}>
+        <Icon name="more" size={16} />
+      </button>
+      {open && (
+        <div className={"menu-pop " + align} role="menu">
+          {items.map((it, i) => it === "sep" ? <div key={i} className="menu-sep" role="separator" /> : (
+            <button key={i} type="button" role="menuitem" className={"menu-item" + (it.danger ? " danger" : "")} disabled={it.disabled} title={it.title}
+              onClick={() => { setOpen(false); it.onSelect(); }}>{it.label}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Help keeps longer explanations one click away: a small "?" that opens a
+// note. Pages show one line of text; the why and how live here.
+export function Help({ children, label = "More about this" }: { children: ReactNode; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const click = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", click);
+    window.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", click); window.removeEventListener("keydown", key); };
+  }, [open]);
+  return (
+    <span className="help-wrap" ref={ref}>
+      <button type="button" className="help-btn" aria-label={label} aria-expanded={open} title={label} onClick={() => setOpen((o) => !o)}>
+        <Icon name="help" size={14} />
+      </button>
+      {open && <span className="help-pop" role="note">{children}</span>}
+    </span>
+  );
+}
+
+// useServiceAction runs a service operation from a menu item: the same
+// confirm and error toast as ActionButton, without a button of its own.
+export function useServiceAction() {
+  const toast = useToast();
+  const ask = useConfirm();
+  return async (s: Service, o: { label: string; run: () => Promise<Operation>; confirm?: Omit<ConfirmOptions, "run">; onStarted?: (op: Operation) => void }) => {
+    if (s.activeOperationId) return;
+    if (o.confirm && !(await ask({ confirmLabel: o.label, ...o.confirm }))) return;
+    try {
+      const op = await o.run();
+      o.onStarted?.(op);
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    }
+  };
+}
+
+// BusyPill shows an operation that's running on a service, whatever started it.
+export function BusyPill({ s }: { s: Service }) {
+  const op = useOperation(s.activeOperationId).data;
+  if (!op || op.state !== "running") return null;
+  const p = progress(op);
+  return <span className="pill info"><span className="spinner" style={{ width: 9, height: 9 }} /> {opTitle(op)}{p ? ` · ${p}` : "…"}</span>;
 }
 
 // ---------- confirm ----------

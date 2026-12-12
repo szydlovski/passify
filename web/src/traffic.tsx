@@ -52,10 +52,12 @@ export function TrafficTab({ s }: { s: Service }) {
   );
 }
 
-export function TrafficView({ range, setRange, data, error, empty, title }: {
+export function TrafficView({ range, setRange, data, error, empty, title, bare }: {
   range: TrafficRange; setRange: (r: TrafficRange) => void; data?: TrafficReport; error: unknown; empty: string; title?: string;
+  // bare leaves out the range picker, for pages that have their own.
+  bare?: boolean;
 }) {
-  const head = (
+  const head = bare ? (title ? <h2 style={{ margin: 0, fontSize: 16 }}>{title}</h2> : null) : (
     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
       {title && <h2 style={{ margin: 0, fontSize: 16 }}>{title}</h2>}
       <div style={{ marginLeft: "auto" }}><RangeTabs range={range} set={setRange} /></div>
@@ -212,7 +214,7 @@ export function ProjectTraffic({ project, env, services }: { project: string; en
             <tbody>
               {rows.map(({ s, o }) => (
                 <tr key={s.id}>
-                  <td><Link to={`/p/${s.project}/${s.environment}/${s.name}/traffic`}>{s.name}</Link></td>
+                  <td><Link to={`/p/${s.project}/${s.environment}/${s.name}/observe`}>{s.name}</Link></td>
                   <td><span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}><MiniBars v={o!.spark} /><span className="mono">{count(o!.totals.requests)}</span></span></td>
                   <td className="num mono">{pct(o!.totals.errorRate)}</td>
                   <td className="num mono">{ms(o!.totals.p95Ms)}</td>

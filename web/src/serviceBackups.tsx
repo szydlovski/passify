@@ -9,7 +9,7 @@ import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 
-function useBackups() {
+export function useBackups() {
   return useQuery({
     queryKey: ["backups"], queryFn: api.backups,
     refetchInterval: (q) => (q.state.data?.apps.running ? 3000 : 30_000),

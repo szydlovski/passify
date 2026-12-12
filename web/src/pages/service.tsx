@@ -1,24 +1,24 @@
-import { TrafficTab } from "../traffic";
+import { HealthStrip, ObserveTab, routed } from "../observe";
 import { FromRepoNotice } from "../stack";
-import { ServiceBackups } from "../serviceBackups";
+import { ServiceBackups, useBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ApiError, streamLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
+import { api, ApiError, streamLogs, tailLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
-  repoName, sourceLine, StatusPill, Steps, useConfirm, useDomainHref, useOperation, useTick, useToast,
+  repoName, sourceLine, StatusPill, Steps, useConfirm, Menu, type MenuItem, BusyPill, useServiceAction, Help, useDomainHref, useOperation, useTick, useToast,
   ENGINE, ENGINE_PORT,
 } from "../ui";
 import { versionOf } from "./project";
 import { DNSPill, managedZone, TakeOver, useDNS } from "../dns";
 import { EnvEditor } from "../envEditor";
 import { VarTransferSheet } from "../serviceVarTransfer";
-import { MetricsTab, bytes } from "../metrics";
+import { bytes } from "../metrics";
 // xterm.js is large; load it only when a terminal is opened.
 const TerminalTab = lazy(() => import("../terminal").then((m) => ({ default: m.TerminalTab })));
 import { ChangeList } from "../changes";
-import { BucketCard, BucketConnection, CronTab, describeSchedule, LimitsCard, PortsCard, PreDeployCard, ServerCard } from "../serviceExtras";
+import { BucketCard, BucketConnection, CronTab, LimitsCard, PortsCard, PreDeployCard, ServerCard } from "../serviceExtras";
 
 // ---------- the draft ----------
 // Settings live in one draft shared by the Domains, Variables, Volumes,
@@ -100,7 +100,11 @@ function stable(v: unknown): string {
 type Edit = { draft: Draft; set: (fn: (d: Draft) => Draft) => void; locked: boolean; dirty?: boolean };
 
 // ---------- page ----------
-const RUNTIME_TABS = [["overview", "Overview"], ["deployments", "Deployments"], ["logs", "Logs"], ["traffic", "Traffic"], ["metrics", "Metrics"], ["terminal", "Terminal"], ["backups", "Backups"]] as const;
+// The page keeps what people use daily as tabs; everything set once lives
+// under Settings, one section per former tab. Old tab URLs (domains, cron,
+// volumes, …) open their Settings section, and traffic/metrics open Observe.
+const SETTINGS_KEYS = ["settings", "general", "domains", "cron", "databases", "volumes", "compose", "backups", "advanced"];
+const OBSERVE_KEYS = ["observe", "traffic", "metrics"];
 
 export function ServicePage() {
   useTick();
@@ -124,6 +128,9 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const base = `/p/${s.project}/${s.environment}/${s.name}`;
   const stopped = s.desired === "stopped";
   const current = s.spec!;
+  const nav = useNavigate();
+  const act = useServiceAction();
+  const backups = useBackups();
 
   const [draft, setDraft] = useState<Draft>(() => toDraft(current));
   const [reviewing, setReviewing] = useState(false);
@@ -144,15 +151,19 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false, dirty };
 
-  const configTabs: [string, string, boolean][] = [
+  const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
+  const sections: [string, string, boolean][] = [
+    ["general", "General", true],
     ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", true],
     ["cron", "Cron jobs", s.kind === "app"],
-    ["variables", "Variables", true],
     ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", s.kind !== "static"],
     ["compose", "Compose file", s.kind === "compose"],
-    ["settings", "Settings", true],
+    ["backups", "Backups", hasBackups],
+    ["advanced", "Name & delete", true],
   ];
+  const shown = sections.filter(([, , show]) => show);
+  const section = tab === "settings" ? "general" : tab;
   const changed = (t: string) => {
     if (!dirty) return false;
     const a = fromDraft(draft), b = current;
@@ -163,13 +174,44 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       case "volumes": return stable([a.volumes, a.files]) !== stable([b.volumes, b.files]);
       case "databases": return stable(a.database?.databases) !== stable(b.database?.databases);
       case "compose": return stable(a.compose) !== stable(b.compose);
+      case "backups": case "advanced": return false;
       default: {
         const strip = (x: Spec) => stable({ ...x, domains: 0, ports: 0, cron: 0, env: 0, volumes: 0, files: 0, compose: 0, database: x.database ? { ...x.database, databases: 0 } : 0 });
         return strip(a) !== strip(b);
       }
     }
   };
+  const settingsChanged = shown.some(([k]) => changed(k));
 
+  const tabs: [string, string, boolean][] = [
+    ["overview", "Overview", true],
+    ["deployments", "Deployments", true],
+    ["logs", "Logs", s.kind !== "static"],
+    ["observe", "Observe", s.kind !== "bucket" || routed(s)],
+    ["variables", "Variables", true],
+    ["settings", "Settings", true],
+  ];
+  const activeTab = SETTINGS_KEYS.includes(tab) ? "settings" : OBSERVE_KEYS.includes(tab) ? "observe" : tab;
+  const toOps = (op: { id: string }) => nav(`${base}/deployments?op=${op.id}`);
+  const deployed = s.deployedRevision > 0;
+
+  const menu: MenuItem[] = deployed ? [
+    ...(s.kind !== "static" ? [{ label: "Restart", onSelect: () => act(s, { label: "Restart", run: () => api.action(s.id, "restart") }) }] : []),
+    stopped
+      ? { label: "Start", onSelect: () => act(s, { label: "Start", run: () => api.action(s.id, "start") }) }
+      : { label: "Stop", onSelect: () => act(s, { label: "Stop", run: () => api.action(s.id, "stop"),
+          confirm: { title: `Stop ${s.name}?`, body: s.kind === "static"
+            ? <>Its domains answer “This service is stopped” until you start it again. Its builds are kept.</>
+            : <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> } }) },
+    ...(s.kind !== "database" ? [{ label: "Rebuild from scratch", onSelect: () => act(s, { label: "Rebuild", run: () => api.rebuild(s.id), onStarted: toOps,
+      confirm: { title: `Rebuild ${s.name}?`, body: <>{s.spec?.git || s.kind === "compose" ? "Build again with no cached layers and fresh base images." : "Pull the image again and replace the container."} It takes longer than a deploy; the running version keeps serving until the new one is ready.</> } }) }] : []),
+    ...(!stopped && s.kind !== "static" ? [{ label: "Open terminal", onSelect: () => nav(`${base}/terminal`) }] : []),
+    "sep" as const,
+    { label: "Delete…", danger: true, onSelect: () => nav(`${base}/advanced`) },
+  ] : [{ label: "Delete…", danger: true, onSelect: () => nav(`${base}/advanced`) }];
+  if (s.activeOperationId) for (const m of menu) if (m !== "sep" && m.label !== "Open terminal" && m.label !== "Delete…") { m.disabled = true; m.title = "Another operation is running"; }
+
+  const first = s.urls?.[0];
   return (
     <>
       <div className="topbar">
@@ -182,85 +224,74 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       </div>
 
       <div className="page-head">
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
           <div className="title-row">
             <h1>{s.name}</h1>
             <StatusPill s={s} />
           </div>
-          <div className="mono muted" style={{ fontSize: 12 }}>
-            {sourceLine(s)}
-            {(s.kind === "database" || s.spec?.git) && ` · ${versionOf(s)}`}
-            {s.deployedRevision ? ` · r${s.deployedRevision}` : " · not deployed"}
+          <div className="muted" style={{ fontSize: 13, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {first && <><a href={first} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>{first.replace(/^https?:\/\//, "")} <Icon name="external" size={12} /></a><span className="faint">·</span></>}
+            <span className="mono" style={{ fontSize: 12 }}>{sourceLine(s)}{(s.kind === "database" || s.spec?.git) && ` · ${versionOf(s)}`}</span>
+            {!deployed && <><span className="faint">·</span><span>not deployed</span></>}
           </div>
         </div>
         <div className="actions">
-          {s.deployedRevision > 0 && (
-            <>
-              {!stopped && s.kind !== "static" && (
-                <Link to={`${base}/terminal`} className="btn icon-only" title="Open a terminal in the container" aria-label="Terminal">
-                  <Icon name="terminal" size={15} />
-                </Link>
-              )}
-              {s.kind !== "static" && <ActionButton label="Restart" busyLabel="Restarting" kind="restart" service={s} run={() => api.action(s.id, "restart")} />}
-              {stopped ? (
-                <ActionButton label="Start" busyLabel="Starting" kind="start" service={s} run={() => api.action(s.id, "start")} />
-              ) : (
-                <ActionButton label="Stop" busyLabel="Stopping" kind="stop" service={s} run={() => api.action(s.id, "stop")}
-                  confirm={{ title: `Stop ${s.name}?`, body: s.kind === "static"
-                    ? <>Its domains answer “This service is stopped” until you start it again. Its builds are kept.</>
-                    : <>Its containers stop, and its domains answer “This service is stopped” until you start it again. Data in volumes is kept.</> }} />
-              )}
-              {s.kind !== "database" && <RebuildButton s={s} />}
-            </>
-          )}
+          <BusyPill s={s} />
+          <Menu items={menu} label={`More actions for ${s.name}`} />
           <DeployButton s={s} />
         </div>
       </div>
 
       {s.pendingChanges && !s.activeOperationId && (
         <div className="notice" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-          <div>
-            <div className="notice-title">Saved changes waiting to deploy</div>
-            <div className="muted" style={{ fontSize: 13 }}>Running r{s.deployedRevision}; the saved settings are r{s.revision}.</div>
-          </div>
-          <ActionButton label={`Deploy r${s.revision}`} busyLabel="Deploying" kind="deploy" variant="warn" service={s} run={() => api.action(s.id, "deploy")} />
+          <div className="notice-title">Saved changes waiting to deploy</div>
+          <ActionButton label="Deploy changes" busyLabel="Deploying" kind="deploy" variant="warn sm" service={s} run={() => api.action(s.id, "deploy")} onStarted={toOps} />
         </div>
       )}
 
       <nav className="tabs" aria-label="Service sections">
-        {RUNTIME_TABS.filter(([k]) => s.kind !== "static" || k === "overview" || k === "deployments" || k === "traffic").map(([k, label]) => (
-          <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (tab === k ? "active" : "")}>{label}</NavLink>
-        ))}
-        <span className="tabs-sep" aria-hidden="true" />
-        {configTabs.filter(([, , show]) => show).map(([k, label]) => (
-          <NavLink key={k} to={`${base}/${k}`} className={() => (tab === k ? "active" : "")}>
-            {label}{changed(k) && <span className="tab-dot" title="Unsaved changes" />}
+        {tabs.filter(([, , show]) => show).map(([k, label]) => (
+          <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (activeTab === k ? "active" : "")}>
+            {label}{(k === "variables" ? changed("variables") : k === "settings" && settingsChanged) && <span className="tab-dot" title="Unsaved changes" />}
           </NavLink>
         ))}
       </nav>
 
       <div className="tab-body">
-        {["domains", "cron", "variables", "volumes", "databases", "compose", "settings"].includes(tab) && <FromRepoNotice s={s} />}
+        {(activeTab === "settings" || tab === "variables") && <FromRepoNotice s={s} />}
         {tab === "overview" && <Overview s={s} />}
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}
-        {tab === "traffic" && <TrafficTab s={s} />}
-        {tab === "metrics" && <MetricsTab s={s} />}
+        {activeTab === "observe" && <ObserveTab s={s} />}
         {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
-        {tab === "domains" && <DomainsTab s={s} e={edit} />}
-        {tab === "cron" && <CronTab s={s} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
         {tab === "variables" && <VariablesTab s={s} e={edit} />}
-        {tab === "volumes" && <VolumesTab s={s} e={edit} />}
-        {tab === "databases" && <DatabasesTab s={s} e={edit} />}
-        {tab === "backups" && <ServiceBackups s={s} />}
-        {tab === "compose" && <ComposeTab s={s} e={edit} />}
-        {tab === "settings" && <SettingsTab s={s} e={edit} />}
+        {activeTab === "settings" && (
+          <div className="section-layout svc-settings">
+            <nav className="section-nav" aria-label="Settings sections">
+              {shown.map(([k, label]) => (
+                <Link key={k} to={k === "general" ? `${base}/settings` : `${base}/${k}`} className={"section-item" + (section === k ? " active" : "")} aria-current={section === k ? "page" : undefined}>
+                  <span>{label}</span>{changed(k) && <span className="tab-dot" title="Unsaved changes" />}
+                </Link>
+              ))}
+            </nav>
+            <div className="section-body">
+              {section === "general" && <SettingsTab s={s} e={edit} />}
+              {section === "domains" && <DomainsTab s={s} e={edit} />}
+              {section === "cron" && <CronTab s={s} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
+              {section === "volumes" && <VolumesTab s={s} e={edit} />}
+              {section === "databases" && <DatabasesTab s={s} e={edit} />}
+              {section === "backups" && <ServiceBackups s={s} />}
+              {section === "compose" && <ComposeTab s={s} e={edit} />}
+              {section === "advanced" && <AdvancedTab s={s} e={edit} />}
+            </div>
+          </div>
+        )}
       </div>
 
       {dirty && (
         <div className="save-bar" role="region" aria-label="Unsaved changes">
           <span><span className="tab-dot" /> Unsaved changes{" "}
-            <span className="muted">· {configTabs.filter(([k, , show]) => show && changed(k)).map(([, l]) => l).join(", ")}</span>
+            <span className="muted">· {[...(changed("variables") ? ["Variables"] : []), ...shown.filter(([k]) => changed(k)).map(([, l]) => l)].join(", ")}</span>
           </span>
           <span style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn sm" onClick={reset}>Discard</button>
@@ -276,24 +307,21 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   );
 }
 
+function AdvancedTab({ s, e }: { s: Service; e: Edit }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 860 }}>
+      <RenameCard s={s} />
+      <JsonCard e={e} />
+      <DangerZone s={s} />
+    </div>
+  );
+}
+
 function DeployButton({ s }: { s: Service }) {
   const nav = useNavigate();
   return (
     <ActionButton label="Deploy" busyLabel="Deploying" kind="deploy" variant="primary" service={s}
       run={() => api.action(s.id, "deploy")}
-      onStarted={(op) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${op.id}`)} />
-  );
-}
-
-function RebuildButton({ s }: { s: Service }) {
-  const nav = useNavigate();
-  const what = s.spec?.git || s.kind === "compose"
-    ? "Build again from scratch: no cached layers, fresh base images."
-    : "Pull the image again and replace the container.";
-  return (
-    <ActionButton label="Rebuild" busyLabel="Rebuilding" kind="rebuild" service={s}
-      confirm={{ title: `Rebuild ${s.name}?`, body: <>{what} It takes longer than a deploy; the running version keeps serving until the new one is {s.kind === "static" ? "published" : "healthy"}.</> }}
-      run={() => api.rebuild(s.id)}
       onStarted={(op) => nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${op.id}`)} />
   );
 }
@@ -366,48 +394,32 @@ function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
 }
 
 // ---------- overview ----------
+// The overview answers "is it healthy, and what is it doing": the last 24
+// hours, recent output and the last operation. Configuration lives under
+// Settings, where it is edited.
 function Overview({ s }: { s: Service }) {
   const ops = useQuery({ queryKey: ["ops", "service", s.id], queryFn: () => api.operations({ service: s.id, limit: 1 }) });
   const latest = useOperation(s.activeOperationId ?? ops.data?.[0]?.id).data;
   const toast = useToast();
   const href = useDomainHref();
   const hooks = useQuery({ queryKey: ["github"], queryFn: api.github }).data?.webhooks;
+  const jobs = useQuery({ queryKey: ["service", s.id, "jobs"], queryFn: () => api.jobs(s.id), enabled: (s.spec?.cron?.length ?? 0) > 0 && s.deployedRevision > 0 });
   const sp = s.spec!;
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }));
   const base = `/p/${s.project}/${s.environment}/${s.name}`;
+  const deployed = s.deployedRevision > 0;
+  const next = (jobs.data?.jobs ?? []).filter((j) => j.next && !j.paused).sort((a, b) => Date.parse(a.next!) - Date.parse(b.next!))[0];
+  const hosts = sp.domains?.filter((d) => d.host).flatMap((d) => (d.paths?.length ? d.paths : ["/"]).map((p) => ({ d, p }))) ?? [];
+
+  if (!deployed && ops.data?.length === 0) {
+    return <Empty title="Not deployed yet" action={<DeployButton s={s} />}>Deploy it to see its health, output and traffic here.</Empty>;
+  }
 
   return (
     <div className="columns">
       <div className="col-main">
         {s.kind === "bucket" && <BucketConnection s={s} />}
-        {s.kind !== "database" && !(s.kind === "app" && !sp.domains?.length) && (
-          <div className="card card-pad">
-            <div className="card-head">
-              <div className="card-title">Domains</div>
-              <Link to={`${base}/domains`} className="btn sm">Manage</Link>
-            </div>
-            {s.urls?.length ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {s.urls.map((u) => (
-                  <a key={u} href={u} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-                    {u.replace(/^https?:\/\//, "")} <Icon name="external" size={12} />
-                  </a>
-                ))}
-              </div>
-            ) : sp.domains?.some((d) => d.host) ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {sp.domains.filter((d) => d.host).flatMap((d, i) => (d.paths?.length ? d.paths : ["/"]).map((p) => (
-                  <a key={i + p} href={href(d.host, p, d.https !== false)} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-                    {d.host}{p === "/" ? "" : p} <Icon name="external" size={12} />
-                  </a>
-                )))}
-              </div>
-            ) : (
-              <div className="muted" style={{ fontSize: 13 }}>No domain: reachable only inside {s.environment}. <Link to={`${base}/domains`}>Add one</Link>.</div>
-            )}
-          </div>
-        )}
-
+        {deployed && <HealthStrip s={s} />}
         {s.connection && (
           <div className="card card-pad">
             <div className="card-head">
@@ -415,42 +427,70 @@ function Overview({ s }: { s: Service }) {
               <button type="button" className="btn sm" onClick={() => copy(s.connection!)}>Copy</button>
             </div>
             <div className="diff" style={{ overflowWrap: "anywhere" }}>{s.connection.replace(/:[^:@/]+@/, ":••••••@")}</div>
-            <div className="muted" style={{ fontSize: 12 }}>Services in {s.environment} connect with this URL. Copy includes the password.</div>
+            <div className="muted" style={{ fontSize: 12 }}>For services in {s.environment}. Copy includes the password.</div>
           </div>
         )}
-
-        <div className="card card-pad">
-          <div className="card-title">Details</div>
-          <dl className="kv">
-            <div><dt>Source</dt><dd className="mono" style={{ fontSize: 12 }}>{sourceLine(s)}</dd></div>
-            {sp.git && (s.kind === "app" || s.kind === "static") && <div><dt>Builder</dt><dd>{BUILDER_LABEL[sp.build?.builder ?? ""]}</dd></div>}
-            {sp.build?.target && <div><dt>Build stage</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.build.target}</dd></div>}
-            {s.kind === "static" ? (
-              <div><dt>Serving build</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage?.replace(/^site:/, "") || "—"}</dd></div>
-            ) : (
-              <>
-                <div><dt>Running image</dt><dd className="mono" style={{ fontSize: 12 }}>{s.liveImage || (s.kind === "compose" ? "per compose service" : "—")}</dd></div>
-                <div><dt>Container</dt><dd className="mono" style={{ fontSize: 12 }}>{s.status.container || (s.kind === "compose" ? `${s.status.running}/${s.status.total} running` : "—")}</dd></div>
-                <div><dt>Internal address</dt><dd className="mono" style={{ fontSize: 12 }}>{s.name}</dd></div>
-              </>
-            )}
-            <div><dt>Auto-deploy</dt><dd>{sp.git ? (sp.autoDeploy ? (hooks ? `On push to ${sp.git.branch}` : <>On push to {sp.git.branch} <span className="muted">· waiting for webhooks (<Link to="/settings/integrations">Settings</Link>)</span></>) : "Off") : "—"}</dd></div>
-            {s.kind === "app" && !sp.domains?.length && <div><dt>Runs as</dt><dd>Worker: no public address. <Link to={`${base}/domains`}>Add a domain</Link></dd></div>}
-            {sp.server && <div><dt>Server</dt><dd>{sp.server}</dd></div>}
-            {sp.preDeploy && <div><dt>Pre-deploy</dt><dd className="mono" style={{ fontSize: 12 }}>{sp.preDeploy}</dd></div>}
-            {(sp.cron?.length ?? 0) > 0 && <div><dt>Cron jobs</dt><dd><Link to={`${base}/cron`}>{sp.cron!.map((j) => `${j.name} (${describeSchedule(j.schedule) || j.schedule}${j.paused ? ", paused" : ""})`).join(", ")}</Link></dd></div>}
-            {(sp.ports?.length ?? 0) > 0 && <div><dt>TCP ports</dt><dd className="mono" style={{ fontSize: 12 }}><Link to={`${base}/domains`}>{sp.ports!.map((p) => `${p.public ?? "?"}→${p.port}`).join(", ")}</Link></dd></div>}
-            {sp.limits && <div><dt>Limits</dt><dd>{[sp.limits.cpus && `${sp.limits.cpus} CPU`, sp.limits.memory && `${sp.limits.memory} MiB`].filter(Boolean).join(", ")}</dd></div>}
-            <div><dt>Variables</dt><dd><Link to={`${base}/variables`}>{Object.keys(sp.env ?? {}).length || "None"}</Link></dd></div>
-            {s.kind !== "static" && <div><dt>Volumes</dt><dd><Link to={`${base}/volumes`}>{sp.volumes?.length || (s.kind === "database" ? 1 : s.kind === "compose" ? "see compose file" : "None")}</Link></dd></div>}
-          </dl>
-        </div>
+        {deployed && s.kind !== "static" && s.desired !== "stopped" && <RecentLogs s={s} />}
       </div>
 
       <aside className="col-side">
+        {s.kind !== "database" && (
+          <div className="card card-pad" style={{ gap: 10 }}>
+            <div className="card-head">
+              <div className="card-title">{s.kind === "app" && !sp.domains?.length ? "Worker" : "Domains"}</div>
+              <Link to={`${base}/domains`} className="muted" style={{ fontSize: 13 }}>Edit</Link>
+            </div>
+            {s.urls?.length ? s.urls.map((u) => (
+              <a key={u} href={u} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center", overflowWrap: "anywhere" }}>
+                {u.replace(/^https?:\/\//, "")} <Icon name="external" size={12} />
+              </a>
+            )) : hosts.length ? hosts.map(({ d, p }, i) => (
+              <a key={i} href={href(d.host, p, d.https !== false)} target="_blank" rel="noreferrer" style={{ display: "inline-flex", gap: 6, alignItems: "center", overflowWrap: "anywhere" }}>
+                {d.host}{p === "/" ? "" : p} <Icon name="external" size={12} />
+              </a>
+            )) : (
+              <div className="muted" style={{ fontSize: 13 }}>No public address. Other services in {s.environment} reach it at <span className="mono">{s.name}</span>.</div>
+            )}
+          </div>
+        )}
         {latest && <OpCard op={latest} title={latest.state === "running" ? `${opTitle(latest)} in progress` : `Last: ${opTitle(latest)}`} />}
-        {ops.data?.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Never deployed.</div>}
+        {(sp.git || next || sp.server) && (
+          <div className="card card-pad" style={{ gap: 8, fontSize: 13 }}>
+            {sp.git && (
+              <div><span className="muted">Auto-deploy </span>
+                {sp.autoDeploy ? (hooks ? `on push to ${sp.git.branch}` : <>on push to {sp.git.branch} <Help>GitHub can't reach this Passify yet, so pushes don't arrive. Set a public URL under <Link to="/settings/integrations">Settings → Integrations</Link>.</Help></>) : <Link to={`${base}/settings`}>off</Link>}
+              </div>
+            )}
+            {next && <div><span className="muted">Next cron run </span><Link to={`${base}/cron`}>{next.name}</Link> · {new Date(next.next!).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</div>}
+            {sp.server && <div><span className="muted">Runs on </span>{sp.server}</div>}
+          </div>
+        )}
       </aside>
+    </div>
+  );
+}
+
+// RecentLogs: the last lines of output, refreshed every few seconds.
+function RecentLogs({ s }: { s: Service }) {
+  const q = useQuery({ queryKey: ["service", s.id, "tail"], queryFn: () => tailLogs(s.id, 8), refetchInterval: 5000 });
+  const lines = (q.data ?? "").split("\n").map(parseLine).filter((l) => l.text.trim()).slice(-8);
+  const base = `/p/${s.project}/${s.environment}/${s.name}`;
+  return (
+    <div className="card card-pad" style={{ gap: 10 }}>
+      <div className="card-head">
+        <div className="card-title">Recent output</div>
+        <Link to={`${base}/logs`} style={{ fontSize: 13 }}>Open logs →</Link>
+      </div>
+      <div className="log-body mono" style={{ fontSize: 12, lineHeight: 1.7, overflowX: "auto", whiteSpace: "nowrap" }}>
+        {lines.length === 0 && <div className="faint">{q.isLoading ? "Loading…" : "Nothing printed yet."}</div>}
+        {lines.map((l, i) => (
+          <div key={i} className={"log-line " + l.level}>
+            {l.ts && <span className="ts">{l.ts} </span>}
+            {l.src && <span className="src c0">{l.src} </span>}
+            <span className="msg">{l.text}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1260,14 +1300,10 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
         </div>
       )}
 
-      <JsonCard e={e} />
-      <RenameCard s={s} />
-      <DangerZone s={s} />
     </div>
   );
 }
 
-const BUILDER_LABEL: Record<string, string> = { "": "Auto", dockerfile: "Dockerfile", railpack: "Railpack" };
 
 // StaticCard: where the built site is, and how the proxy serves it.
 // Serving settings apply without a rebuild.
