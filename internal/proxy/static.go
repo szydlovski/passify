@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -93,4 +94,18 @@ func (s *StaticSite) handler() map[string]any {
 	}
 	routes = append(routes, map[string]any{"handle": []any{staticResponse(404, "Not found.\n")}})
 	return map[string]any{"handler": "subroute", "routes": routes}
+}
+
+// SiteServerConfig is a whole Caddy config that serves one site on port,
+// the same way the proxy would: for a site that lives on another server,
+// where a small Caddy serves it and the main proxy forwards to it.
+func SiteServerConfig(s StaticSite, port int) map[string]any {
+	return map[string]any{
+		"admin": map[string]any{"disabled": true},
+		"apps": map[string]any{"http": map[string]any{"servers": map[string]any{"site": map[string]any{
+			"listen":          []string{fmt.Sprintf(":%d", port)},
+			"automatic_https": map[string]any{"disable": true},
+			"routes":          []any{map[string]any{"handle": []any{s.handler()}}},
+		}}}},
+	}
 }

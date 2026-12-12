@@ -209,11 +209,6 @@ func (s *Server) session(r *http.Request) (string, bool) {
 	return se.Who, ok
 }
 
-func (s *Server) validSession(r *http.Request) bool {
-	_, ok := s.current(r)
-	return ok
-}
-
 // setSession signs the browser in for sessionTTL. who is a label for
 // people (the provider's email, or the method), never trusted for more.
 func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who string) error {

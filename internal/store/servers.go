@@ -115,13 +115,74 @@ func (s *Store) SetServerMesh(ctx context.Context, id string, m MeshSettings) er
 	return nil
 }
 
-// RenameServer changes a server's name.
-func (s *Store) RenameServer(ctx context.Context, id, name string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE servers SET name=? WHERE id=?`, name, id)
-	if isUnique(err) {
-		return ErrConflict
+// RenameServer changes a server's name, and the name in every saved
+// spec revision that places a service there, so services stay where they
+// run and rollbacks to earlier revisions too. It returns how many
+// services named it.
+func (s *Store) RenameServer(ctx context.Context, id, name string) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
 	}
-	return err
+	defer tx.Rollback()
+	var old string
+	if err := tx.QueryRowContext(ctx, `SELECT name FROM servers WHERE id=?`, id).Scan(&old); errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	} else if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE servers SET name=? WHERE id=?`, name, id); isUnique(err) {
+		return 0, ErrConflict
+	} else if err != nil {
+		return 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT service_id, revision, sealed FROM service_specs`)
+	if err != nil {
+		return 0, err
+	}
+	type upd struct {
+		id     string
+		rev    int
+		sealed string
+	}
+	var updates []upd
+	services := map[string]bool{}
+	oldJSON, _ := json.Marshal(old)
+	newJSON, _ := json.Marshal(name)
+	for rows.Next() {
+		var u upd
+		if err := rows.Scan(&u.id, &u.rev, &u.sealed); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		raw, err := s.box.Unseal(u.sealed)
+		if err != nil {
+			continue // unreadable: leave it as it is
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil || string(m["server"]) != string(oldJSON) {
+			continue
+		}
+		m["server"] = newJSON
+		b, err := json.Marshal(m)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		u.sealed = s.box.Seal(b)
+		updates = append(updates, u)
+		services[u.id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, u := range updates {
+		if _, err := tx.ExecContext(ctx, `UPDATE service_specs SET sealed=? WHERE service_id=? AND revision=?`, u.sealed, u.id, u.rev); err != nil {
+			return 0, err
+		}
+	}
+	return len(services), tx.Commit()
 }
 
 // ServerByName finds a remote server by its name.

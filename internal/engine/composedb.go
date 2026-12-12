@@ -201,6 +201,11 @@ func (e *Engine) ComposeDatabases(ctx context.Context, s store.Service) ([]Compo
 	if s.Spec == nil || s.Spec.Kind != spec.KindCompose {
 		return nil, nil
 	}
+	if x, cctx, err := e.atCLI(ctx, s.ID); err != nil {
+		return nil, err
+	} else if x != e {
+		return x.ComposeDatabases(cctx, s)
+	}
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", "com.docker.compose.project="+composeProject(s)),
 	})

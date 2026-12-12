@@ -445,7 +445,6 @@ func (f *Fleet) Docker(ctx context.Context, serverID string) (*client.Client, er
 		client.WithHost("tcp://"+net.JoinHostPort(mesh.NodeAddr(s.MeshIndex).String(), strconv.Itoa(mesh.ControlPort))),
 		client.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + s.ControlKey}),
 		client.WithDialContext((&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext),
-		client.WithAPIVersionNegotiation(),
 	)
 	if err != nil {
 		return nil, err

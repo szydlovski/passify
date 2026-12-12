@@ -98,6 +98,9 @@ type shared struct {
 	// id; missing or "" is the main server).
 	placed map[string]string
 	views  map[string]*Engine
+	// stacks: for a compose stack on another server, compose service →
+	// container name, which the mesh relays to.
+	stacks map[string]map[string]string
 
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
@@ -115,7 +118,7 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log,
-		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}}}
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}}}
 	e.main = e
 	return e, nil
 }
@@ -297,12 +300,20 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		created int64
 	}
 	best := map[string]cand{}
+	stacks := map[string]map[string]string{}
 	for _, c := range res.Items {
-		if c.Labels[LabelKind] == string(spec.KindCompose) {
-			continue
-		}
 		if e.Placement(c.Labels[LabelService]) != e.server {
 			continue // the service runs on another server now
+		}
+		if c.Labels[LabelKind] == string(spec.KindCompose) {
+			if e.Remote() && c.Labels[composeServiceLabel] != "" {
+				id := c.Labels[LabelService]
+				if stacks[id] == nil {
+					stacks[id] = map[string]string{}
+				}
+				stacks[id][c.Labels[composeServiceLabel]] = strings.TrimPrefix(c.Names[0], "/")
+			}
+			continue
 		}
 		id := c.Labels[LabelService]
 		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
@@ -315,6 +326,9 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 	defer e.mu.Unlock()
 	for id, c := range best {
 		e.live[id] = c.name
+	}
+	for id, m := range stacks {
+		e.stacks[id] = m
 	}
 	return nil
 }
@@ -482,16 +496,27 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			}
 			var up string
 			var site *proxy.StaticSite
+			port := d.Port
+			remote := e.Placement(s.ID) != ""
 			if stopped {
 				up = "stopped"
-			} else if s.Kind == spec.KindStatic {
+			} else if s.Kind == spec.KindStatic && !remote {
 				if site = e.staticRoute(s); site == nil {
 					continue
 				}
 				up = "static"
-			} else if s.Kind == spec.KindCompose {
+			} else if s.Kind == spec.KindCompose && !remote {
 				up = composeAlias(s.ID, d.Target)
+			} else if s.Kind == spec.KindCompose {
+				a, ok := e.remoteUpstream(s.ID, addrs)
+				if !ok {
+					continue
+				}
+				up = a // the stack's address on its server relays to the target
 			} else if live := e.Live(s.ID); live != "" {
+				if s.Kind == spec.KindStatic {
+					port = SiteServerPort // the site's file server on another server
+				}
 				up = live
 				if a, ok := e.remoteUpstream(s.ID, addrs); ok {
 					up = a // on another server: through the mesh
@@ -505,7 +530,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			tls := (d.TLS() || generated) && !edge
 			routes = append(routes, proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
-				Upstream: fmt.Sprintf("%s:%d", up, d.Port), Static: site,
+				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
 			})
 		}
 	}

@@ -66,15 +66,6 @@ func (ps PortSettings) External(port int) int {
 	return port
 }
 
-func (ps PortSettings) inPool(port int) bool {
-	for _, r := range ps.IPv4 {
-		if port >= r.From && port <= r.To {
-			return true
-		}
-	}
-	return false
-}
-
 // reserved are ports Passify itself listens on.
 func (e *Engine) reserved() map[int]string {
 	out := map[int]string{
@@ -233,6 +224,9 @@ func (e *Engine) upstream(s store.Service, p spec.Port) func(context.Context) (s
 		}
 		name := ""
 		if kind == spec.KindCompose {
+			if a, ok := e.remoteUpstream(id, e.meshAddrs(ctx)); ok {
+				return net.JoinHostPort(a, strconv.Itoa(port)), nil
+			}
 			res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).
 				Add("label", "com.docker.compose.project="+project).
 				Add("label", "com.docker.compose.service="+target)})

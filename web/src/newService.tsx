@@ -207,7 +207,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
     setError(null);
     try {
       const sp = build();
-      if (server && sp.kind !== "compose" && sp.kind !== "static") sp.server = server;
+      if (server) sp.server = server;
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;
@@ -472,7 +472,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
             <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>
           </label>
-          {remotes.length > 0 && src !== "compose" && src !== "static" && (
+          {remotes.length > 0 && (
             <label className="field"><span>Server</span>
               <select className="select" value={server} onChange={(e) => setServer(e.target.value)}>
                 <option value="">{servers?.[0]?.name ?? "main"} (main)</option>

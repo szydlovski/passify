@@ -3,6 +3,7 @@ package engine
 import (
 	"archive/tar"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,19 +133,130 @@ func (e *Engine) deployStatic(ctx context.Context, rep *ops.Reporter, s store.Se
 		rep.Logf("%d files, %s", meta.Files, humanBytes(meta.Bytes))
 		e.cleanSource(s, rep.OpID())
 	}
+	target, err := e.ServerID(ctx, sp.Server)
+	if err != nil {
+		return err
+	}
+	if target != "" {
+		return e.deploySiteServer(ctx, rep, s, sp, rev, build, target)
+	}
 	rep.Step("Switch traffic")
 	if err := e.st.MarkDeployed(ctx, s.ID, rev, SitePrefix+build); err != nil {
 		return err
 	}
 	_ = e.st.SetOpImage(ctx, rep.OpID(), SitePrefix+build)
+	prev := e.Placement(s.ID)
+	e.setPlaced(s.ID, "") // the proxy serves the files itself again
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
 	} else if n := len(sp.Domains); n > 0 {
 		rep.Logf("serving %s on %d domain(s)", build, n)
 	}
+	if prev != "" {
+		// It was served from another server: stop the file server there.
+		if from, err := e.on(ctx, prev); err != nil {
+			rep.Logf("the old server can't be reached (%v); its file server stays there until you remove it", err)
+		} else {
+			rep.Logf("removing the site from %s", serverLabel(from.serverName(ctx)))
+			if err := from.removeOthers(ctx, rep, s.ID, "", 10); err != nil {
+				rep.Logf("could not clean up the old server: %v", err)
+			}
+		}
+		e.setLive(s.ID, "")
+		_ = e.st.DeleteMeshAddr(ctx, s.ID)
+	}
 	e.pruneSites(rep, s.ID, build)
 	e.pruneFiles(s.ID, rev)
 	return nil
+}
+
+// SiteServerPort is where a site's own file server listens, on a server
+// other than the main one.
+const SiteServerPort = 80
+
+// deploySiteServer serves a site from another server: its files, built
+// here as always, go into a small Caddy image that runs there, and the
+// main proxy forwards the site's domains to it over the mesh. The build
+// also stays here, so a rollback or a move back is still instant.
+func (e *Engine) deploySiteServer(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int, build, target string) error {
+	x, err := e.on(ctx, target)
+	if err != nil {
+		return err
+	}
+	rep.Step("Package site")
+	image, err := e.siteImage(ctx, rep, s, sp, build)
+	if err != nil {
+		return err
+	}
+	rep.Logf("serving from server %s", sp.Server)
+	app := siteServerSpec(sp, image)
+	if err := x.deploy(WithReuse(ctx, image), rep, s, app, rev); err != nil {
+		return err
+	}
+	// deploy recorded the image; the service serves the build.
+	if err := e.st.MarkDeployed(ctx, s.ID, rev, SitePrefix+build); err != nil {
+		return err
+	}
+	_ = e.st.SetOpImage(ctx, rep.OpID(), SitePrefix+build)
+	e.pruneSites(rep, s.ID, build)
+	return nil
+}
+
+// siteServerSpec is the app that serves a site on another server.
+func siteServerSpec(sp *spec.Service, image string) *spec.Service {
+	app := &spec.Service{Kind: spec.KindApp, Image: image, Server: sp.Server, Limits: sp.Limits,
+		Health: &spec.Health{StableFor: 2}}
+	for _, d := range sp.Domains {
+		d.Port = SiteServerPort
+		app.Domains = append(app.Domains, d)
+	}
+	return app
+}
+
+// siteImage packs a build of a site with a Caddy that serves it like the
+// proxy does. Built once per build and site settings.
+func (e *Engine) siteImage(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, build string) (string, error) {
+	dir := e.siteDir(s.ID, build)
+	s.Spec, s.LiveImage = sp, SitePrefix+build
+	site := e.staticRoute(s)
+	if site == nil {
+		return "", fmt.Errorf("build %s is not on the server", build)
+	}
+	site.Root = "/srv/site"
+	cfg, _ := json.MarshalIndent(proxy.SiteServerConfig(*site, SiteServerPort), "", "  ")
+	sum := sha256.Sum256(append([]byte(e.cfg.CaddyImage+"\n"), cfg...))
+	tag := fmt.Sprintf("%s:site-%s-%x", imageRepo(s), build, sum[:4])
+	if e.imageExists(ctx, tag) {
+		rep.Logf("using %s", tag)
+		return tag, nil
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.json"), cfg, 0o644); err != nil {
+		return "", err
+	}
+	work, err := os.MkdirTemp("", "passify-site-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	dockerfile := "FROM " + e.cfg.CaddyImage + "\n" +
+		"COPY root /srv/site\n" +
+		"COPY server.json /etc/caddy/passify.json\n" +
+		`CMD ["caddy", "run", "--config", "/etc/caddy/passify.json"]` + "\n"
+	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+		return "", err
+	}
+	args := []string{"build", "--progress", "plain", "-f", filepath.Join(work, "Dockerfile"), "-t", tag}
+	lbls := labels(s, 0)
+	for _, k := range sortedKeys(lbls) {
+		args = append(args, "--label", k+"="+lbls[k])
+	}
+	w := rep.Writer()
+	err = run(ctx, w, dir, []string{"DOCKER_BUILDKIT=1"}, "docker", append(args, dir)...)
+	w.Flush()
+	if err != nil {
+		return "", fmt.Errorf("package the site: %w", err)
+	}
+	return tag, nil
 }
 
 // buildSite produces a site's files in out.

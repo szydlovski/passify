@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"passify/internal/fleet"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"passify/internal/backup"
 	"passify/internal/dns"
 	"passify/internal/engine"
+	"passify/internal/fleet"
 	"passify/internal/github"
 	"passify/internal/metrics"
 	"passify/internal/ops"
@@ -53,18 +53,20 @@ type Server struct {
 	oidc     oidcCache
 	withOIDC *oidcSettings // tests: provider settings without a store
 
-	sessions   sessionStore
-	trustProxy func(netip.Addr) bool
-	backups    *backup.Manager
-	alerts     *alert.Notifier
-	codes      codeStore
-	metrics    *metrics.Collector
-	traffic    *traffic.Collector
-	mcp        func(api http.Handler) http.Handler
-	wildcard   *wildcard.Issuer
-	previews   *previewState
-	fleet      *fleet.Fleet
-	slots      slotStore
+	sessions      sessionStore
+	trustProxy    func(netip.Addr) bool
+	backups       *backup.Manager
+	alerts        *alert.Notifier
+	codes         codeStore
+	metrics       *metrics.Collector
+	traffic       *traffic.Collector
+	mcp           func(api http.Handler) http.Handler
+	wildcard      *wildcard.Issuer
+	previews      *previewState
+	fleet         *fleet.Fleet
+	slots         slotStore
+	registrations regLimit
+	deliveries    deliverySeen
 }
 
 // Options are the panel-facing settings of the API server.
@@ -144,8 +146,9 @@ func (s *Server) Handler() http.Handler {
 	open("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
 	open("POST /oauth/register", s.oauthRegister)
 	open("POST /oauth/token", s.oauthToken)
-	open("POST /api/v1/agent/report", s.agentReport)
-	open("GET /api/v1/agent/binary", s.agentBinary)
+	// Agents are programs, not browsers: no CORS.
+	m.Handle("POST /api/v1/agent/report", s.wrap(s.agentReport))
+	m.Handle("GET /api/v1/agent/binary", s.wrap(s.agentBinary))
 	m.Handle("GET /install.sh", s.wrap(s.installScript))
 	open("POST /oauth/revoke", s.oauthRevoke)
 	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
@@ -261,6 +264,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
 	h("POST /api/v1/servers", s.addServer)
 	h("DELETE /api/v1/servers/{id}", s.removeServer)
+	h("PATCH /api/v1/servers/{id}", s.renameServer)
 	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
@@ -357,8 +361,15 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 		case errors.Is(err, store.ErrStale):
 			ae = errf(409, "stale_revision", "fetch the service again and reapply your edit", "%s", err.Error())
 		default:
-			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-			ae = errf(500, "internal", "", "%s", err.Error())
+			ref := randomString(6)
+			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err, "ref", ref)
+			if _, signedIn := identityOf(r.Context()); signedIn {
+				ae = errf(500, "internal", "", "%s", err.Error())
+			} else {
+				// Someone not signed in never sees internals (paths,
+				// queries, addresses); the log has them under ref.
+				ae = errf(500, "internal", "the server log has the details under ref "+ref, "internal error")
+			}
 		}
 		writeJSON(w, ae.Status, map[string]any{"error": ae})
 	})
@@ -727,7 +738,9 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	writeJSON(w, 200, spec.Diff(v.Spec, body.Spec))
+	plan := spec.Diff(v.Spec, body.Spec)
+	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
+	writeJSON(w, 200, plan)
 	return nil
 }
 
@@ -796,7 +809,7 @@ func randHex(n int) string {
 // domainClash refuses a spec that routes a host and path another service
 // already routes: Caddy would send the traffic to whichever comes first.
 func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Service) error {
-	if err := s.serverCheck(ctx, selfID, sp); err != nil {
+	if err := s.serverCheck(ctx, sp); err != nil {
 		return err
 	}
 	// Published TCP ports: fill in the free ones, refuse taken ones.
@@ -892,6 +905,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	plan := spec.Diff(v.Spec, body.Spec)
+	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	resp := map[string]any{"plan": plan}
 	if plan.Effect != "none" {
 		if v, err = s.st.UpdateSpec(r.Context(), v.ID, body.Revision, actor(r), body.Spec); err != nil {

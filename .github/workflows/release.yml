@@ -36,11 +36,10 @@ jobs:
 
       # Release gate: real Postgres, MariaDB and MongoDB dumps and a volume
       # archive must restore in throwaway containers, exactly as a server's
-      # restore drill does, or nothing is published.
-      - name: Restore drill
-        env:
-          PASSIFY_E2E_DOCKER: "1"
-        run: go test -count=1 -run '^TestDrill' -v ./internal/engine/
+      # restore drill does, Caddy's admin API must be out of apps' reach
+      # and databases off the shared network, or nothing is published.
+      - name: Restore drill and isolation (end-to-end)
+        run: PASSIFY_E2E_DOCKER=1 go test -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
 
       - name: Build the panel
         working-directory: web

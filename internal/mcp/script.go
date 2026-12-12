@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"passify/internal/catalog"
-
 	"github.com/dop251/goja"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"passify/internal/catalog"
 )
 
 // run_script ("code mode"): one short JavaScript program instead of dozens

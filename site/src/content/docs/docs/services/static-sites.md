@@ -52,5 +52,5 @@ Each drop is a static service in the `drops` project with `"build": {"builder": 
 Passify keeps the last five builds of each site. Rolling back only points the proxy at an earlier build, so it takes a moment.
 
 :::note
-Static sites run on the main server, the one with the proxy.
+A site can be served from another server too: see [More servers](/docs/multi-server/).
 :::

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"passify/internal/mcp"
-
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"passify/internal/mcp"
 )
 
 type bearerRT struct{ token string }

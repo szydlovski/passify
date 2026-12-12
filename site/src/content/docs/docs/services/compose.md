@@ -34,5 +34,5 @@ A domain on a compose stack names which service inside the stack gets the traffi
 A stack that runs an official `postgres`, `mysql`, `mariadb` or `mongo` image shows it on its **Backups** tab. **Adopt** it, and its databases are dumped with the credentials from the stack's environment instead of a tar of the volume. The stack itself isn't changed.
 
 :::note
-Compose stacks run on the main server.
+Stacks can run on another server too: see [More servers](/docs/multi-server/).
 :::

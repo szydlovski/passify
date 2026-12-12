@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"passify/internal/proxy"
-
 	_ "modernc.org/sqlite"
+
+	"passify/internal/proxy"
 )
 
 func newCollector(t *testing.T) *Collector {

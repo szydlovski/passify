@@ -378,6 +378,7 @@ function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
       {plan && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 14 }}>{plan.summary}</div>
+          {plan.warnings?.map((w) => <div key={w} className="notice" style={{ fontSize: 13, display: "block", padding: "10px 14px" }}><b>Data stays behind.</b> {w}</div>)}
           {plan.changes.length > 0 && <ChangeList changes={plan.changes} />}
           <div className="muted" style={{ fontSize: 12 }}>
             {effect === "routes" ? (s.kind === "static" ? "Only routing changes: the same build keeps serving." : "Only routing changes: containers keep running.") :
@@ -1291,7 +1292,7 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
 
       {s.kind === "static" && <StaticCard e={e} />}
       {s.kind === "bucket" && <BucketCard s={s} value={d.bucket} onChange={(bucket) => e.set((x) => ({ ...x, bucket }))} />}
-      {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <ServerCard s={s} value={d.server} onChange={(server) => e.set((x) => ({ ...x, server }))} />}
+      {<ServerCard s={s} value={d.server} onChange={(server) => e.set((x) => ({ ...x, server }))} />}
       {s.kind === "app" && <PreDeployCard value={d.preDeploy} onChange={(preDeploy) => e.set((x) => ({ ...x, preDeploy }))} />}
       {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <LimitsCard value={d.limits} onChange={(limits) => e.set((x) => ({ ...x, limits }))} />}
 

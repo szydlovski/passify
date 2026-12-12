@@ -74,8 +74,10 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // DumpPostgres writes database db of a Postgres service to w in pg_dump's
 // custom format (compressed; restore with pg_restore).
 func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, w io.Writer) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}
@@ -97,8 +99,10 @@ func (e *Engine) DumpPostgres(ctx context.Context, serviceID, admin, db string, 
 
 // VerifyDump checks that pg_restore can read a dump completely.
 func (e *Engine) VerifyDump(ctx context.Context, serviceID string, r io.Reader) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}
@@ -126,8 +130,10 @@ func (e *Engine) VerifyDump(ctx context.Context, serviceID string, r io.Reader) 
 // restore next to the real database); otherwise db is replaced object by
 // object (pg_restore --clean).
 func (e *Engine) RestorePostgres(ctx context.Context, serviceID, admin, db string, create bool, r io.Reader, log io.Writer) error {
-	if !strings.Contains(serviceID, "/") {
-		x, cctx, err := e.atCLI(ctx, serviceID)
+	{
+		// On the server the service (or the stack, for "<id>/<service>") runs on.
+		owner, _, _ := strings.Cut(serviceID, "/")
+		x, cctx, err := e.atCLI(ctx, owner)
 		if err != nil {
 			return err
 		}

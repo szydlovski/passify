@@ -1,12 +1,19 @@
 package engine
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"passify/internal/ops"
 	"passify/internal/spec"
@@ -95,6 +102,19 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 
 func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
 	s.Spec = sp
+	target, err := e.ServerID(ctx, sp.Server)
+	if err != nil {
+		return err
+	}
+	x, err := e.on(ctx, target)
+	if err != nil {
+		return err
+	}
+	if x.Remote() {
+		if err := stackPortClash(sp); err != nil {
+			return err
+		}
+	}
 	if sp.Git != nil {
 		rep.Step("Fetch source")
 	}
@@ -110,54 +130,146 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	}
 
 	rep.Step("Compose up")
-	if err := e.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+	if x.Remote() {
+		rep.Logf("running on server %s", sp.Server)
+	}
+	xctx, err := x.withCLI(ctx)
+	if err != nil {
 		return err
+	}
+	env := cliEnvOf(xctx)
+	if err := x.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
+		return err
+	}
+	if x.Remote() {
+		if err := x.ensureNetwork(ctx, EdgeNetwork); err != nil {
+			return err
+		}
 	}
 	// The stack reads .env next to its compose file, as with Dokploy.
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}
-	override, err := e.composeOverride(ctx, s, file, rev)
+	override, err := e.composeOverride(ctx, s, file, rev, x.extraHosts(ctx, s))
 	if err != nil {
 		return err
+	}
+	if x.Remote() {
+		// Compose runs here against that server's Docker: the files its
+		// bind mounts name must be there too, at the same paths.
+		if err := x.copyStackFiles(ctx, rep, s, rev); err != nil {
+			return fmt.Errorf("copy the stack's files to %s: %w", sp.Server, err)
+		}
 	}
 	proj := composeProject(s)
 	w := rep.Writer()
 	if NoCache(ctx) {
 		rep.Logf("rebuilding without cache and pulling fresh images")
-		if err := run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable"); err != nil {
+		if err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable"); err != nil {
 			rep.Logf("pull: %v", err)
 		}
-		if err := run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build", "--no-cache", "--pull"); err != nil {
+		if err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build", "--no-cache", "--pull"); err != nil {
 			w.Flush()
 			return err
 		}
 	}
-	err = run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override,
+	err = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override,
 		"up", "-d", "--build", "--remove-orphans", "--pull", "missing")
 	w.Flush()
 	if err != nil {
 		return err
 	}
-	_ = run(ctx, w, dir, nil, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
+	_ = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
 		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
 	w.Flush()
+	if x.Remote() {
+		if err := x.rememberStack(ctx, s); err != nil {
+			return err
+		}
+		ports := make([]int, 0)
+		for p := range StackPorts(sp) {
+			if p > 0 {
+				ports = append(ports, p)
+			}
+		}
+		sort.Ints(ports)
+		addr, err := x.ensureMeshAddr(ctx, s.ID, ports)
+		if err != nil {
+			return err
+		}
+		rep.Logf("mesh address %s", addr)
+	}
 
 	rep.Step("Switch traffic")
+	prev := e.Placement(s.ID)
 	if err := e.st.MarkDeployed(ctx, s.ID, rev, ""); err != nil {
 		return err
 	}
+	e.setPlaced(s.ID, target)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
 	}
+	if prev != target {
+		if s.DeployedRevision > 0 {
+			e.retireStack(ctx, rep, s, prev, file, dir)
+		}
+		if target == "" {
+			_ = e.st.DeleteMeshAddr(ctx, s.ID)
+			e.mu.Lock()
+			delete(e.stacks, s.ID)
+			e.mu.Unlock()
+		}
+	}
 	e.pruneFiles(s.ID, rev)
+	return nil
+}
+
+// retireStack takes a stack down on the server it moved away from. Its
+// volumes stay there.
+func (e *Engine) retireStack(ctx context.Context, rep *ops.Reporter, s store.Service, serverID, file, dir string) {
+	from, err := e.on(ctx, serverID)
+	if err != nil {
+		rep.Logf("the old server can't be reached (%v); the stack stays there until you remove it", err)
+		return
+	}
+	fctx, err := from.withCLI(ctx)
+	if err != nil {
+		rep.Logf("could not clean up the old server: %v", err)
+		return
+	}
+	rep.Logf("taking the stack down on %s (its volumes stay there)", serverLabel(from.serverName(ctx)))
+	w := rep.Writer()
+	defer w.Flush()
+	if err := run(fctx, w, dir, cliEnvOf(fctx), "docker", "compose", "-p", composeProject(s), "-f", file, "down", "--remove-orphans"); err != nil {
+		rep.Logf("could not clean up the old server: %v", err)
+	}
+}
+
+// rememberStack learns which container serves each service of a stack
+// on this (remote) server, for the mesh relays.
+func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
+	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
+		Filters: make(client.Filters).Add("label", "com.docker.compose.project="+composeProject(s)),
+	})
+	if err != nil {
+		return err
+	}
+	m := map[string]string{}
+	for _, c := range res.Items {
+		if name := c.Labels[composeServiceLabel]; name != "" && len(c.Names) > 0 {
+			m[name] = strings.TrimPrefix(c.Names[0], "/")
+		}
+	}
+	e.mu.Lock()
+	e.stacks[s.ID] = m
+	e.mu.Unlock()
 	return nil
 }
 
 // composeOverride writes a second compose file that joins every service to
 // the edge network (with a stable alias the proxy can dial) and labels
 // containers so Passify can find them. The user's file is never modified.
-func (e *Engine) composeOverride(ctx context.Context, s store.Service, file string, rev int) (string, error) {
+func (e *Engine) composeOverride(ctx context.Context, s store.Service, file string, rev int, hosts []string) (string, error) {
 	raw, err := output(ctx, filepath.Dir(file), nil, "docker", "compose", "-f", file, "config", "--format", "json", "--no-interpolate")
 	if err != nil {
 		return "", fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
@@ -190,6 +302,10 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, file stri
 	targets := edgeTargets(s.Spec)
 	for name, svc := range parsed.Services {
 		o := map[string]any{"labels": lbls}
+		if svc.NetworkMode == "" && len(hosts) > 0 {
+			// Services of the environment on other servers, by name.
+			o["extra_hosts"] = hosts
+		}
 		if svc.NetworkMode == "" {
 			nets := map[string]any{
 				// Other services of the environment reach this stack by name.
@@ -239,10 +355,17 @@ func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Serv
 	if o := filepath.Join(e.composeRoot(s), "passify.override.json"); fileExists(o) {
 		full = append(full, "-f", o)
 	}
+	x, xctx, err := e.atCLI(ctx, s.ID)
+	if err != nil {
+		return err
+	}
 	w := rep.Writer()
 	defer w.Flush()
-	if err := run(ctx, w, dir, nil, "docker", append(full, args...)...); err != nil {
+	if err := run(xctx, w, dir, cliEnvOf(xctx), "docker", append(full, args...)...); err != nil {
 		return err
+	}
+	if x.Remote() && args[0] != "down" {
+		_ = x.rememberStack(ctx, s) // containers may have been recreated
 	}
 	switch args[0] {
 	case "stop":
@@ -383,4 +506,158 @@ func composeHostAccess(config []byte, dir string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// composeDataDirs lists the folders a stack bind-mounts (relative to its
+// compose file where they are inside it): where a stack keeps data that
+// isn't in a volume. Mounted files, like a config from the repository,
+// don't count.
+func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string {
+	dir, file, err := e.composePaths(s)
+	if err != nil || !fileExists(file) {
+		return nil
+	}
+	raw, err := output(ctx, dir, nil, "docker", "compose", "-f", file, "config", "--format", "json")
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Services map[string]struct {
+			Volumes []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+			} `json:"volumes"`
+		} `json:"services"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, name := range sortedKeys(doc.Services) {
+		for _, v := range doc.Services[name].Volumes {
+			if v.Type != "bind" || v.Source == "" {
+				continue
+			}
+			if fi, err := os.Stat(v.Source); err == nil && !fi.IsDir() {
+				continue
+			}
+			src := v.Source
+			if rel, err := filepath.Rel(dir, src); err == nil && !strings.HasPrefix(rel, "..") {
+				src = "./" + filepath.ToSlash(rel)
+			}
+			if !seen[src] {
+				seen[src] = true
+				out = append(out, src)
+			}
+		}
+	}
+	return out
+}
+
+// maxStackCopy stops a huge checkout being copied to another server.
+const maxStackCopy = 512 << 20
+
+// copyStackFiles puts a stack's compose files, its checkout (tracked
+// files only: not what the stack wrote) and its secret files on this
+// (remote) server at the same paths they have on the main server, so the
+// stack's bind mounts find them. A throwaway container with those paths
+// mounted receives them.
+func (e *Engine) copyStackFiles(ctx context.Context, rep *ops.Reporter, s store.Service, rev int) error {
+	m := e.main
+	root := m.composeRoot(s)
+	var files []string // absolute paths on the main server
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, en := range entries {
+		if en.Type().IsRegular() {
+			files = append(files, filepath.Join(root, en.Name()))
+		}
+	}
+	repo := filepath.Join(root, "repo")
+	if fileExists(filepath.Join(repo, ".git")) {
+		out, err := output(ctx, repo, nil, "git", "ls-files", "-z")
+		if err != nil {
+			return fmt.Errorf("git ls-files: %w", err)
+		}
+		for _, f := range strings.Split(out, "\x00") {
+			if f != "" {
+				files = append(files, filepath.Join(repo, filepath.FromSlash(f)))
+			}
+		}
+	} else if fileExists(repo) {
+		_ = filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	if dir, _, err := m.composePaths(s); err == nil && fileExists(filepath.Join(dir, ".env")) {
+		files = append(files, filepath.Join(dir, ".env"))
+	}
+	if fdir, err := m.filesDir(s.ID, rev); err == nil {
+		_ = filepath.WalkDir(fdir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+
+	// One tar, paths relative to the data directory.
+	data, err := filepath.Abs(m.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	var total int64
+	seen := map[string]bool{}
+	for _, f := range files {
+		rel, err := filepath.Rel(data, f)
+		if err != nil || strings.HasPrefix(rel, "..") || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		fi, err := os.Lstat(f)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue // links stay behind, as on the main server's proxy
+		}
+		if total += fi.Size(); total > maxStackCopy {
+			return fmt.Errorf("the stack's files are larger than %s", humanBytes(maxStackCopy))
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		h := &tar.Header{Name: filepath.ToSlash(rel), Mode: int64(fi.Mode().Perm()), Size: int64(len(b)), ModTime: fi.ModTime(), Typeflag: tar.TypeReg}
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := tw.Write(b); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := e.volumeHelper(ctx); err != nil {
+		return err
+	}
+	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:     &container.Config{Image: volumeHelperImage, Cmd: []string{"true"}, Labels: map[string]string{LabelManaged: "true"}},
+		HostConfig: &container.HostConfig{Binds: []string{data + ":/passify-data"}},
+	})
+	if err != nil {
+		return err
+	}
+	defer e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
+	if _, err := e.docker.CopyToContainer(ctx, res.ID, client.CopyToContainerOptions{DestinationPath: "/passify-data", Content: &buf}); err != nil {
+		return err
+	}
+	rep.Logf("copied %d file(s), %s", len(seen), humanBytes(total))
+	return nil
 }

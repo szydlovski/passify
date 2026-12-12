@@ -18,9 +18,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"passify/internal/mcp"
-
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"passify/internal/mcp"
 )
 
 func main() {

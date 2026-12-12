@@ -130,7 +130,7 @@ func (e *Engine) DiscoverServer(ctx context.Context, serverID string) {
 	e.mu.Lock()
 	missing := false
 	for id, srv := range e.placed {
-		if srv == serverID && e.live[id] == "" {
+		if srv == serverID && e.live[id] == "" && e.stacks[id] == nil {
 			missing = true
 		}
 	}
@@ -356,8 +356,12 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 		return
 	}
 	desired := map[string]string{}
+	stacks := map[string]*spec.Service{}
 	for _, s := range svcs {
 		desired[s.ID] = s.Desired
+		if s.Kind == spec.KindCompose {
+			stacks[s.ID] = s.Spec
+		}
 	}
 	type st struct {
 		addrs  []string
@@ -374,6 +378,12 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			continue
 		}
 		x.addrs = append(x.addrs, m.Addr)
+		if sp, ok := stacks[m.ServiceID]; ok {
+			// A stack: each port goes to the compose service it targets.
+			running := e.Placement(m.ServiceID) == m.Server && desired[m.ServiceID] == "running"
+			x.relays = append(x.relays, e.stackRelays(m, sp, running)...)
+			continue
+		}
 		ctr := ""
 		if e.Placement(m.ServiceID) == m.Server && desired[m.ServiceID] == "running" {
 			ctr = e.Live(m.ServiceID)
@@ -388,6 +398,72 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			e.log.Debug("mesh state", "server", id, "err", err)
 		}
 	}
+}
+
+// stackRelays relay a compose stack's address: one relay per container
+// its domains and ports target.
+func (e *Engine) stackRelays(m store.MeshAddr, sp *spec.Service, running bool) []mesh.Relay {
+	targets := StackPorts(sp)
+	e.mu.Lock()
+	ctrs := e.stacks[m.ServiceID]
+	e.mu.Unlock()
+	byCtr := map[string][]int{}
+	var order []string
+	for _, p := range m.Ports {
+		ctr := ""
+		if running {
+			ctr = ctrs[targets[p]]
+		}
+		if _, ok := byCtr[ctr]; !ok {
+			order = append(order, ctr)
+		}
+		byCtr[ctr] = append(byCtr[ctr], p)
+	}
+	var out []mesh.Relay
+	for _, ctr := range order {
+		out = append(out, mesh.Relay{Addr: m.Addr, Ports: byCtr[ctr], Container: ctr, Label: m.ServiceID})
+	}
+	return out
+}
+
+// StackPorts maps the ports a compose stack's domains and TCP ports use
+// to the compose service each reaches.
+func StackPorts(sp *spec.Service) map[int]string {
+	out := map[int]string{}
+	if sp == nil {
+		return out
+	}
+	for _, d := range sp.Domains {
+		out[d.Port] = d.Target
+	}
+	for _, p := range sp.Ports {
+		out[p.Port] = p.Target
+	}
+	return out
+}
+
+// stackPortClash: on another server a stack has one address, so two of
+// its services can't take traffic on the same port.
+func stackPortClash(sp *spec.Service) error {
+	seen := map[int]string{}
+	check := func(port int, target string) error {
+		if t, ok := seen[port]; ok && t != target {
+			return fmt.Errorf("on another server, %s and %s can't both take traffic on port %d: give one of them another port", t, target, port)
+		}
+		seen[port] = target
+		return nil
+	}
+	for _, d := range sp.Domains {
+		if err := check(d.Port, d.Target); err != nil {
+			return err
+		}
+	}
+	for _, p := range sp.Ports {
+		if err := check(p.Port, p.Target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- images across servers ----
@@ -569,17 +645,44 @@ func (e *Engine) cliEnv(ctx context.Context) ([]string, error) {
 	return e.fleet.DockerEnv(ctx, e.server)
 }
 
-// MoveBlocked says why a service can't simply move to another server:
-// its data lives in volumes on the old one.
-func MoveBlocked(old, new *spec.Service) string {
+// MoveWarning says what stays behind when a deployed service moves to
+// another server: Passify starts it there fresh, without its data. Empty
+// when nothing does. s is the service as deployed (old).
+func (e *Engine) MoveWarning(ctx context.Context, s store.Service, old, new *spec.Service) string {
 	if old == nil || new == nil || old.Server == new.Server {
 		return ""
 	}
-	if old.Kind == spec.KindDatabase || old.Kind == spec.KindBucket || slices.ContainsFunc(old.Volumes, func(v spec.Volume) bool { return v.Name != "" }) {
-		return "its data is in volumes on " + serverLabel(old.Server) + "; back it up, deploy a new service on " +
-			serverLabel(new.Server) + " and restore the backup there"
+	from, to := serverLabel(old.Server), serverLabel(new.Server)
+	tail := fmt.Sprintf(" stay on %s: nothing is copied, and %s starts without them on %s. To keep them, back up first and restore on %s after the move.", from, s.Name, to, to)
+	switch old.Kind {
+	case spec.KindDatabase:
+		return fmt.Sprintf("%s is a database: it starts empty on %s. Its data", s.Name, to) + strings.Replace(tail, " starts without them", " starts empty", 1)
+	case spec.KindBucket:
+		return "The bucket's files" + tail
+	case spec.KindCompose:
+		s.Spec = old
+		var what []string
+		if vols, err := e.ServiceVolumes(ctx, s); err == nil && len(vols) > 0 {
+			what = append(what, "volumes "+strings.Join(sortedKeys(vols), ", "))
+		}
+		if dirs := e.composeDataDirs(ctx, s); len(dirs) > 0 {
+			what = append(what, "bind-mounted folders "+strings.Join(dirs, ", "))
+		}
+		if len(what) == 0 {
+			return ""
+		}
+		return "The stack's " + strings.Join(what, " and ") + tail
 	}
-	return ""
+	var vols []string
+	for _, v := range old.Volumes {
+		if v.Name != "" {
+			vols = append(vols, v.Name)
+		}
+	}
+	if len(vols) == 0 {
+		return ""
+	}
+	return "Volumes " + strings.Join(vols, ", ") + tail
 }
 
 // serverName is this view's server's name.

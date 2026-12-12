@@ -223,8 +223,6 @@ type Shell struct {
 	conn client.HijackedResponse
 }
 
-var errNoShell = errors.New("the container has no shell (tried bash and sh)")
-
 // Containers names the running containers a terminal can open in.
 func (e *Engine) Containers(ctx context.Context, serviceID string) ([]string, error) {
 	{
