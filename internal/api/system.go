@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -130,13 +131,38 @@ func (s *Server) FinishUpdate(ctx context.Context) {
 	s.log.Info("update finished", "state", rec.State, "from", rec.From, "to", rec.To)
 }
 
+// updateRequest reads system.update's body: the binary itself (upload is
+// the reader to install), or JSON naming a release or URL (req). No body at
+// all, or {}, means the latest release: an empty upload would only fail
+// later as "0 bytes".
+func updateRequest(r *http.Request) (req *updateReq, upload io.Reader, err error) {
+	br := bufio.NewReader(r.Body)
+	_, peekErr := br.Peek(1)
+	empty := peekErr == io.EOF
+	if !empty && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		return nil, br, nil
+	}
+	req = &updateReq{}
+	if !empty {
+		r.Body = io.NopCloser(br)
+		if err := readJSON(r, req); err != nil {
+			return nil, nil, err
+		}
+	}
+	if req.Release == "" && req.URL == "" {
+		req.Release = "latest"
+	}
+	return req, nil, nil
+}
+
+type updateReq struct{ URL, SHA256, Release string }
+
 // update installs a new passifyd: the request body is the binary
 // (application/octet-stream), or JSON {"release": "latest" | "x.y.z"} (from
 // the release repository, checksum verified), or {"url", "sha256"}.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
-	info := s.systemInfo(r.Context())
-	if !info.CanUpdate {
-		return errf(409, "cannot_update", "", "%s", info.Why)
+	if ok, why := selfUpdatable(); !ok {
+		return errf(409, "cannot_update", "", "%s", why)
 	}
 	if n := s.runner.Running(); n > 0 {
 		return errf(409, "busy", "wait for running operations to finish", "%d %s still running", n, map[bool]string{true: "operation is", false: "operations are"}[n == 1])
@@ -147,13 +173,12 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	src := "upload"
-	var body io.Reader = r.Body
+	req, body, err := updateRequest(r)
+	if err != nil {
+		return err
+	}
 	wantSum := ""
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		var req struct{ URL, SHA256, Release string }
-		if err := readJSON(r, &req); err != nil {
-			return err
-		}
+	if req != nil {
 		if req.Release != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 			defer cancel()

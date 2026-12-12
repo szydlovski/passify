@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,5 +58,34 @@ func TestAutoUpdateWaitsForDrill(t *testing.T) {
 	s.autoUpdateTick(ctx, at.Add(24*time.Hour))
 	if _, st := s.autoUpdate(ctx); st.State != "current" {
 		t.Fatalf("dev build: %+v", st)
+	}
+}
+
+func TestUpdateRequest(t *testing.T) {
+	for _, tc := range []struct{ ctype, body, release, url string }{
+		{"", "", "latest", ""},
+		{"application/json", "", "latest", ""},
+		{"application/json", "{}", "latest", ""},
+		{"application/json", `{"release":"v1.2.0"}`, "v1.2.0", ""},
+		{"application/json", `{"url":"https://x/passifyd"}`, "", "https://x/passifyd"},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/system/update", strings.NewReader(tc.body))
+		if tc.ctype != "" {
+			r.Header.Set("Content-Type", tc.ctype)
+		}
+		req, up, err := updateRequest(r)
+		if err != nil || req == nil || up != nil || req.Release != tc.release || req.URL != tc.url {
+			t.Errorf("%q %q: got %+v %v %v", tc.ctype, tc.body, req, up, err)
+		}
+	}
+	// A binary upload passes through untouched.
+	r := httptest.NewRequest("POST", "/api/v1/system/update", strings.NewReader("\x7fELF..."))
+	r.Header.Set("Content-Type", "application/octet-stream")
+	req, up, err := updateRequest(r)
+	if err != nil || req != nil {
+		t.Fatalf("upload: %+v %v", req, err)
+	}
+	if b, _ := io.ReadAll(up); string(b) != "\x7fELF..." {
+		t.Errorf("upload body %q", b)
 	}
 }
