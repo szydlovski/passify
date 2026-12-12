@@ -230,13 +230,15 @@ func TestSettingsSealedAndDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.SetSetting(ctx, "x", []byte("v1"))
-	st.SetSetting(ctx, "x", []byte("v2"))
-	if v, err := st.Setting(ctx, "x"); err != nil || string(v) != "v2" {
+	// Long enough that random ciphertext can't contain it by chance (a
+	// two-letter value did, about once in a hundred runs).
+	st.SetSetting(ctx, "x", []byte("second-value"))
+	if v, err := st.Setting(ctx, "x"); err != nil || string(v) != "second-value" {
 		t.Fatalf("%q %v", v, err)
 	}
 	var raw string
 	st.db.QueryRow(`SELECT value FROM settings WHERE key='x'`).Scan(&raw)
-	if strings.Contains(raw, "v2") {
+	if raw == "" || strings.Contains(raw, "second-value") {
 		t.Fatal("setting stored in the clear")
 	}
 	st.SetSetting(ctx, "x", nil)
