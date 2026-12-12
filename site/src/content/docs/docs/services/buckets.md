@@ -1,0 +1,29 @@
+---
+title: Buckets
+description: S3-compatible storage served by Garage.
+---
+
+```json
+{ "kind": "bucket", "bucket": { "quota": 10 } }
+```
+
+A bucket service runs [Garage](https://garagehq.deuxfleurs.fr) with one bucket and a generated key. `quota` is in GiB (0 for none).
+
+Other services connect with references (path-style addressing):
+
+```
+S3_ENDPOINT          = ${{files.endpoint}}
+S3_BUCKET            = ${{files.bucket}}
+AWS_ACCESS_KEY_ID    = ${{files.accessKeyId}}
+AWS_SECRET_ACCESS_KEY= ${{files.secretAccessKey}}
+AWS_REGION           = ${{files.region}}
+```
+
+`files` is the bucket service's name. `.publicEndpoint` and `.publicUrl` give the addresses from outside when it has domains.
+
+## Domains
+
+- A domain on port **3900** exposes the S3 API.
+- A domain on port **3902** serves the bucket's files read-only to anyone (`index.html` for directories), like a CDN.
+
+The data volume is backed up like any other volume.

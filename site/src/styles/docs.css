@@ -1,0 +1,39 @@
+/* Starlight in Passify's Graphite (dark) and Paper (light) colors. */
+@import '@fontsource-variable/inter';
+@import '@fontsource/jetbrains-mono/400.css';
+
+:root {
+	--sl-font: 'Inter Variable', system-ui, sans-serif;
+	--sl-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+	--sl-color-accent-low: #1a2140;
+	--sl-color-accent: #7d97ff;
+	--sl-color-accent-high: #c3d0ff;
+	--sl-color-white: #ffffff;
+	--sl-color-gray-1: #e6e7ea;
+	--sl-color-gray-2: #c9ccd2;
+	--sl-color-gray-3: #a3a7af;
+	--sl-color-gray-4: #6b6f78;
+	--sl-color-gray-5: #2c2c2c;
+	--sl-color-gray-6: #161616;
+	--sl-color-black: #0e0e0e;
+	--sl-text-h1: 2.25rem;
+	--sl-text-h2: 1.6rem;
+	--sl-text-h3: 1.25rem;
+}
+:root[data-theme='light'] {
+	--sl-color-accent-low: #dde4fb;
+	--sl-color-accent: #3b5bdb;
+	--sl-color-accent-high: #1f3594;
+	--sl-color-white: #0b0c0e;
+	--sl-color-gray-1: #1d1f23;
+	--sl-color-gray-2: #3a3d44;
+	--sl-color-gray-3: #555961;
+	--sl-color-gray-4: #83878f;
+	--sl-color-gray-5: #d3d3cd;
+	--sl-color-gray-6: #efefeb;
+	--sl-color-gray-7: #f6f6f3;
+	--sl-color-black: #ffffff;
+}
+.site-title { font-weight: 600; letter-spacing: -0.01em; color: var(--sl-color-white); font-size: 1.15rem; }
+.site-title img { height: 1.75rem; }
+.sl-markdown-content h1, .sl-markdown-content h2, .sl-markdown-content h3 { letter-spacing: -0.015em; }

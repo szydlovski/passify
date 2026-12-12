@@ -262,6 +262,13 @@ export function ProjectPage() {
             </div>
           )}
           <div>
+            <div className="section-label">Pull request previews</div>
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "14px 20px" }}>
+              <span className="muted">A copy of an environment for every pull request, on its own address.</span>
+              <Link className="btn" to={`/p/${p.name}/${envName}?tab=previews`}>Set up previews</Link>
+            </div>
+          </div>
+          <div>
             <div className="section-label">Backups</div>
             <ProjectBackups project={p.name} services={data.data.services} />
           </div>

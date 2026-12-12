@@ -1,0 +1,34 @@
+---
+title: What is Passify
+description: A deploy platform for your own servers, in one binary.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Passify is a small, opinionated deploy panel for servers you own. It takes code from Git (with a Dockerfile, or with none at all) and runs it as a container behind HTTPS, next to the databases, static sites, workers and Compose stacks it depends on. It aims to feel like a hosted platform such as Vercel or Railway, on a VPS you pay a few euros a month for.
+
+Everything runs from one Go binary, `passifyd`, with its state in one SQLite file. It drives plain Docker (no Swarm, no Kubernetes) and a Caddy proxy that it configures itself.
+
+**The HTTP API is the product.** The panel, the `passify` CLI and the MCP server for AI assistants are all clients of the same API, so anything you can click you can also script.
+
+## What you get
+
+- **Apps** from GitHub or any Git URL, built from a Dockerfile or by [Railpack](https://railpack.com) when there's no Dockerfile. Push to deploy, watch paths for monorepos, zero-downtime switchover and instant rollback.
+- **Static sites** built the same way, then served straight from the proxy.
+- **Databases** as first-class services: Postgres, MySQL, MariaDB, MongoDB and Redis.
+- **Workers, cron jobs, pre-deploy commands, resource limits, TCP ports and S3 buckets.**
+- **Environments and pull request previews**, each a full copy of the stack on a generated address.
+- **A stack file**, `passify.json`, that describes a project in the repository.
+- **Backups** of Passify and of your data, encrypted and offsite, with weekly **restore drills** that prove they come back.
+- **Metrics, traffic analytics and alerts**, built in, nothing leaving the server.
+- **More servers** joined over a WireGuard mesh, with services placed where you want them.
+- **A CLI and an MCP server** so you and your assistant can drive it from a terminal or a chat.
+
+## Where to go next
+
+<CardGrid>
+	<LinkCard title="Install on a server" href="/docs/install/" description="One line on a fresh Ubuntu or Debian box." />
+	<LinkCard title="Your first deploy" href="/docs/first-deploy/" description="From a repository to a live HTTPS address." />
+	<LinkCard title="Core concepts" href="/docs/concepts/" description="Projects, environments, services, revisions, operations." />
+	<LinkCard title="Stack file" href="/docs/stack-file/" description="Describe a whole project in passify.json." />
+</CardGrid>

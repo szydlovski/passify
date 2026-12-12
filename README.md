@@ -6,7 +6,7 @@ sites served straight from the proxy, Compose stacks and databases (Postgres,
 MySQL, MariaDB, MongoDB, Redis). The HTTP API is
 the product; the panel, CLI and MCP server are clients of it.
 
-See [docs/PLAN.md](docs/PLAN.md) for scope and decisions.
+See [docs/PLAN.md](docs/PLAN.md) for scope and decisions. The user docs and landing page live in [site/](site/) (`cd site && pnpm dev`).
 
 ## Run it locally
 

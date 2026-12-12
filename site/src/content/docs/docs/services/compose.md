@@ -1,0 +1,38 @@
+---
+title: Compose stacks
+description: Run a docker-compose file from Git or pasted into the panel.
+---
+
+When something ships as a `docker-compose.yml`, run it as a Compose stack:
+
+```json
+{ "kind": "compose", "git": { "repo": "acme/tools" }, "compose": { "path": "deploy/compose.yml" } }
+```
+
+or paste the file in:
+
+```json
+{ "kind": "compose", "compose": { "inline": "services:\n  ntfy:\n    image: binwiederhier/ntfy\n    command: serve\n" } }
+```
+
+The checkout from Git is kept between deploys. The service's variables are written to a `.env` next to the compose file, so `${VAR}` in the file works as usual.
+
+## Domains
+
+A domain on a compose stack names which service inside the stack gets the traffic:
+
+```json
+"domains": [{ "host": "ntfy.acme.com", "port": 80, "target": "ntfy" }]
+```
+
+## Files
+
+`files` entries can go to one service of the stack (`"service": "ntfy"`) or to all of them.
+
+## Databases inside a stack
+
+A stack that runs an official `postgres`, `mysql`, `mariadb` or `mongo` image shows it on its **Backups** tab. **Adopt** it, and its databases are dumped with the credentials from the stack's environment instead of a tar of the volume. The stack itself isn't changed.
+
+:::note
+Compose stacks run on the main server.
+:::

@@ -1,0 +1,63 @@
+---
+title: CLI
+description: The passify command for deploys, logs, variables, scripts and the local loop.
+---
+
+`passify` signs in to a server once through the browser and keeps a token per server in your config directory. Release pages carry builds for Linux, macOS and Windows, or build it yourself:
+
+```sh
+go build -o passify ./cmd/passify
+```
+
+## Signing in
+
+```sh
+passify login https://passify.example.com
+```
+
+This opens the same OAuth consent page assistants use, with a one-off listener on `127.0.0.1` to catch the answer. The CLI's token opens the whole API, like the panel, and the consent page says so.
+
+In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token) instead of signing in. Add `--json` to any command for machine-readable output.
+
+## Everyday commands
+
+```sh
+passify status                      # services and what needs attention
+passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wait
+passify logs acme.production.api -f
+passify vars acme                   # set or missing per environment, never values
+passify vars set acme production MODE=live
+passify traffic acme.production.web
+passify jobs acme.production.api    # cron jobs; jobs run <service> <job>
+passify drill run                   # a restore drill now
+passify machines                    # servers
+passify move acme.production.api eu-2
+```
+
+## Anything in the API
+
+```sh
+passify op --list volumes                         # find operations in the catalog
+passify op services.volumes id=acme.production.api
+passify run copy-vars.js                          # a script: api.call(name, args, body)
+passify api GET /api/v1/system                    # a raw request
+```
+
+## The local loop
+
+From a project folder:
+
+```sh
+passify link acme --create          # this folder is acme.production (.passify/link.json)
+passify up                          # upload the folder, apply its passify.json, follow the deploys
+passify up --plan                   # what it would change
+passify run -- npm run dev          # a local command with the service's variables
+passify env pull                    # the same variables into .env
+passify stack export -o passify.json
+passify stack link acme/app --branch main
+passify templates                   # then: passify new umami stats
+```
+
+`passify up` needs no Git. It packs the folder (leaving out `.git`, `node_modules`, `.env` files and whatever `.gitignore`, `.dockerignore` or `.passifyignore` name), uploads it, and builds on the server exactly as from a clone. A folder without `passify.json` deploys as one service: its Dockerfile (port from `EXPOSE`), a static site if it's only files, else Railpack.
+
+`passify run` and `env pull` get values with references resolved. A database host is its name on the server's private network, so open a tunnel to reach it from your machine.

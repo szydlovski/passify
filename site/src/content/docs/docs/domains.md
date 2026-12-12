@@ -1,0 +1,48 @@
+---
+title: Domains and HTTPS
+description: Hosts, path routing, automatic certificates, Cloudflare DNS and the platform domain.
+---
+
+## Adding a domain
+
+```json
+"domains": [
+  { "host": "acme.com", "port": 3000 },
+  { "host": "acme.com", "paths": ["/api", "/auth"], "port": 8080 }
+]
+```
+
+| Field | |
+|---|---|
+| `host` | The host name. Empty: the service's [platform address](#platform-domain) |
+| `paths` | Path prefixes. Several services can share a host; the longest matching path wins |
+| `port` | The port the container listens on |
+| `target` | Compose only: which service of the stack gets the traffic |
+| `https` | `true` by default. Set `false` for `*.localhost` and LAN names |
+| `proxied` | Put the record behind Cloudflare's proxy when Passify manages its DNS. Off by default |
+
+A domain works once its DNS points at the server. Caddy gets a Let's Encrypt certificate on its own and renews it.
+
+## The Domains page
+
+**Settings → Domains** lists every host the proxy answers for, each with one status: **Working**, **Local** (`*.localhost`), **DNS not managed**, **Stopped**, or a DNS problem. Open a domain for its routes, HTTPS and DNS records.
+
+## Cloudflare DNS
+
+Connect Cloudflare in **Settings → Network** with an API token, and Passify writes and removes `A`/`AAAA` records for your domains. See [GitHub and Cloudflare](/docs/integrations/#cloudflare).
+
+## Platform domain
+
+Set one in **Settings → Domains**, say `apps.example.com`, and every routed service also answers at
+
+```
+<service>-<environment>-<project>.apps.example.com
+```
+
+with no DNS work per service. Passify keeps one `*.apps.example.com` record (DNS only, not proxied) in the connected Cloudflare zone and gets one wildcard certificate from Let's Encrypt through a DNS challenge, renewed 30 days before it expires.
+
+A service can use only its platform address: **Domains → Add platform address**, or a domain with an empty `host`. [Environment copies and previews](/docs/previews/) get their addresses here.
+
+## The panel's own domain
+
+**Settings → Domains → Panel domain** serves the panel on HTTPS through the same proxy. See [Install](/docs/install/#reach-the-panel).

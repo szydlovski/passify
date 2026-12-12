@@ -1,0 +1,277 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource/jetbrains-mono/400.css';
+import '../styles/landing.css';
+import { Image } from 'astro:assets';
+import mark from '../assets/mark.svg';
+import shotProject from '../assets/shots/project.png';
+import shotService from '../assets/shots/service.png';
+import shotTraffic from '../assets/shots/traffic.png';
+import shotPhone from '../assets/shots/phone.png';
+
+const install = 'curl -fsSL https://github.com/szydlovski/passify/releases/latest/download/install.sh | sudo bash';
+const repo = 'https://github.com/szydlovski/passify';
+
+const features = [
+	{ t: 'Apps from Git', d: 'Your Dockerfile, or none at all: Railpack detects Node, Python, Go, Ruby and more. Push to deploy, with watch paths for monorepos.', href: 'docs/services/apps/' },
+	{ t: 'Static sites', d: 'Vite, Astro, Angular, CRA or plain HTML, served straight from the proxy. Rollbacks only move a pointer.', href: 'docs/services/static-sites/' },
+	{ t: 'Databases', d: 'Postgres, MySQL, MariaDB, MongoDB and Redis as first-class services, with generated passwords and ${{db.url}} references.', href: 'docs/services/databases/' },
+	{ t: 'Pull request previews', d: 'Every PR gets its own copy of the environment on a generated address, a GitHub deployment and one comment that stays current.', href: 'docs/previews/' },
+	{ t: 'Backups that prove themselves', d: 'Encrypted, offsite to any S3 bucket, and restored every week into throwaway containers so you know they work.', href: 'docs/restore-drills/' },
+	{ t: 'Metrics and traffic', d: 'CPU, memory, requests, p95 latency, visitors and top paths, built in. Nothing leaves the server; no addresses are stored.', href: 'docs/observability/' },
+	{ t: 'More servers', d: 'Add a machine with one line. Services run where you place them and still reach each other by name over a WireGuard mesh.', href: 'docs/multi-server/' },
+	{ t: 'Agents and CLI', d: 'An MCP server with 15 tools and a CLI from the same API catalog. Assistants never see a secret value.', href: 'docs/mcp/' },
+];
+
+const stack = `{
+  "name": "acme",
+  "inputs": {
+    "STRIPE_KEY": "Stripe → Developers → API keys",
+    "SESSION_KEY": { "generate": true }
+  },
+  "services": {
+    "db":  { "database": { "engine": "postgres", "version": "17" } },
+    "api": {
+      "build": { "context": "api" },
+      "preDeploy": "npm run migrate",
+      "env": {
+        "DATABASE_URL": "\${{db.url}}",
+        "STRIPE_KEY": "\${{env.STRIPE_KEY}}"
+      },
+      "domains": [{ "host": "acme.com", "paths": ["/api"], "port": 8080 }]
+    },
+    "web": { "kind": "static", "domains": [{ "host": "acme.com" }] }
+  }
+}`;
+
+function highlightJson(src: string) {
+	const esc = src.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+	return esc
+		.replace(/("(?:[^"\\]|\\.)*")(\s*:)/g, '<span class="k">$1</span>$2')
+		.replace(/:\s*("(?:[^"\\]|\\.)*")/g, (m, s) => m.replace(s, `<span class="s">${s}</span>`))
+		.replace(/(\[|,\s*)("(?:[^"\\]|\\.)*")/g, (m, p, s) => `${p}<span class="s">${s}</span>`)
+		.replace(/\b(true|false|\d+)\b/g, '<span class="n">$1</span>');
+}
+---
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Passify · Deploy to your own servers</title>
+	<meta name="description" content="Passify turns your own Linux servers into a deploy platform: Git to HTTPS, static sites, databases, pull request previews, backups with restore drills, metrics, and an MCP server for agents. One binary." />
+	<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+	<meta property="og:title" content="Passify · Deploy to your own servers" />
+	<meta property="og:description" content="Git to HTTPS on servers you own. Apps, static sites, databases, previews and backups that prove themselves." />
+	<meta name="theme-color" content="#0e0e0e" />
+</head>
+<body>
+	<header class="nav">
+		<div class="wrap nav-in">
+			<a class="brand" href="/"><img src={mark.src} alt="" width="26" height="26" />Passify</a>
+			<nav>
+				<a href="docs/">Docs</a>
+				<a href="docs/install/">Install</a>
+				<a href="docs/cli/">CLI</a>
+				<a href={repo} class="gh" aria-label="GitHub">
+					<svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+				</a>
+			</nav>
+		</div>
+	</header>
+
+	<main>
+		<section class="hero wrap">
+			<p class="eyebrow"><span class="dot"></span> Version 1.0 · self-hosted · one binary</p>
+			<h1>Push to Git. <span class="grad">Get HTTPS.</span><br />On your own server.</h1>
+			<p class="lede">Passify turns a Linux box into the deploy platform you'd otherwise rent: apps and static sites from Git, real databases, previews for every pull request, and backups that get restored every week to prove they work.</p>
+			<div class="install" data-copy={install}>
+				<span class="prompt">$</span>
+				<code>{install}</code>
+				<button type="button" class="copy" aria-label="Copy the install command">Copy</button>
+			</div>
+			<div class="ctas">
+				<a class="btn primary" href="docs/first-deploy/">Deploy something</a>
+				<a class="btn" href="docs/">Read the docs</a>
+			</div>
+			<p class="fine">Ubuntu or Debian, amd64 or arm64. Docker is installed for you.</p>
+		</section>
+
+		<section class="wrap shot-hero">
+			<div class="window">
+				<div class="bar"><i></i><i></i><i></i><span>passify.example.com</span></div>
+				<Image src={shotProject} alt="A Passify project: web, api, a Postgres database, Redis and a queue worker, all running" widths={[800, 1440, 2160]} sizes="(max-width: 1200px) 100vw, 1160px" loading="eager" />
+			</div>
+		</section>
+
+		<section class="wrap section">
+			<div class="head">
+				<h2>Everything a small team deploys</h2>
+				<p>One panel for the apps, sites, databases and jobs you run today, with the defaults a hosted platform would give you.</p>
+			</div>
+			<div class="grid">
+				{features.map((f) => (
+					<a class="card" href={f.href}>
+						<h3>{f.t}</h3>
+						<p>{f.d}</p>
+						<span class="more">Learn more →</span>
+					</a>
+				))}
+			</div>
+		</section>
+
+		<section class="wrap section split">
+			<div class="copytext">
+				<p class="kicker">Stack file</p>
+				<h2>Describe it once, run it everywhere</h2>
+				<p>Put a <code>passify.json</code> next to your code. Services reference each other with <code>{'${{db.url}}'}</code> and <code>{'${{web.url}}'}</code>, so the same file works in production, staging and every preview.</p>
+				<ul class="ticks">
+					<li>Secrets never go in the file: they're named as inputs and filled in once, in the panel.</li>
+					<li>A push that changes the file applies it. A pull request that edits it gets a preview with the edit.</li>
+					<li><code>passify up</code> deploys a folder with no Git at all.</li>
+				</ul>
+				<a class="link" href="docs/stack-file/">Stack file reference →</a>
+			</div>
+			<pre class="code"><code set:html={highlightJson(stack)} /></pre>
+		</section>
+
+		<section class="wrap section">
+			<div class="head">
+				<h2>Deploys that don't drop requests</h2>
+				<p>Every change is an operation with steps and a log. The new version starts next to the old one and only gets traffic once it's healthy.</p>
+			</div>
+			<ol class="pipeline">
+				<li><b>Build</b><span>Dockerfile or Railpack, BuildKit secrets never in the image</span></li>
+				<li><b>Pre-deploy</b><span>Migrations run once, in the new image</span></li>
+				<li><b>Start new</b><span>Next to the running version</span></li>
+				<li><b>Health check</b><span>HTTP probe or a stable container</span></li>
+				<li><b>Switch traffic</b><span>Caddy config swapped atomically</span></li>
+				<li><b>Retire old</b><span>Drained, then removed. Rollback stays instant.</span></li>
+			</ol>
+			<div class="window small">
+				<div class="bar"><i></i><i></i><i></i><span>acme / production / api</span></div>
+				<Image src={shotService} alt="A service page with requests, CPU and memory charts, recent output and the steps of the last deploy" widths={[800, 1440, 2160]} sizes="(max-width: 1200px) 100vw, 1160px" />
+			</div>
+		</section>
+
+		<section class="wrap section split reverse">
+			<div class="copytext">
+				<p class="kicker">Observability, built in</p>
+				<h2>See what your apps are doing without another stack</h2>
+				<p>Server and per-service CPU and memory every 15 seconds. Requests, error rate, p50/p95/p99 latency, bandwidth, unique visitors, top paths and referrers, straight from the proxy's access log.</p>
+				<p>Visitors are counted with a salted sketch whose salt is thrown away after two days. Nothing leaves the server. Want log history too? One click adds Vector and VictoriaLogs.</p>
+				<a class="link" href="docs/observability/">Metrics and traffic →</a>
+			</div>
+			<div class="window">
+				<div class="bar"><i></i><i></i><i></i><span>Observe</span></div>
+				<Image src={shotTraffic} alt="Traffic analytics for a project: requests, latency, visitors and top paths" widths={[800, 1440]} sizes="(max-width: 1200px) 100vw, 640px" />
+			</div>
+		</section>
+
+		<section class="wrap section">
+			<div class="head">
+				<h2>Operations you can stop worrying about</h2>
+				<p>The boring parts of running your own servers, done every day without you.</p>
+			</div>
+			<div class="grid three">
+				<div class="card plain"><h3>Encrypted backups</h3><p>Passify's own data every night, your databases and volumes on the schedule you pick. Each file is encrypted, read back, and sent to R2, B2, S3 or any compatible bucket.</p></div>
+				<div class="card plain"><h3>Restore drills</h3><p>Every week the newest copy of every backup is restored into a throwaway server of the same engine, tables and rows counted. A failed drill pages you.</p></div>
+				<div class="card plain"><h3>Safe automatic updates</h3><p>New releases install themselves in the hour you pick, but only after a passing drill and a fresh backup. A version that doesn't start is rolled back.</p></div>
+				<div class="card plain"><h3>Alerts on your phone</h3><p>Failed deploys, restarts, full disks, high CPU. Web Push straight to the installed app, no notification service account needed. Email and webhooks too.</p></div>
+				<div class="card plain"><h3>Domains on autopilot</h3><p>Let's Encrypt certificates, Cloudflare DNS records written for you, and a wildcard platform domain so new services need no DNS work at all.</p></div>
+				<div class="card plain"><h3>Image cleanup</h3><p>Every day Passify keeps what each service runs plus two earlier images, and clears the rest along with stale build cache.</p></div>
+			</div>
+		</section>
+
+		<section class="wrap section split">
+			<div class="copytext">
+				<p class="kicker">For agents</p>
+				<h2>Let your assistant run the deploys</h2>
+				<p>Passify serves MCP at <code>/mcp</code>. Add it as a connector, approve it once in the panel, and your assistant can plan changes, deploy, read logs and roll back, with every action in the activity feed under its name.</p>
+				<ul class="ticks">
+					<li>15 focused tools, including a sandboxed script runner that reaches the rest of the API.</li>
+					<li>Variables, build secrets and passwords come back as <code>&lt;hidden&gt;</code>. Copy and move work without revealing them.</li>
+					<li>Destructive operations need an explicit confirmation.</li>
+				</ul>
+				<a class="link" href="docs/mcp/">Connect an assistant →</a>
+			</div>
+			<div class="term">
+				<div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
+<pre><span class="c"># connect Claude Code</span>
+<span class="p">$</span> claude mcp add --transport http passify https://passify.example.com/mcp
+
+<span class="c"># or drive it yourself</span>
+<span class="p">$</span> passify login https://passify.example.com
+<span class="p">$</span> passify link acme --create
+<span class="p">$</span> passify up
+<span class="o">Packing /home/you/acme…
+Uploading 214 files (1.2 MB)…
+  api              update: build.context
+  web              create
+api          #12 exporting to image
+web          #8 exporting to image
+Deployed.
+api          https://acme.com/api
+web          https://acme.com</span>
+<span class="p">$</span> passify logs acme.production.api -f</pre>
+			</div>
+		</section>
+
+		<section class="wrap section split reverse">
+			<div class="copytext">
+				<p class="kicker">Anywhere</p>
+				<h2>The panel fits in your pocket</h2>
+				<p>Install it as an app on your phone, get push alerts, and roll back from the train. Running more than one Passify? Give each its own name, icon and theme.</p>
+				<a class="link" href="docs/appearance/">Appearance →</a>
+			</div>
+			<div class="phone"><Image src={shotPhone} alt="The Passify panel on a phone" widths={[390, 780]} sizes="320px" /></div>
+		</section>
+
+		<section class="wrap section">
+			<div class="head">
+				<h2>What it isn't</h2>
+				<p>Passify is deliberately small, so it stays understandable.</p>
+			</div>
+			<div class="grid three nots">
+				<div><b>Not Kubernetes.</b> Plain Docker, one container per service, a Caddy proxy in front. You can read everything it does with <code>docker ps</code>.</div>
+				<div><b>Not a canvas.</b> Projects, environments and services in lists and tabs, summaries first and details one click away.</div>
+				<div><b>Not a SaaS.</b> One Go binary and a SQLite file on your server. The HTTP API is the product; the panel, CLI and MCP are its clients.</div>
+			</div>
+		</section>
+
+		<section class="wrap cta">
+			<h2>Your servers, deployed like a platform.</h2>
+			<div class="install" data-copy={install}>
+				<span class="prompt">$</span>
+				<code>{install}</code>
+				<button type="button" class="copy" aria-label="Copy the install command">Copy</button>
+			</div>
+			<div class="ctas center">
+				<a class="btn primary" href="docs/install/">Installation guide</a>
+				<a class="btn" href={repo}>GitHub</a>
+			</div>
+		</section>
+	</main>
+
+	<footer class="wrap foot">
+		<span class="brand small"><img src={mark.src} alt="" width="18" height="18" />Passify</span>
+		<nav>
+			<a href="docs/">Docs</a>
+			<a href="docs/api/">API</a>
+			<a href="docs/mcp/">MCP</a>
+			<a href={repo + '/releases'}>Releases</a>
+		</nav>
+	</footer>
+
+	<script>
+		for (const box of document.querySelectorAll<HTMLElement>('.install')) {
+			const btn = box.querySelector('button');
+			btn?.addEventListener('click', async () => {
+				await navigator.clipboard.writeText(box.dataset.copy ?? '');
+				btn.textContent = 'Copied';
+				setTimeout(() => (btn.textContent = 'Copy'), 1600);
+			});
+		}
+	</script>
+</body>
+</html>
