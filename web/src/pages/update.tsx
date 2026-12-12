@@ -24,10 +24,50 @@ export function UpdatePage() {
           <div style={{ fontSize: 13 }}>{i.why ? <>{i.why[0].toUpperCase() + i.why.slice(1)}.</> : "Replace its binary by hand and restart it."} You're on <span className="mono">{i.version}</span>.</div>
         </div>
       )}
+      {i?.canUpdate && <RequestCard sys={i} />}
       {i?.canUpdate && <ReleaseCard sys={i} />}
       {i?.canUpdate && <AutoUpdateCard />}
       {i && <ThisInstallCard sys={i} />}
     </>
+  );
+}
+
+// RequestCard: an update an assistant (or a script with the API token)
+// asked for. Only a person approves it, here.
+function RequestCard({ sys }: { sys: SystemInfo }) {
+  const q = useQuery({ queryKey: ["update-request"], queryFn: api.updateRequest, refetchInterval: 15_000 });
+  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000 });
+  const qc = useQueryClient();
+  const ask = useConfirm();
+  const [err, setErr] = useState("");
+  const req = q.data?.request;
+  if (!req) return null;
+  const what = req.source.release || req.source.url || "a new version";
+  const approve = async () => {
+    const ok = await ask({
+      title: `Update Passify to ${what}?`, confirmLabel: "Approve and update", busyLabel: "Downloading",
+      body: <>{req.actor} asked for this {ago(req.at)}. Passify downloads {req.source.release ? <>the {req.source.release} release from <span className="mono">{rel.data?.repo ?? "GitHub"}</span></> : <span className="mono">{req.source.url}</span>}, checks it runs, then restarts.
+        Services keep running, and if the new version doesn't start the previous one comes back by itself.</>,
+      run: async () => { await api.approveUpdate(req.id); },
+    });
+    if (ok) startUpdating(sys.startedAt);
+  };
+  const decline = async () => {
+    setErr("");
+    try { await api.declineUpdate(req.id); qc.setQueryData(["update-request"], { request: null }); } catch (e) { setErr(describeError(e).title); }
+  };
+  return (
+    <div className="card card-pad update-hero available">
+      <div className="update-hero-title"><span className="pill warn">Needs you</span> {req.actor} asks to update Passify to {what}</div>
+      <div style={{ fontSize: 13, color: "var(--text-2)" }}>
+        Assistants and API tokens can ask for an update but never install one: nothing happens until you approve. You're on {sys.version}. The request expires in {Math.max(1, Math.round((new Date(req.expiresAt).getTime() - Date.now()) / 60_000))} min.
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn primary" onClick={approve}>Approve and update</button>
+        <button type="button" className="btn" onClick={decline}>Decline</button>
+      </div>
+      {err && <div className="error-box">{err}</div>}
+    </div>
   );
 }
 

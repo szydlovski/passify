@@ -41,6 +41,10 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 
 Destructive operations need `confirm=true` (or `allowDestructive` for a script).
 
+## Updates need you
+
+An assistant can ask Passify to update itself but can't install the update. The request shows up as **Approve update?** in the panel's sidebar and on the Update page, where you approve or decline it. It expires after an hour. The same applies to anything using the API token. Only a person signed in to the panel can turn on automatic updates or change where releases come from.
+
 ## Deploying files from the agent's machine
 
 An agent with a shell (Claude Code, a sandbox) can deploy a folder that isn't in Git, such as a built site, without sending its bytes through the conversation. `deploy` with `upload=true` returns a single-use URL that works for 15 minutes and only for that service, plus the command to use it:

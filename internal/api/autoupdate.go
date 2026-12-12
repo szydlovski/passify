@@ -97,6 +97,9 @@ func (s *Server) putAutoUpdate(w http.ResponseWriter, r *http.Request) error {
 	if c.Hour < 0 || c.Hour > 23 {
 		return errf(400, "invalid", "", "hour is 0–23")
 	}
+	if cur, _ := s.autoUpdate(r.Context()); c.Enabled && !cur.Enabled && !byPerson(r) {
+		return errf(403, "people_only", "ask a person to turn them on in the panel (Update Passify)", "only a person signed in to the panel can turn on automatic updates")
+	}
 	if c.Enabled {
 		if ok, why := selfUpdatable(); !ok {
 			return errf(409, "cannot_update", "", "%s", why)

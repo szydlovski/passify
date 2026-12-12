@@ -65,6 +65,7 @@ type Server struct {
 	previews   *previewState
 	fleet      *fleet.Fleet
 	slots      slotStore
+	updates    updateRequests
 }
 
 // Options are the panel-facing settings of the API server.
@@ -264,6 +265,9 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
 	h("POST /api/v1/system/update", s.update)
+	h("GET /api/v1/system/update/request", s.getUpdateRequest)
+	h("POST /api/v1/system/update/request/{id}/approve", s.approveUpdateRequest)
+	h("DELETE /api/v1/system/update/request/{id}", s.declineUpdateRequest)
 	h("GET /api/v1/system/auto-update", s.getAutoUpdate)
 	h("PUT /api/v1/system/auto-update", s.putAutoUpdate)
 	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)

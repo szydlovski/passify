@@ -229,6 +229,7 @@ export interface Tunnel {
   status?: string; connections: { colo: string; originIp?: string; openedAt: string }[]; hosts: string[]; createdAt?: string; error?: string;
 }
 export interface ZoneRecord { id: string; type: string; name: string; content: string; proxied: boolean; comment?: string; managed: boolean; service?: string }
+export interface UpdateRequest { id: string; source: { release?: string; url?: string; sha256?: string }; actor: string; at: string; expiresAt: string }
 export interface UpdateRecord { from: string; to: string; actor: string; source: string; sha256: string; state: string; at: string; doneAt?: string; message?: string }
 export interface SystemInfo {
   version: string; os: string; arch: string; startedAt: string; binary: string; systemd: boolean; canUpdate: boolean; why?: string; lastUpdate?: UpdateRecord;
@@ -431,6 +432,9 @@ export const api = {
   release: (fresh = false) => call<ReleaseInfo>("GET", `/system/release${fresh ? "?fresh=1" : ""}`),
   setReleaseRepo: (repo: string) => call<ReleaseInfo>("PUT", "/system/release-repo", { repo }),
   installRelease: (release: string) => call<UpdateRecord>("POST", "/system/update", { release }),
+  updateRequest: () => call<{ request: UpdateRequest | null }>("GET", "/system/update/request"),
+  approveUpdate: (id: string) => call<UpdateRecord>("POST", `/system/update/request/${id}/approve`),
+  declineUpdate: (id: string) => call<{ request: null }>("DELETE", `/system/update/request/${id}`),
   setPanelDomain: (host: string) => call<SystemInfo>("PUT", "/system/panel-domain", { host }),
   updatePassify: async (file: File) => {
     const res = await fetch("/api/v1/system/update", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
