@@ -1,8 +1,9 @@
-// Package agent runs passifyd on another server as a reporter: it samples
-// that machine (CPU, memory, disks, network, Docker) every 15 seconds and
-// sends the samples to the main Passify, which stores and charts them like
-// its own. It is the groundwork for running services on more than one
-// server; today an agent only reports.
+// Package agent runs passifyd on another server: it samples that machine
+// (CPU, memory, disks, network, Docker) every 15 seconds and sends the
+// samples to the main Passify, which stores and charts them like its own.
+// The reply to each report carries the agent's side of the WireGuard mesh;
+// over the mesh the main server runs services here through the agent's
+// control API, and this server pulls their images from the main server.
 package agent
 
 import (
@@ -22,6 +23,7 @@ import (
 
 	"github.com/moby/moby/client"
 
+	"passify/internal/mesh"
 	"passify/internal/metrics"
 )
 
@@ -40,6 +42,8 @@ type Info struct {
 	ContainersRunning int    `json:"containersRunning"`
 	Images            int    `json:"images"`
 	Version           string `json:"version"`
+	// Mesh is this server's side of the WireGuard mesh (agents from v0.9).
+	Mesh *mesh.Info `json:"mesh,omitempty"`
 }
 
 // Sample is one metrics row as sent.
@@ -63,10 +67,16 @@ type Agent struct {
 	Log     *slog.Logger
 	Disks   []string
 	Usage   func(path string) (free, total uint64, err error)
+	// DataDir keeps the WireGuard key and the last mesh configuration.
+	DataDir string
+	// NoMesh turns the mesh off: the agent only reports.
+	NoMesh bool
 
 	mu      sync.Mutex
 	pending []Sample
 	docker  *client.Client
+
+	m meshState
 }
 
 // buffered samples kept while the main server can't be reached: an hour.
@@ -86,6 +96,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	c.Disks = func(context.Context) []string { return a.Disks }
 	c.DiskUsage = a.Usage
 	a.Log.Info("reporting to", "server", a.Server)
+	a.meshBoot()
+	defer a.meshClose()
 	t := time.NewTicker(metrics.Interval)
 	defer t.Stop()
 	for {
@@ -119,6 +131,7 @@ func (a *Agent) PruneMetrics(context.Context, int, time.Time) error { return nil
 func (a *Agent) info(ctx context.Context) Info {
 	in := Info{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Version: a.Version}
 	in.Hostname, _ = os.Hostname()
+	in.Mesh = a.meshInfo()
 	if a.docker != nil {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -141,34 +154,45 @@ func (a *Agent) flush(ctx context.Context) {
 	if batch == nil {
 		batch = []Sample{}
 	}
-	err := a.post(ctx, Report{Info: a.info(ctx), Samples: batch})
+	cfg, err := a.post(ctx, Report{Info: a.info(ctx), Samples: batch})
 	if err != nil {
 		a.Log.Warn("report failed; samples kept for the next try", "err", err, "pending", len(batch))
 		return
+	}
+	if cfg != nil {
+		a.meshApply(*cfg, true)
 	}
 	a.mu.Lock()
 	a.pending = a.pending[min(len(batch), len(a.pending)):]
 	a.mu.Unlock()
 }
 
-func (a *Agent) post(ctx context.Context, r Report) error {
+// post sends a report; the reply may carry the mesh configuration.
+func (a *Agent) post(ctx context.Context, r Report) (*mesh.AgentConfig, error) {
 	b, _ := json.Marshal(r)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+"/api/v1/agent/report", bytes.NewReader(b))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.Token)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("%s: %s", res.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s: %s", res.Status, strings.TrimSpace(string(body)))
 	}
-	return nil
+	if res.StatusCode != 200 {
+		return nil, nil // an older main server: report only
+	}
+	var cfg mesh.AgentConfig
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("read reply: %w", err)
+	}
+	return &cfg, nil
 }

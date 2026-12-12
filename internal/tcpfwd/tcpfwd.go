@@ -23,7 +23,9 @@ import (
 type Rule struct {
 	// Network is "tcp4" or "tcp6".
 	Network string
-	Port    int
+	// Host is the address to listen on; empty: every address.
+	Host string
+	Port int
 	// ServiceID and Label say whose it is, for status and logs.
 	ServiceID string
 	Label     string
@@ -32,11 +34,12 @@ type Rule struct {
 	Upstream func(ctx context.Context) (string, error)
 }
 
-func (r Rule) key() string { return fmt.Sprintf("%s/%d", r.Network, r.Port) }
+func (r Rule) key() string { return fmt.Sprintf("%s/%s/%d", r.Network, r.Host, r.Port) }
 
 // Status of one listener, for the panel.
 type Status struct {
 	Network   string `json:"network"`
+	Host      string `json:"host,omitempty"`
 	Port      int    `json:"port"`
 	ServiceID string `json:"serviceId"`
 	Label     string `json:"label"`
@@ -101,6 +104,9 @@ func (f *Forwarder) Sync(rules []Rule) {
 		if r.Network == "tcp6" {
 			addr = fmt.Sprintf("[::]:%d", r.Port)
 		}
+		if r.Host != "" {
+			addr = net.JoinHostPort(r.Host, fmt.Sprint(r.Port))
+		}
 		ln, err := net.Listen(r.Network, addr)
 		if err != nil {
 			l.err, l.retry = err, time.Now().Add(30*time.Second)
@@ -124,7 +130,7 @@ func (f *Forwarder) Statuses() []Status {
 	out := []Status{}
 	for _, l := range f.ls {
 		l.mu.Lock()
-		st := Status{Network: l.rule.Network, Port: l.rule.Port, ServiceID: l.cur.ServiceID, Label: l.cur.Label,
+		st := Status{Network: l.rule.Network, Host: l.rule.Host, Port: l.rule.Port, ServiceID: l.cur.ServiceID, Label: l.cur.Label,
 			Listening: l.ln != nil, Active: l.active.Load(), Total: l.total.Load()}
 		if l.err != nil {
 			st.Error = l.err.Error()

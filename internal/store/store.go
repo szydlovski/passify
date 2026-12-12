@@ -90,11 +90,20 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		`ALTER TABLE service_specs ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE operations ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE environments ADD COLUMN stack TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE servers ADD COLUMN mesh_index INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE servers ADD COLUMN control_key TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE servers ADD COLUMN mesh TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if _, err := db.Exec(meshAddrsSchema); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	// Servers added before the mesh (v0.9) get their mesh index.
+	_, _ = db.Exec(`UPDATE servers SET mesh_index = (SELECT COUNT(*) FROM servers s2 WHERE s2.created_at <= servers.created_at)
+	                WHERE mesh_index = 0`)
 	// Postgres services became databases with engines (v0.3).
 	_, _ = db.Exec(`UPDATE services SET kind='database' WHERE kind='postgres'`)
 	// Backfill operations recorded before target/project_id existed.
