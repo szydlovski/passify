@@ -1,12 +1,23 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type Appearance, type AppearanceInput } from "./api";
+import { api, type Appearance, type AppearanceInput, type ThemeId } from "./api";
 import { BrandMark } from "./ui";
 
 // How this instance looks. The daemon puts it into index.html (so the first
 // paint is right); the panel keeps it in sync and Settings previews edits.
 
-export const defaultAppearance: Appearance = { name: "Passify", theme: "graphite", density: 100, radius: 100, themes: ["graphite", "paper"] };
+export const defaultAppearance: Appearance = { name: "Passify", theme: "graphite", density: 100, radius: 100, themes: ["graphite", "paper", "neon", "ivory", "lagoon"] };
+
+// The built-in themes. Each is a set of CSS variables in styles.css; this
+// is what the panel needs to know about them outside CSS.
+export const themeInfo: Record<ThemeId, { label: string; sub: string; light: boolean; bg: string; accent: string }> = {
+  graphite: { label: "Graphite", sub: "Dark, the Passify default", light: false, bg: "#0e0e0e", accent: "#9db4ff" },
+  paper: { label: "Paper", sub: "Light, for daylight and big screens", light: true, bg: "#f6f6f3", accent: "#3b5bdb" },
+  neon: { label: "Neon", sub: "Cyberpunk: neon on black, techno type", light: false, bg: "#07060c", accent: "#f5ec00" },
+  ivory: { label: "Ivory", sub: "Minimal retro: ink on paper, all mono", light: true, bg: "#f3efe4", accent: "#d2401e" },
+  lagoon: { label: "Lagoon", sub: "Deep teal and aqua, soft and round", light: false, bg: "#0b1b20", accent: "#32e6e2" },
+};
+export const themeOf = (t: string) => themeInfo[t as ThemeId] ?? themeInfo.graphite;
 
 function injected(): Appearance | undefined {
   const el = document.getElementById("passify-appearance");
@@ -32,9 +43,9 @@ export function applyAppearance(a: AppearanceInput & { iconUrl?: string }) {
   else root.style.removeProperty("--accent");
   root.style.setProperty("--d", String((a.density || 100) / 100));
   root.style.setProperty("--r", String((a.radius ?? 100) / 100));
-  const light = a.theme === "paper";
-  setMeta("color-scheme", light ? "light" : "dark");
-  setMeta("theme-color", light ? "#f6f6f3" : "#0e0e0e");
+  const t = themeOf(a.theme);
+  setMeta("color-scheme", t.light ? "light" : "dark");
+  setMeta("theme-color", t.bg);
   setMeta("apple-mobile-web-app-title", a.name || "Passify");
   if (a.iconUrl !== undefined) {
     const v = a.iconUrl ? a.iconUrl.slice(a.iconUrl.indexOf("?")) : "";
@@ -93,14 +104,16 @@ export function InstanceMark({ size = 28, appearance }: { size?: number; appeara
 
 // ---------- icons ----------
 
+// Accent presets, a shade for dark themes and one for light ones.
 export const accentPresets = [
-  { name: "Periwinkle", graphite: "#9db4ff", paper: "#3b5bdb" },
-  { name: "Mint", graphite: "#6fd6a8", paper: "#14845a" },
-  { name: "Amber", graphite: "#f0b45c", paper: "#b35c00" },
-  { name: "Coral", graphite: "#ff8f7a", paper: "#cf4a2f" },
-  { name: "Orchid", graphite: "#d29bff", paper: "#8549cc" },
-  { name: "Sky", graphite: "#6cc7f2", paper: "#0a7ab8" },
+  { name: "Periwinkle", dark: "#9db4ff", light: "#3b5bdb" },
+  { name: "Mint", dark: "#6fd6a8", light: "#14845a" },
+  { name: "Amber", dark: "#f0b45c", light: "#b35c00" },
+  { name: "Coral", dark: "#ff8f7a", light: "#cf4a2f" },
+  { name: "Orchid", dark: "#d29bff", light: "#8549cc" },
+  { name: "Sky", dark: "#6cc7f2", light: "#0a7ab8" },
 ];
+export const presetShade = (p: (typeof accentPresets)[number], theme: string) => (themeOf(theme).light ? p.light : p.dark);
 
 // letterIcon draws a 512 px square icon with one or two letters.
 export function letterIcon(letter: string, color: string): string {

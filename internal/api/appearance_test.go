@@ -66,7 +66,7 @@ func TestAppearance(t *testing.T) {
 	if rec := do("PUT", "/api/v1/appearance", `{"name":"Ops"}`, false); rec.Code != 401 {
 		t.Fatalf("unauthenticated put: %d", rec.Code)
 	}
-	for _, bad := range []string{`{"theme":"neon"}`, `{"accent":"blue"}`, `{"density":200}`, `{"radius":-1}`, `{"name":"` + strings.Repeat("x", 41) + `"}`} {
+	for _, bad := range []string{`{"theme":"sepia"}`, `{"accent":"blue"}`, `{"density":200}`, `{"radius":-1}`, `{"name":"` + strings.Repeat("x", 41) + `"}`} {
 		if rec := do("PUT", "/api/v1/appearance", bad, true); rec.Code != 400 {
 			t.Errorf("%s: %d %s", bad, rec.Code, rec.Body)
 		}

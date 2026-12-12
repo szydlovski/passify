@@ -31,8 +31,16 @@ const (
 	MaxIconBytes = 1 << 20
 )
 
-// Themes are the built-in panel themes.
-var Themes = []string{"graphite", "paper"}
+// Themes are the built-in panel themes. Each is a set of CSS variables in
+// the panel's stylesheet.
+var Themes = []string{"graphite", "paper", "neon", "ivory", "lagoon"}
+
+// Light are the themes with a light background, for the browser chrome.
+var Light = map[string]bool{"paper": true, "ivory": true}
+
+// Background is each theme's page background, for browser chrome and the
+// installed app's splash screen.
+var Background = map[string]string{"graphite": "#0e0e0e", "paper": "#f6f6f3", "neon": "#07060c", "ivory": "#f3efe4", "lagoon": "#0b1b20"}
 
 // Appearance is stored as one setting. Density and Radius are percentages
 // of the theme's own spacing and corner rounding.

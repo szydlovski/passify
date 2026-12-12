@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, type Appearance, type AppearanceInput } from "./api";
-import { accentPresets, dataURLBase64, imageIcon, InstanceMark, letterIcon, setPreview, textOn, useAppearance } from "./appearance";
+import { api, type Appearance, type AppearanceInput, type ThemeId } from "./api";
+import { accentPresets, dataURLBase64, imageIcon, InstanceMark, letterIcon, presetShade, setPreview, textOn, themeInfo, themeOf, useAppearance } from "./appearance";
 import { BrandMark, describeError, useToast } from "./ui";
 
 // Settings → Appearance: what this instance is called, its icon, and how
 // the panel looks. Edits preview on the whole panel until saved.
 
-const themes = [
-  { id: "graphite", label: "Graphite", sub: "Dark, the Passify default" },
-  { id: "paper", label: "Paper", sub: "Light, for daylight and big screens" },
-] as const;
+const themes = (Object.keys(themeInfo) as ThemeId[]).map((id) => ({ id, ...themeInfo[id] }));
 
 const inputOf = (a: Appearance): AppearanceInput => ({ name: a.name, theme: a.theme, accent: a.accent ?? "", density: a.density, radius: a.radius });
 const same = (a: AppearanceInput, b: AppearanceInput) =>
@@ -35,8 +32,8 @@ export function AppearanceSection() {
   const set = (patch: Partial<AppearanceInput>) => setDraft({ ...form, ...patch });
   const setTheme = (theme: AppearanceInput["theme"]) => {
     // A preset accent follows the theme to its matching shade.
-    const p = accentPresets.find((x) => x.graphite === form.accent || x.paper === form.accent);
-    set({ theme, accent: p ? p[theme] : form.accent });
+    const p = accentPresets.find((x) => x.dark === form.accent || x.light === form.accent);
+    set({ theme, accent: p ? presetShade(p, theme) : form.accent });
   };
 
   const save = async () => {
@@ -93,10 +90,10 @@ export function AppearanceSection() {
           <div className="swatches">
             <button type="button" className={"swatch default" + (!form.accent ? " on" : "")} onClick={() => set({ accent: "" })}
               title="Theme default" aria-label="Theme default" aria-pressed={!form.accent}>
-              <span style={{ background: form.theme === "paper" ? "#3b5bdb" : "#9db4ff" }} />
+              <span style={{ background: themeOf(form.theme).accent }} />
             </button>
             {accentPresets.slice(1).map((p) => {
-              const c = p[form.theme];
+              const c = presetShade(p, form.theme);
               return (
                 <button key={p.name} type="button" className={"swatch" + (form.accent === c ? " on" : "")} onClick={() => set({ accent: c })}
                   title={p.name} aria-label={p.name} aria-pressed={form.accent === c}>
@@ -104,8 +101,8 @@ export function AppearanceSection() {
                 </button>
               );
             })}
-            <label className={"swatch custom" + (form.accent && !accentPresets.some((p) => p[form.theme] === form.accent) ? " on" : "")} title="Custom color">
-              <input type="color" value={form.accent || (form.theme === "paper" ? "#3b5bdb" : "#9db4ff")} onChange={(e) => set({ accent: e.target.value })} aria-label="Custom accent color" />
+            <label className={"swatch custom" + (form.accent && !accentPresets.some((p) => presetShade(p, form.theme) === form.accent) ? " on" : "")} title="Custom color">
+              <input type="color" value={form.accent || themeOf(form.theme).accent} onChange={(e) => set({ accent: e.target.value })} aria-label="Custom accent color" />
               <span />
             </label>
             {form.accent && <code className="faint" style={{ fontSize: 12 }}>{form.accent}</code>}
@@ -153,9 +150,9 @@ function Slider({ label, value, min, max, step, ends, onChange }: {
 }
 
 // ThemeSwatch is a tiny drawing of the panel in a theme.
-function ThemeSwatch({ theme, accent }: { theme: "graphite" | "paper"; accent?: string }) {
+function ThemeSwatch({ theme, accent }: { theme: ThemeId; accent?: string }) {
   return (
-    <span className="theme-swatch" data-theme={theme} style={{ ["--accent" as string]: accent || (theme === "paper" ? "#3b5bdb" : "#9db4ff") }} aria-hidden="true">
+    <span className="theme-swatch" data-theme={theme} style={{ ["--accent" as string]: accent || themeOf(theme).accent }} aria-hidden="true">
       <span className="ts-side"><i /><i className="on" /><i /></span>
       <span className="ts-main"><i className="ts-title" /><i className="ts-card"><i className="ts-line" /><i className="ts-link" /></i></span>
     </span>

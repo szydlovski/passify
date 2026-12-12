@@ -333,9 +333,11 @@ async function call<T>(method: string, path: string, body?: unknown, idempotent 
 
 export const ref = (s: Pick<Service, "project" | "environment" | "name">) => `${s.project}.${s.environment}.${s.name}`;
 
+export type ThemeId = "graphite" | "paper" | "neon" | "ivory" | "lagoon";
+
 export type Appearance = {
   name: string;
-  theme: "graphite" | "paper";
+  theme: ThemeId;
   accent?: string;
   density: number; // percent of the theme's spacing
   radius: number; // percent of the theme's corner rounding

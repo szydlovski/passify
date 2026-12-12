@@ -125,9 +125,6 @@ func (s *Server) brandIcon(w http.ResponseWriter, r *http.Request) error {
 	return err
 }
 
-// themeColor is each theme's page background, for browser chrome.
-var themeColor = map[string]string{"graphite": "#0e0e0e", "paper": "#f6f6f3"}
-
 // manifest is the installed app's manifest with this instance's name and
 // icon, so two instances on one phone look like two apps.
 func (s *Server) manifest(w http.ResponseWriter, r *http.Request) error {
@@ -147,7 +144,7 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request) error {
 	if a.Name != brand.DefaultName {
 		m["description"] = a.Name + ", a Passify server: deploys, services, backups and alerts."
 	}
-	m["theme_color"], m["background_color"] = themeColor[a.Theme], themeColor[a.Theme]
+	m["theme_color"], m["background_color"] = brand.Background[a.Theme], brand.Background[a.Theme]
 	if a.Icon != nil {
 		v := "?v=" + strconv.FormatInt(a.Icon.Updated.Unix(), 10)
 		m["icons"] = []map[string]string{
@@ -185,8 +182,8 @@ func brandIndex(raw []byte, v appearanceView) []byte {
 	out := bytes.Replace(raw, []byte(`<html lang="en"`), []byte(`<html lang="en"`+attrs), 1)
 	out = bytes.Replace(out, []byte(`<title>Passify</title>`), []byte(`<title>`+name+`</title>`), 1)
 	out = bytes.Replace(out, []byte(`content="Passify"`), []byte(`content="`+name+`"`), 1)
-	out = bytes.Replace(out, []byte(`name="theme-color" content="#0D0E10"`), []byte(`name="theme-color" content="`+themeColor[a.Theme]+`"`), 1)
-	if a.Theme == "paper" {
+	out = bytes.Replace(out, []byte(`name="theme-color" content="#0D0E10"`), []byte(`name="theme-color" content="`+brand.Background[a.Theme]+`"`), 1)
+	if brand.Light[a.Theme] {
 		out = bytes.Replace(out, []byte(`name="color-scheme" content="dark"`), []byte(`name="color-scheme" content="light"`), 1)
 		out = bytes.Replace(out, []byte(`name="apple-mobile-web-app-status-bar-style" content="black"`), []byte(`name="apple-mobile-web-app-status-bar-style" content="default"`), 1)
 	}
