@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { ago, Crumbs, describeError, Empty, Sheet, useConfirm, useToast } from "../ui";
-import type { ServerInfo } from "../api";
+import type { ServerInfo, SystemInfo } from "../api";
+import { startUpdating } from "../updating";
 import { ServerHistory } from "../serverMetrics";
 
 export function ServerPage() {
@@ -69,7 +70,6 @@ function CleanupButton() {
 function ReleaseBlock() {
   const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000 });
   const ask = useConfirm();
-  const toast = useToast();
   const qc = useQueryClient();
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -81,16 +81,14 @@ function ReleaseBlock() {
   };
   const install = async () => {
     if (!r?.latest) return;
+    const since = qc.getQueryData<SystemInfo>(["system"])?.startedAt ?? (await api.system()).startedAt;
     const ok = await ask({
       title: `Update Passify to ${r.latest}?`, confirmLabel: "Update and restart", busyLabel: "Downloading",
       body: <>Downloads {r.asset} from the <a href={r.url} target="_blank" rel="noreferrer">{r.latest} release</a>, checks its checksum and that it runs, then restarts Passify.
-        Services keep running; the panel reconnects in a few seconds. If the new version doesn't start, the previous one comes back by itself.</>,
+        Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
       run: async () => { await api.installRelease(r.latest!); },
     });
-    if (ok) {
-      toast({ title: "Passify is restarting" });
-      setTimeout(() => { qc.invalidateQueries({ queryKey: ["system"] }); qc.invalidateQueries({ queryKey: ["release"] }); }, 4000);
-    }
+    if (ok) startUpdating(since);
   };
   const saveRepo = async () => {
     qc.setQueryData(["release"], await api.setReleaseRepo(repo.trim()));
@@ -140,8 +138,6 @@ function PassifyCard() {
   const sys = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: (q) => (q.state.data?.lastUpdate?.state === "restarting" ? 2000 : false) });
   const tunnel = useQuery({ queryKey: ["tunnel"], queryFn: api.tunnel });
   const ask = useConfirm();
-  const toast = useToast();
-  const qc = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const i = sys.data;
   if (!i) return null;
@@ -151,13 +147,10 @@ function PassifyCard() {
     const ok = await ask({
       title: "Install this Passify?", confirmLabel: "Install and restart", busyLabel: "Uploading",
       body: <>Uploads <span className="mono">{f.name}</span> ({(f.size / 1024 / 1024).toFixed(1)} MB), checks it runs, swaps it in and restarts Passify.
-        Services keep running; the panel reconnects in a few seconds. If the new version doesn't start, the previous one comes back by itself.</>,
+        Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
       run: async () => { await api.updatePassify(f); },
     });
-    if (ok) {
-      toast({ title: "Passify is restarting" });
-      setTimeout(() => qc.invalidateQueries({ queryKey: ["system"] }), 3000);
-    }
+    if (ok) startUpdating(i.startedAt);
   };
 
   return (

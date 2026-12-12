@@ -713,3 +713,14 @@ img.brand-mark { object-fit: cover; }
 .job-run:hover { background: var(--surface-2); }
 .job-err { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .port-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+
+/* Full-screen cover while Passify updates itself (updating.tsx). */
+.updating-screen {
+  position: fixed; inset: 0; z-index: 10000; background: #0b0c0e; color: #e7e8ea;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  font-size: 15px; letter-spacing: .01em;
+}
+.updating-spinner {
+  width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(255,255,255,.14); border-top-color: #e7e8ea;
+  animation: spin .8s linear infinite;
+}

@@ -7,6 +7,7 @@ import { Shell } from "./shell";
 import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
 import { registerServiceWorker } from "./notifications";
+import { UpdatingScreen } from "./updating";
 import { setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
@@ -75,6 +76,7 @@ createRoot(document.getElementById("root")!).render(
           <AuthGate>
             <RouterProvider router={router} />
           </AuthGate>
+          <UpdatingScreen />
         </ConfirmProvider>
       </ToastProvider>
     </QueryClientProvider>
