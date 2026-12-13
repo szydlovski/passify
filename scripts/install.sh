@@ -83,10 +83,13 @@ if ! command -v docker >/dev/null 2>&1; then
   apt-get update -qq
   apt-get install -y -qq ca-certificates curl
   install -m 0755 -d /etc/apt/keyrings
-  . /etc/os-release
-  curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
+  # In a subshell: os-release sets VERSION too, which would replace the
+  # Passify version asked for (and "latest") with the OS's.
+  OS_ID="$(. /etc/os-release && echo "$ID")"
+  OS_CODENAME="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+  curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" -o /etc/apt/keyrings/docker.asc
   chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" \
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${OS_ID} ${OS_CODENAME} stable" \
     > /etc/apt/sources.list.d/docker.list
   apt-get update -qq
   apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin

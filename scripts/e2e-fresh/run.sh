@@ -148,7 +148,7 @@ if [ -z "$FROM" ]; then
   FROM="$(gh_api releases/latest | json "j['tag_name']")"
 fi
 FROM="${FROM#v}"
-echo "Build under test: passifyd $CANDIDATE ($(basename "$BIN")); CLI $("$CLI" version | head -1)"
+echo "Build under test: passifyd $CANDIDATE ($(basename "$BIN")); CLI $("$CLI" version | sed -n 1p)"
 echo "Machines: $MAIN, $NODE ($IMAGE); first install: ${FROM/none/the build under test}"
 
 # ---------------------------------------------------------------- machines
@@ -222,7 +222,7 @@ retry 60 answers site.fresh.test fresh-site-ok || fail "site.fresh.test doesn't 
 ok "the static site answers through the proxy"
 
 # ctr MACHINE NAME: the running container of service fresh.production.NAME.
-ctr() { vm "$1" docker ps --filter label=dev.passify.project=fresh --filter "label=dev.passify.name=$2" --format '{{.Names}}' | head -1; }
+ctr() { vm "$1" docker ps --filter label=dev.passify.project=fresh --filter "label=dev.passify.name=$2" --format '{{.Names}}' | sed -n 1p; }
 # psql runs SQL in the database container on the machine it runs on.
 psql() {
   local on="$1" sql="$2" c
