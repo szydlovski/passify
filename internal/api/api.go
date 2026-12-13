@@ -30,6 +30,7 @@ import (
 	"passify/internal/proxy"
 	"passify/internal/secret"
 	"passify/internal/spec"
+	"passify/internal/stack"
 	"passify/internal/store"
 	"passify/internal/traffic"
 	"passify/internal/wildcard"
@@ -643,6 +644,10 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		// receive a folder: no other source is needed, and the answer
 		// carries a single-use upload URL that deploys it.
 		Upload json.RawMessage `json:"upload"`
+		// IgnoreStackFile creates a Git service by hand even though its
+		// repository has a passify.json (which is otherwise refused: the
+		// environment should follow the file).
+		IgnoreStackFile bool `json:"ignoreStackFile"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
@@ -697,6 +702,16 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 	}
 	if envID == "" {
 		return errf(404, "not_found", "", "environment %q not found in %s", envName, p.Name)
+	}
+	if err := s.checkEnvLock(r.Context(), envID, p.Name+"."+envName); err != nil {
+		return err
+	}
+	if g := body.Spec.Git; !body.IgnoreStackFile && g != nil && s.repoStackFile(r.Context(), g) {
+		repo := stack.NormRepo(g.Repo)
+		return errf(409, "repo_has_stack_file",
+			fmt.Sprintf(`follow the file instead: stack.link {"repo":%q,"branch":%q} on %s.%s, then stack.plan and stack.apply (CLI: passify link, then passify up; panel: Follow passify.json). To create this one service by hand anyway, resend with "ignoreStackFile": true`,
+				repo, g.Branch, p.Name, envName),
+			"%s has a passify.json, so %s.%s should follow it instead of getting services one by one", repo, p.Name, envName)
 	}
 	keepSecrets(nil, body.Spec)
 	if err := validSpec(body.Spec, body.Name); err != nil {
@@ -985,6 +1000,9 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	}
 	if body.Spec == nil {
 		return errf(400, "bad_request", "", "spec is required")
+	}
+	if err := s.checkServiceLock(r.Context(), v, "change its settings in the file", false); err != nil {
+		return err
 	}
 	body.Spec.Upgrade()
 	if body.Spec.Kind != v.Spec.Kind {
@@ -1302,6 +1320,9 @@ func (s *Server) lifecycle(kind string) func(http.ResponseWriter, *http.Request)
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 	v, err := s.loadService(r.Context(), r.PathValue("id"))
 	if err != nil {
+		return err
+	}
+	if err := s.checkServiceLock(r.Context(), v, "to delete it, take it out of the file and apply, then delete it here", true); err != nil {
 		return err
 	}
 	purge := r.URL.Query().Get("purge") == "1"

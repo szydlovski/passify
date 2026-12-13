@@ -268,19 +268,55 @@ function ExportSheet({ project, env, onClose }: { project: string; env: string; 
   );
 }
 
-/** FromRepoNotice tells a service's settings which fields come from the stack file. */
-export function FromRepoNotice({ s }: { s: Service }) {
+/** fileLock says whether an environment is managed by its stack file:
+ * linked to a repository's (or an uploaded folder's) passify.json, not a
+ * preview. The server refuses edits to its services from anywhere else. */
+export function fileLock(env?: Environment): Stack | null {
+  if (!env?.stack?.repo || env.preview) return null;
+  return env.stack;
+}
+
+/** useFileLock: the lock on a service's environment, and whether the file names the service. */
+export function useFileLock(s: Service) {
   const data = useQuery({ queryKey: ["project", s.project], queryFn: () => api.project(s.project) }).data;
-  const env = data?.project.environments.find((e) => e.name === s.environment);
-  const fields = env?.stack?.managed?.[s.name];
-  if (!env?.stack || !fields?.length) return null;
+  const st = fileLock(data?.project.environments.find((e) => e.name === s.environment));
+  if (!st) return null;
+  const named = !st.syncedAt || !!st.managed?.[s.name];
+  return { stack: st, named, fields: st.managed?.[s.name] ?? [] };
+}
+
+export function fileWhere(st: Stack) {
+  return st.repo.startsWith("upload:") ? `${st.path || "passify.json"} (uploaded with passify up)` : `${st.path || "passify.json"} in ${stackSource(st)}`;
+}
+
+/** ManagedBadge marks an environment that its passify.json manages. */
+export function ManagedBadge({ env }: { env?: Environment }) {
+  const st = fileLock(env);
+  if (!st) return null;
+  return (
+    <span className="pill info" title={`Managed by ${fileWhere(st)}: its services change in the file`}>
+      <Icon name="file" size={12} /> passify.json
+    </span>
+  );
+}
+
+/** FromRepoNotice tells a service's settings that the stack file manages them. */
+export function FromRepoNotice({ s }: { s: Service }) {
+  const lock = useFileLock(s);
+  if (!lock) return null;
+  const how = lock.stack.repo.startsWith("upload:") ? "edit the file and run passify up again" : "commit the change and push";
   return (
     <div className="stack-from">
-      <span className="pill info" style={{ height: 20 }}>from repo</span>
+      <span className="pill info" style={{ height: 20 }}>passify.json</span>
       <span className="muted">
-        {fieldList(fields)} {fields.length === 1 ? "comes" : "come"} from <span className="mono">{env.stack.path || "passify.json"}</span>.
-        Edits to {fields.length === 1 ? "it" : "them"} here are replaced the next time the file is applied; variables it doesn't name stay.
-        {" "}<Link to={`/p/${s.project}/${s.environment}`}>Stack file</Link>
+        {lock.named ? (
+          <>Managed by <span className="mono">{fileWhere(lock.stack)}</span>, so settings are read-only here: change them in the file ({how}).
+            {lock.fields.length > 0 && <> The file sets {fieldList(lock.fields)}.</>}</>
+        ) : (
+          <>{s.environment} is managed by <span className="mono">{fileWhere(lock.stack)}</span>, which doesn't name {s.name}. Add it to the file to change it, or delete it.</>
+        )}
+        {" "}Deploys, restarts, rollbacks, logs, backups and project variables work as usual.
+        {" "}<Link to={`/p/${s.project}/${s.environment}?tab=settings`}>Stack file</Link>
       </span>
     </div>
   );

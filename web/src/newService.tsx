@@ -221,7 +221,8 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
           inputs[h.name] = h.description ?? "";
         }
       }
-      const res = await api.createService({ project, environment, name, spec: sp, deploy: true, inputs });
+      // Past the passify.json notice, creating this one service is a choice.
+      const res = await api.createService({ project, environment, name, spec: sp, deploy: true, inputs, ignoreStackFile: !!det?.stack });
       qc.invalidateQueries();
       onClose();
       onCreated(res.service);
@@ -303,12 +304,15 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
               </span>
             </label>
           ) : null}
-          {det?.stack && src === "github" && (
+          {det?.stack && (src === "github" || src === "static" || src === "worker") && (
             <div className="notice">
               <div className="notice-title">This repository describes its services in passify.json</div>
               <span className="muted" style={{ fontSize: 13 }}>
-                Follow the file instead and {environment} gets every service it names, kept in step on each push.{" "}
-                <button type="button" className="link-btn" onClick={async () => {
+                Follow it and {environment} gets every service the file names, kept in step on each push. The file then manages {environment}: its services change in the file, not here.
+                {" "}Create and deploy makes just this one service by hand instead.
+              </span>
+              <div>
+                <button type="button" className="btn primary sm" onClick={async () => {
                   try {
                     await api.linkStack(project, environment, { repo: det.repo, branch: det.branch });
                     await qc.invalidateQueries({ queryKey: ["project", project] });
@@ -318,7 +322,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
                     toast({ ...describeError(e), bad: true });
                   }
                 }}>Follow passify.json</button>
-              </span>
+              </div>
             </div>
           )}
           {det?.static && src === "github" && (

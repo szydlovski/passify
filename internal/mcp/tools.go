@@ -26,6 +26,7 @@ Before the first change of a kind you haven't made yet, read the guide: find_ope
 Address a service by id or as project.environment.name, e.g. acme.production.api.
 Secrets never go through the conversation: create_service and update_spec take generate ({SESSION_SECRET: "base64:32", SIGNING_KEY: "ed25519"}) and Passify makes them on the server; values a person must supply are required inputs (variables require), which they fill in on the project's Variables tab. Never ask anyone to paste a secret into the chat.
 Change a service with update_spec patch (only what changes) and look at the plan before apply=true. get_service lists the references a service provides, e.g. ${{db.url}}.
+An environment overview lists under managedByFile follows its passify.json: change its services in that file and push (create_service, update_spec, rename and delete are refused there); deploy, restart, rollback, logs, backups and variables work as usual.
 Deploy local files with deploy upload=true and the shell command it returns; never put file contents in a tool call.
 Updating Passify itself (system.update) restarts it: ask the person first, naming the version. Deleting a service, or purging data, also needs their yes.`
 

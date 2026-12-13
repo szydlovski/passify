@@ -1,5 +1,5 @@
 import { HealthStrip, ObserveTab, routed } from "../observe";
-import { FromRepoNotice } from "../stack";
+import { FromRepoNotice, useFileLock } from "../stack";
 import { ServiceBackups, useBackups } from "../serviceBackups";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
@@ -149,7 +149,11 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   }, [s.revision]);
 
   const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
-  const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false, dirty };
+  // An environment managed by its passify.json changes in the file: the
+  // settings show read-only (the server refuses edits anyway).
+  const lock = useFileLock(s);
+  const locked = !!lock;
+  const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
   const shared = !!s.spec?.database?.shared;
@@ -265,7 +269,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "logs" && <LogsTab s={s} />}
         {activeTab === "observe" && <ObserveTab s={s} />}
         {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
-        {tab === "variables" && <VariablesTab s={s} e={edit} />}
+        {tab === "variables" && <fieldset className="lock-set" disabled={locked}><VariablesTab s={s} e={edit} /></fieldset>}
         {activeTab === "settings" && (
           <div className="section-layout svc-settings">
             <nav className="section-nav" aria-label="Settings sections">
@@ -276,14 +280,16 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
               ))}
             </nav>
             <div className="section-body">
-              {section === "general" && <SettingsTab s={s} e={edit} />}
-              {section === "domains" && <DomainsTab s={s} e={edit} />}
-              {section === "cron" && <CronTab s={s} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
-              {section === "volumes" && <VolumesTab s={s} e={edit} />}
-              {section === "databases" && <DatabasesTab s={s} e={edit} />}
+              <fieldset className="lock-set" disabled={locked}>
+                {section === "general" && <SettingsTab s={s} e={edit} />}
+                {section === "domains" && <DomainsTab s={s} e={edit} />}
+                {section === "volumes" && <VolumesTab s={s} e={edit} />}
+                {section === "databases" && <DatabasesTab s={s} e={edit} />}
+                {section === "compose" && <ComposeTab s={s} e={edit} />}
+              </fieldset>
+              {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
               {section === "backups" && <ServiceBackups s={s} />}
-              {section === "compose" && <ComposeTab s={s} e={edit} />}
-              {section === "advanced" && <AdvancedTab s={s} e={edit} />}
+              {section === "advanced" && <AdvancedTab s={s} e={edit} lock={lock} />}
             </div>
           </div>
         )}
@@ -308,12 +314,17 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   );
 }
 
-function AdvancedTab({ s, e }: { s: Service; e: Edit }) {
+function AdvancedTab({ s, e, lock }: { s: Service; e: Edit; lock: ReturnType<typeof useFileLock> }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 860 }}>
-      <RenameCard s={s} />
-      <JsonCard e={e} />
-      <DangerZone s={s} />
+      <fieldset className="lock-set" disabled={!!lock} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <RenameCard s={s} />
+        <JsonCard e={e} />
+      </fieldset>
+      {/* A service the file doesn't name can still be deleted; one it names leaves the file first. */}
+      <fieldset className="lock-set" disabled={!!lock?.named}>
+        <DangerZone s={s} />
+      </fieldset>
     </div>
   );
 }

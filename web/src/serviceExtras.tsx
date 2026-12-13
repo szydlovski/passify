@@ -41,7 +41,7 @@ export function describeSchedule(expr: string): string {
   return "";
 }
 
-export function CronTab({ s, value, onChange }: { s: Service; value: CronJob[]; onChange: (v: CronJob[] | undefined) => void }) {
+export function CronTab({ s, value, onChange, locked }: { s: Service; value: CronJob[]; onChange: (v: CronJob[] | undefined) => void; locked?: boolean }) {
   const jobs = useQuery({ queryKey: ["service", s.id, "jobs"], queryFn: () => api.jobs(s.id), refetchInterval: 30_000 });
   const [open, setOpen] = useState<string | null>(null);
   const set = (i: number, patch: Partial<CronJob>) => onChange(value.map((j, k) => (k === i ? { ...j, ...patch } : j)));
@@ -58,7 +58,7 @@ export function CronTab({ s, value, onChange }: { s: Service; value: CronJob[]; 
  Saving a schedule applies it without restarting anything.
       </div>
       {value.length === 0 && (
-        <Empty title="No cron jobs" action={<button type="button" className="btn primary" onClick={add}>Add a cron job</button>}>
+        <Empty title="No cron jobs" action={locked ? undefined : <button type="button" className="btn primary" onClick={add}>Add a cron job</button>}>
           Nightly cleanups, reports, syncs: a command from this service's image on a schedule.
         </Empty>
       )}
@@ -68,6 +68,7 @@ export function CronTab({ s, value, onChange }: { s: Service; value: CronJob[]; 
         const last = v?.last ?? [];
         return (
           <div key={i} className="card card-pad">
+            <fieldset className="lock-set" disabled={locked}>
             <div className="row" style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
               <label className="field" style={{ flex: "1 1 140px" }}><span>Name</span>
                 <input className="input mono" value={j.name} onChange={(e) => set(i, { name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} /></label>
@@ -81,8 +82,9 @@ export function CronTab({ s, value, onChange }: { s: Service; value: CronJob[]; 
             </div>
             <label className="field"><span>Command</span>
               <input className="input mono" value={j.command} placeholder="node scripts/cleanup.js" onChange={(e) => set(i, { command: e.target.value })} /></label>
+            </fieldset>
             <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-              <label className="check"><input type="checkbox" checked={!!j.paused} onChange={(e) => set(i, { paused: e.target.checked || undefined })} /> Paused</label>
+              <label className="check"><input type="checkbox" disabled={locked} checked={!!j.paused} onChange={(e) => set(i, { paused: e.target.checked || undefined })} /> Paused</label>
               <span className="muted" style={{ fontSize: 12, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                 {!v ? "Not saved yet" : !v.deployed ? "Saved, not deployed yet" : v.running ? <><span className="spinner" /> Running now</> :
                   v.paused ? "Paused" : v.next ? <>Next {new Date(v.next).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}</> : ""}
@@ -111,7 +113,7 @@ export function CronTab({ s, value, onChange }: { s: Service; value: CronJob[]; 
           </div>
         );
       })}
-      {value.length > 0 && <div><button type="button" className="btn sm" onClick={add}><Icon name="plus" size={13} /> Add a cron job</button></div>}
+      {value.length > 0 && !locked && <div><button type="button" className="btn sm" onClick={add}><Icon name="plus" size={13} /> Add a cron job</button></div>}
       <datalist id="cron-presets">{SCHEDULES.map(([x, w]) => <option key={x} value={x}>{w}</option>)}</datalist>
     </div>
   );

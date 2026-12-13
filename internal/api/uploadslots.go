@@ -97,6 +97,9 @@ func (s *Server) createUploadURL(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkServiceLock(r.Context(), v, "change its source in the file (passify up sends a folder together with its passify.json)", false); err != nil {
+		return err
+	}
 	var body struct {
 		Context *string `json:"context"`
 		Output  *string `json:"output"`

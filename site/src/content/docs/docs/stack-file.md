@@ -3,7 +3,7 @@ title: Stack file (passify.json)
 description: Describe a project's services in the repository.
 ---
 
-A repository can describe its services in `passify.json` at its root. Each service is a [spec](/docs/spec/) in the API's shape. The file sets only the fields it names, so what you add in the panel (a custom domain, a variable holding a secret) stays. Variables merge by name.
+A repository can describe its services in `passify.json` at its root. Each service is a [spec](/docs/spec/) in the API's shape. The file sets the fields it names; fields it leaves out keep what the service had, and variables merge by name. Secrets live in the project's variables, never in the file.
 
 ```json
 {
@@ -37,7 +37,16 @@ On an environment's **Services** tab, **follow** a repository's `passify.json`, 
 
 With auto apply on, a push that changes the file applies it and deploys what changed. A pull request that edits the file gets a [preview](/docs/previews/) with the edit.
 
-A service's settings show which fields come from the file. Editing those in the panel lasts until the next apply.
+### The file manages the environment
+
+While an environment follows a `passify.json`, the file is the only place its services change. The panel shows their settings read-only, and the panel, the [MCP server](/docs/mcp/) and the [CLI](/docs/cli/) refuse to create, edit, rename or delete them (error `managed_by_file`, pointing at the file). Everything that isn't configuration still works: deploys, restarts, stops, rollbacks, logs, the terminal, backups, cron runs, and the project's variables, where input values live.
+
+- Services the environment had before it followed the file, and that the file doesn't name, are marked **not in passify.json**. Add them to the file to manage them, or delete them.
+- To delete a service the file names, take it out of the file, apply, then delete it.
+- Pull request previews aren't locked: they are throwaway copies.
+- To edit by hand again, open the stack file settings (project **Settings** tab) and **Stop following**.
+
+Creating a service from a GitHub repository that has a `passify.json` offers to follow the file instead. Through the API, MCP or CLI that create is refused with `repo_has_stack_file` unless it says `ignoreStackFile: true`.
 
 ## Export
 

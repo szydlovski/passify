@@ -12,7 +12,7 @@ import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
 import { NeededInputs, ProjectVariables } from "../variables";
 import { ProjectBackups } from "../serviceBackups";
-import { StackBar, TemplateDialog } from "../stack";
+import { fileLock, fileWhere, ManagedBadge, StackBar, TemplateDialog } from "../stack";
 import { ProjectObserve } from "../observe";
 
 export function versionOf(s: Service): string {
@@ -73,6 +73,7 @@ export function ProjectPage() {
   const envActivity = (activity.data ?? []).filter((a) => a.environment === envName);
   const tabTo = (t: string) => (t === "services" ? "" : `?tab=${t}`);
   const current = p.environments.find((e) => e.name === envName);
+  const lock = fileLock(current);
   // Previews live under their own tab; the switcher shows one only while it's open.
   const envTabs = p.environments.filter((e) => !e.preview || e.name === envName);
   const previewCount = p.environments.filter((e) => e.preview).length;
@@ -112,6 +113,7 @@ export function ProjectPage() {
               <Icon name="plus" size={14} />
             </button>
           </div>
+          <ManagedBadge env={current} />
           {current && p.environments.length > 1 && !p.environments.some((e) => e.baseEnvironmentId === current.id && e.preview) && (
             <Menu label="Environment actions" align="left" items={[
               { label: `New environment from ${envName}…`, onSelect: () => setAddingEnv(true) },
@@ -122,7 +124,8 @@ export function ProjectPage() {
           </div>
         </div>
         <div className="actions">
-          <button type="button" className="btn primary" onClick={() => setCreating(true)}>
+          <button type="button" className="btn primary" disabled={!!lock} onClick={() => setCreating(true)}
+            title={lock ? `${envName} is managed by ${fileWhere(lock)}: add services in the file` : undefined}>
             New service
           </button>
         </div>
@@ -174,9 +177,9 @@ export function ProjectPage() {
           {all.length === 0 ? (
             <Empty
               title={`No services in ${envName} yet`}
-              action={<button type="button" className="btn primary" onClick={() => setCreating(true)}>New service</button>}
+              action={lock ? undefined : <button type="button" className="btn primary" onClick={() => setCreating(true)}>New service</button>}
             >
-              Deploy an app from GitHub, a Docker image, a Compose stack or a database.
+              {lock ? <>{envName} is managed by <span className="mono">{fileWhere(lock)}</span>: apply the file to create its services.</> : "Deploy an app from GitHub, a Docker image, a Compose stack or a database."}
             </Empty>
           ) : (
             <div className="card table-wrap">
@@ -194,7 +197,7 @@ export function ProjectPage() {
                             <span className="svc-badge">{kindBadge(s)}</span>
                             <div>
                               <Link to={to} className="svc-name">{s.name}</Link>
-                              <div className="svc-sub">{sourceLine(s)}</div>
+                              <div className="svc-sub">{sourceLine(s)}{lock?.syncedAt && !lock.managed?.[s.name] && <span className="faint" title="passify.json doesn't name it: add it to the file to change it, or delete it"> · not in passify.json</span>}</div>
                             </div>
                           </div>
                         </td>

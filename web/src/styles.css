@@ -968,3 +968,7 @@ img.brand-mark { object-fit: cover; }
 .update-link.available { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .update-link-go { font-weight: 600; white-space: nowrap; color: var(--accent); }
 .update-link.available .update-link-go { color: var(--warn-text); }
+
+/* A fieldset that only disables what's inside (settings managed by passify.json). */
+.lock-set { border: 0; padding: 0; margin: 0; min-width: 0; }
+.lock-set:disabled :is(.input, .textarea, select) { opacity: 0.7; cursor: not-allowed; }

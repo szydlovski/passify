@@ -561,6 +561,13 @@ func (s *Server) transferVars(w http.ResponseWriter, r *http.Request) error {
 	if len(res.Skipped) == 0 {
 		res.Skipped = nil
 	}
+	for _, b := range []*varBag{to, from} {
+		if b.dirty && b.svc != nil {
+			if err := s.checkServiceLock(ctx, *b.svc, "change its variables in the file, or use project variables (${{env.NAME}}), which still change here", false); err != nil {
+				return err
+			}
+		}
+	}
 	// The target first: a move never loses a value if the second write fails.
 	if err := s.saveBag(ctx, to, who); err != nil {
 		return err

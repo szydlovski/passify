@@ -195,6 +195,9 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return errf(404, "not_found", "", "environment %q not found in %s", envName, p.Name)
 	}
+	if err := s.checkEnvLock(ctx, env.ID, p.Name+"."+env.Name); err != nil {
+		return err
+	}
 	src := stackSource{Path: stack.FileName}
 	if body.Repo != "" {
 		src.Repo, src.Branch = stack.NormRepo(body.Repo), firstNonEmpty(body.Branch, "main")

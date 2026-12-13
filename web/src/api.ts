@@ -467,7 +467,7 @@ export const api = {
   runJob: (id: string, job: string) => call<Operation>("POST", `/services/${id}/jobs/${encodeURIComponent(job)}/run`, undefined, true),
   ports: () => call<PortsView>("GET", "/system/ports"),
   setPorts: (body: { ipv4: PortRange[] }) => call<PortsView>("PUT", "/system/ports", body),
-  createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean; inputs?: Record<string, string> }) =>
+  createService: (body: { project: string; environment: string; name: string; spec: Spec; deploy: boolean; inputs?: Record<string, string>; ignoreStackFile?: boolean }) =>
     call<{ service: Service; operation?: Operation; missingInputs?: string[] }>("POST", "/services", body, true),
   createUploadService: (body: { project: string; environment: string; name: string; spec: Spec; upload: true }) =>
     call<{ service: Service; upload: UploadSlot }>("POST", "/services", { ...body, deploy: false }, true),

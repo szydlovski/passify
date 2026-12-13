@@ -87,14 +87,24 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 			continue
 		}
 		var envs []string
+		managed := map[string]string{}
 		if es, ok := p["environments"].([]any); ok {
 			for _, e := range es {
 				if em, ok := e.(map[string]any); ok {
 					envs = append(envs, str(em, "name"))
+					if st, ok := em["stack"].(map[string]any); ok && em["preview"] == nil {
+						managed[str(em, "name")] = stackWhere(st)
+					}
 				}
 			}
 		}
-		ps = append(ps, map[string]any{"name": p["name"], "environments": envs})
+		pm := map[string]any{"name": p["name"], "environments": envs}
+		if len(managed) > 0 {
+			// These environments are managed by their passify.json: their
+			// services change in the file, not through update_spec.
+			pm["managedByFile"] = managed
+		}
+		ps = append(ps, pm)
 		var vars struct {
 			Needed []map[string]any `json:"needed"`
 		}
@@ -400,4 +410,20 @@ func (t *tools) unprotected(ctx context.Context, svcs []map[string]any) []string
 		}
 	}
 	return out
+}
+
+// stackWhere names the stack file an environment follows.
+func stackWhere(st map[string]any) string {
+	path := str(st, "path")
+	if path == "" {
+		path = "passify.json"
+	}
+	repo := str(st, "repo")
+	if strings.HasPrefix(repo, "upload:") {
+		return path + " (uploaded with passify up)"
+	}
+	if b := str(st, "branch"); b != "" {
+		repo += "@" + b
+	}
+	return path + " in " + repo
 }
