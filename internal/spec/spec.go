@@ -296,7 +296,10 @@ type DB struct {
 const (
 	SharedPostgresVersion = "17-alpine"
 	SharedConnections     = 20
-	SharedPostgresHost    = "shared-postgres.internal"
+	// MaxSharedConnections keeps one login to a quarter of the shared
+	// server's 400 connections, so one busy app can't shut the others out.
+	MaxSharedConnections = 100
+	SharedPostgresHost   = "shared-postgres.internal"
 )
 
 // SharedName is the database and login a shared database gets on the
@@ -656,8 +659,8 @@ func (s *Service) Validate() error {
 			if len(d.Databases) > 0 {
 				add("database.shared: a shared database has one database; create another shared database for another app")
 			}
-			if d.Connections < 0 || d.Connections > 500 {
-				add("database.connections: between 1 and 500")
+			if d.Connections < 0 || d.Connections > MaxSharedConnections {
+				add("database.connections: between 1 and %d", MaxSharedConnections)
 			}
 			if s.Server != "" {
 				add("database.shared: shared databases live on the main server; leave server empty")

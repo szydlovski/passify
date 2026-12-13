@@ -203,6 +203,7 @@ func (e *Engine) deployShared(ctx context.Context, rep *ops.Reporter, s store.Se
 	if n <= 0 {
 		n = spec.SharedConnections
 	}
+	n = min(n, spec.MaxSharedConnections) // a spec saved before the limit
 	if _, err := e.sharedSQL(ctx, sharedEnsure, map[string]string{"u": d.User, "pw": d.Password, "d": d.Database, "n": strconv.Itoa(n)}); err != nil {
 		return err
 	}
