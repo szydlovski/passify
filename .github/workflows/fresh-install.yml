@@ -14,7 +14,7 @@ on:
         required: false
         default: ""
   push:
-    branches: [dev]
+    branches: [dev, claude/project-thread-urgipx]
     paths:
       - scripts/install.sh
       - scripts/e2e-fresh/**

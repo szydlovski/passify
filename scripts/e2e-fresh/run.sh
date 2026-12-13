@@ -14,7 +14,8 @@
 #      as that version, nothing went down and the row is still there.
 #   5. Add "node2" (servers.add) and run this build's install.sh --agent
 #      on it; wait for the WireGuard mesh (kernel mode) to connect.
-#   6. `passify move` the app to node2: it must still answer through the
+#   6. Move the app to node2 (its passify.json names the server; the
+#      environment follows the file): it must still answer through the
 #      main server's proxy and reach the database on main by name.
 #
 # Usage: scripts/e2e-fresh/run.sh <passifyd-linux-amd64> <passify CLI>
@@ -28,6 +29,8 @@
 #   E2E_NAME       machine name prefix (default pfe-<random>)
 #   E2E_PREP       a script run as root in each machine before installing
 #                  (e.g. proxy settings in a sandbox); optional
+#   E2E_DOCKER_MIRROR  a Docker Hub mirror for the machines' Docker (e.g.
+#                  https://mirror.gcr.io) when Hub's pull limit bites
 #   E2E_WG_MODE    WireGuard mode the mesh must use (default kernel; "any")
 #   KEEP=1         leave the machines running afterwards (always on failure
 #                  when KEEP=fail)
@@ -102,6 +105,9 @@ launch() {
     -c security.nesting=true \
     -c security.syscalls.intercept.mknod=true \
     -c security.syscalls.intercept.setxattr=true
+  # /dev/net/tun, as on any VPS: WireGuard falls back to it (userspace)
+  # where the kernel module is missing.
+  "$INCUS" config device add "$m" tun unix-char path=/dev/net/tun -q >/dev/null
 }
 
 # boot waits for systemd and an IPv4 address, then runs E2E_PREP.
@@ -115,6 +121,9 @@ boot() {
     retry 60 sh -c "$INCUS exec $m -- ip -4 -o addr show eth0 | grep -q inet" || fail "$m got no IPv4 address"
   fi
   vm "$m" sh -c '! command -v docker' || fail "$m already has Docker: not a clean machine"
+  if [ -n "${E2E_DOCKER_MIRROR:-}" ]; then
+    vm "$m" sh -c "mkdir -p /etc/docker && printf '{\"registry-mirrors\": [\"%s\"]}\n' '$E2E_DOCKER_MIRROR' > /etc/docker/daemon.json"
+  fi
   if [ -n "${E2E_PREP:-}" ]; then
     "$INCUS" file push "$E2E_PREP" "$m/root/e2e-prep.sh" -q
     vm "$m" bash /root/e2e-prep.sh
@@ -189,7 +198,7 @@ cat > "$STACK/passify.json" <<'JSON'
   "services": {
     "db": { "database": { "engine": "postgres", "version": "17" } },
     "web": {
-      "build": { "builder": "dockerfile", "context": "web" },
+      "build": { "builder": "dockerfile", "context": "web", "dockerfile": "web/Dockerfile" },
       "env": { "DATABASE_URL": "${{db.url}}" },
       "domains": [{ "host": "web.fresh.test", "port": 80, "https": false }]
     },
@@ -266,8 +275,15 @@ ok "node2 online, mesh connected (main: $MAIN_MODE, node2: $MODE)"
 [ "$(vm "$NODE" /opt/passify/passifyd --version)" = "$CANDIDATE" ] || fail "the agent isn't $CANDIDATE"
 ok "the agent runs $CANDIDATE, as main does"
 
-step "Moving the app to node2"
-p move fresh.production.web node2
+# The environment follows the uploaded passify.json, so the move goes
+# through the file (passify move is refused there: managed_by_file).
+step "Moving the app to node2 (\"server\": \"node2\" in passify.json, passify up)"
+python3 - "$STACK/passify.json" <<'PY'
+import json, sys
+f = sys.argv[1]; j = json.load(open(f)); j["services"]["web"]["server"] = "node2"
+json.dump(j, open(f, "w"), indent=2)
+PY
+p up "$STACK" --project fresh --env production
 WEB="$(ctr "$NODE" web)"
 [ -n "$WEB" ] || fail "no web container on node2"
 [ -z "$(ctr "$MAIN" web)" ] || fail "web still runs on main after the move"
