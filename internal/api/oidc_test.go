@@ -69,6 +69,25 @@ func TestOIDCFlow(t *testing.T) {
 	if rec := callback("forged"); !strings.Contains(rec.Header().Get("Location"), "signin_error") {
 		t.Fatalf("forged state accepted: %v", rec.Header())
 	}
+	// A flow cookie rewritten to carry another state (its signature kept)
+	// is refused too: only cookies Passify signed start a session.
+	v64, sig, _ := strings.Cut(flow.Value, ".")
+	rawFlow, _ := base64.RawURLEncoding.DecodeString(v64)
+	var fl oidcFlow
+	if err := json.Unmarshal(rawFlow, &fl); err != nil || fl.State != q.Get("state") {
+		t.Fatalf("flow cookie %s: %v", rawFlow, err)
+	}
+	fl.State = "chosen-by-attacker"
+	rewritten, _ := json.Marshal(fl)
+	for _, bad := range []string{base64.RawURLEncoding.EncodeToString(rewritten) + "." + sig, v64 + ".", v64} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "http://panel.test/api/v1/auth/oidc/callback?code=c1&state=chosen-by-attacker&iss="+url.QueryEscape(issuer), nil)
+		req.AddCookie(&http.Cookie{Name: flow.Name, Value: bad})
+		s.wrap(s.oidcCallback).ServeHTTP(rec, req)
+		if !strings.Contains(rec.Header().Get("Location"), "signin_error") {
+			t.Fatalf("a rewritten flow cookie %q was accepted: %d %v", bad, rec.Code, rec.Header())
+		}
+	}
 	rec = callback(q.Get("state"))
 	if rec.Code != 303 || rec.Header().Get("Location") != "/" {
 		t.Fatalf("callback: %d %v", rec.Code, rec.Header())

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -65,10 +66,13 @@ func TestServersLifecycle(t *testing.T) {
 		t.Errorf("garbled report: %d", rec.Code)
 	}
 	now := time.Now()
-	sample := json.RawMessage(`{"cpu":{"percent":12}}`)
+	sample := func(ts time.Time, cpu int) agent.Sample {
+		return agent.Sample{Res: 15, TS: ts.Unix(), Data: json.RawMessage(fmt.Sprintf(`{"t":%d,"cpu":%d}`, ts.Unix(), cpu))}
+	}
+	odd := sample(now, 99)
+	odd.Res = 7
 	code, _, ver := report(added.Token, agent.Report{Info: agent.Info{Hostname: "node2-host", Version: "1.4.0"},
-		Samples: []agent.Sample{{Res: 15, TS: now.Add(-15 * time.Second).Unix(), Data: sample}, {Res: 7, TS: now.Unix(), Data: sample},
-			{Res: 15, TS: now.Add(time.Hour).Unix(), Data: sample}}})
+		Samples: []agent.Sample{sample(now.Add(-15*time.Second), 12), odd, sample(now.Add(time.Hour), 99)}})
 	if code != 204 || ver != "1.4.0" {
 		t.Fatalf("report without mesh: %d version %q", code, ver)
 	}
@@ -99,12 +103,16 @@ func TestServersLifecycle(t *testing.T) {
 
 	// Metrics: the samples within range were kept.
 	var m struct {
-		Range  string            `json:"range"`
-		Points []json.RawMessage `json:"points"`
+		Range  string `json:"range"`
+		Points []struct {
+			CPU float64 `json:"cpu"`
+		} `json:"points"`
 	}
 	f.want(200, "GET", "/api/v1/servers/"+id+"/metrics?range=1h", nil, &m)
-	if m.Range != "1h" {
-		t.Errorf("metrics %+v", m)
+	// Only the 15 s sample from the last hour was kept: not the one at a
+	// resolution Passify doesn't store, nor the one from the future.
+	if m.Range != "1h" || len(m.Points) != 1 || m.Points[0].CPU != 12 {
+		t.Errorf("metrics %+v, want the one sample at 12%% CPU", m)
 	}
 	f.want(200, "GET", "/api/v1/servers/local/metrics", nil, nil)
 	f.want(400, "GET", "/api/v1/servers/"+id+"/metrics?range=1y", nil, nil)
