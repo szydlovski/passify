@@ -246,13 +246,13 @@ func TestE2EDeployLifecycle(t *testing.T) {
 	d.wait(web.Operation, "succeeded")
 	eventually(t, "web.e2e.localhost", 200, "nginx")
 
-	// Isolation: the database is not on the shared edge network; the web
-	// app, which a domain routes to, is.
+	// Isolation: nothing joins the shared edge network; the proxy reaches
+	// the web app on its environment's network.
 	if onEdge(t, db.Service.ID) {
 		t.Error("the database joined the shared edge network")
 	}
-	if !onEdge(t, web.Service.ID) {
-		t.Error("the routed app is not on the edge network")
+	if onEdge(t, web.Service.ID) {
+		t.Error("the routed app joined the shared edge network")
 	}
 
 	// References resolve to the database in the same environment.

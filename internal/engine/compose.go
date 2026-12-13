@@ -145,11 +145,6 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := x.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
 		return err
 	}
-	if x.Remote() {
-		if err := x.ensureNetwork(ctx, EdgeNetwork); err != nil {
-			return err
-		}
-	}
 	// The stack reads .env next to its compose file, as with Dokploy.
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
@@ -313,14 +308,13 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 			o["extra_hosts"] = hosts
 		}
 		if svc.NetworkMode == "" {
-			nets := map[string]any{
-				// Other services of the environment reach this stack by name.
-				envNet: map[string]any{"aliases": StackAliases(s.Name, name, len(parsed.Services))},
-			}
+			// Other services of the environment reach this stack by name;
+			// the proxy, also on this network, by the routed service's alias.
+			aliases := StackAliases(s.Name, name, len(parsed.Services))
 			if targets[name] {
-				// Only what a domain routes to joins the shared edge network.
-				nets[EdgeNetwork] = map[string]any{"aliases": []string{composeAlias(s.ID, name)}}
+				aliases = append(aliases, composeAlias(s.ID, name))
 			}
+			nets := map[string]any{envNet: map[string]any{"aliases": aliases}}
 			if len(svc.Networks) == 0 {
 				// Naming any network drops the implicit default one, which
 				// the stack's own services use to find each other.
@@ -342,8 +336,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 	doc := map[string]any{
 		"services": services,
 		"networks": map[string]any{
-			EdgeNetwork: map[string]any{"external": true, "name": EdgeNetwork},
-			envNet:      map[string]any{"external": true, "name": envNet},
+			envNet: map[string]any{"external": true, "name": envNet},
 		},
 	}
 	b, _ := json.MarshalIndent(doc, "", "  ")

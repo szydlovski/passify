@@ -100,7 +100,9 @@ type shared struct {
 	// placed says which server a service's live container is on (server
 	// id; missing or "" is the main server).
 	placed map[string]string
-	views  map[string]*Engine
+	// edgeLeft: services on other servers already off that server's edge network.
+	edgeLeft map[string]string
+	views    map[string]*Engine
 	// stacks: for a compose stack on another server, compose service →
 	// container name, which the mesh relays to.
 	stacks map[string]map[string]string
