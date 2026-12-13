@@ -8,14 +8,14 @@ jobs:
     steps:
       - name: Probe
         run: |
-          {
+          set +e; {
           echo "## host"; uname -a; cat /etc/os-release | head -3; id; nproc; free -m; df -h / /var/lib 2>/dev/null
-          echo "## virt"; ls -l /dev/kvm 2>&1; egrep -c '(vmx|svm)' /proc/cpuinfo; systemd-detect-virt 2>&1 || true
-          echo "## tools"; for t in multipass lxd lxc virsh qemu-system-x86_64 snap docker sudo wg cloud-localds genisoimage; do printf '%s: ' $t; command -v $t || echo none; done
+          echo "## virt"; ls -l /dev/kvm 2>&1; grep -cE '(vmx|svm)' /proc/cpuinfo; lscpu | grep -iE 'hypervisor|virtualization'; systemd-detect-virt 2>&1 || true
+          echo "## tools"; for t in multipass lxd lxc virsh qemu-system-x86_64 snap docker sudo wg cloud-localds genisoimage unshare ip iptables nft systemd-nspawn incus; do printf '%s: ' $t; command -v $t || echo none; done
           sudo -n true 2>&1 && echo "sudo: passwordless" || echo "sudo: needs password"
           multipass version 2>&1 || true; multipass list 2>&1 || true
           groups; ls -l /var/snap/multipass/common/multipass_socket 2>&1 || true
-          docker info --format '{{.ServerVersion}} {{.NCPU}} {{.MemTotal}}' 2>&1
+          docker info --format "{{.ServerVersion}} {{.NCPU}} {{.MemTotal}} {{.CgroupVersion}} {{.Driver}}" 2>&1; lsmod | grep -E "wireguard|kvm"; modinfo wireguard 2>&1 | head -2; ls /sys/module | grep -E "wireguard|kvm"
           } | tee probe.txt
           { echo '```'; cat probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           while IFS= read -r l; do echo "::notice::$l"; done < probe.txt
