@@ -90,8 +90,9 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgFile := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv("FAKE_COMPOSE_CONFIG", cfgFile)
-	calls, _ := fakeDockerCLI(t, `cat "$FAKE_COMPOSE_CONFIG"`)
+	// docker compose runs without passifyd's environment: the path is
+	// spelled out.
+	calls, _ := fakeDockerCLI(t, `cat '`+cfgFile+`'`)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "compose.yml")
 	if err := os.WriteFile(file, []byte("services: {}\n"), 0o644); err != nil {
@@ -110,12 +111,12 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 		if err := os.WriteFile(cfgFile, []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := e.composeOverride(context.Background(), svc(false), file, 1, nil)
+		_, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "reaches the server itself") || !strings.Contains(err.Error(), risk) {
 			t.Errorf("%s deployed without host access: %v", cfg, err)
 		}
 		// With host access allowed on the service, the same file goes.
-		if _, err := e.composeOverride(context.Background(), svc(true), file, 1, nil); err != nil {
+		if _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil); err != nil {
 			t.Errorf("%s with host access: %v", cfg, err)
 		}
 	}
@@ -123,7 +124,7 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(`{"services":{"a":{"image":"nginx"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.composeOverride(context.Background(), svc(false), file, 1, nil); err != nil {
+	if _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil); err != nil {
 		t.Errorf("a plain file: %v", err)
 	}
 	if got := calls(); len(got) == 0 || !slices.Contains(got[0], "config") {
