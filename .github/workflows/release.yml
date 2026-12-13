@@ -21,6 +21,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # balto keeps Go's caches on disk; GitHub's cache only adds a
+          # ~2 GB download and (on tags) a 17+ min upload.
+          cache: false
 
       - uses: pnpm/action-setup@v4
         with:
