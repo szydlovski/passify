@@ -1,0 +1,79 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// The server instructions stay short (clients cut long ones off); the
+// details live here, one topic at a time.
+
+type guideIn struct {
+	Topic string `json:"topic,omitempty" jsonschema:"specs, addresses, databases, buckets, variables, uploads, changes, servers or operations; omit to list them"`
+}
+
+var guideTopics = map[string]string{
+	"specs": `Service kinds and their spec:
+- app: {kind:app, image:"nginx:1"} or {kind:app, git:{repo:"owner/name", branch?}, build?:{builder: dockerfile|railpack, command?, start?, context?, args?, secrets?}}. Git apps build with their Dockerfile, or with Railpack when there is none; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port.
+- static site: {kind:static, git:{repo}, static:{output?, spa?}}, built the same way, or build.builder "none" to publish the files as they are (as the panel's Drop page does). The proxy serves the files, no container; rolling back to a build still on the server is instant.
+- worker: an app without domains.
+- database: see the databases topic. bucket: see the buckets topic. compose: a compose stack from Git.
+App extras: env {NAME: value or reference}, domains [{host, port, paths?}], preDeploy (a sh -c command run once per deploy in the new image before it gets traffic, e.g. migrations), cron ([{name, schedule:"*/15 * * * *" or "@daily", command, timeout?}] in one-off containers of the deployed image), ports ([{port, public?, public6?}] raw TCP published on the server; public 0 lets Passify pick one), limits ({cpus:0.5, memory:512} MiB), stopGrace (seconds before a stopping container is killed, default 10), init:true (a tiny init as PID 1 that passes SIGTERM on, for node/python/shell apps that ignore it and are otherwise killed on every deploy), volumes, healthcheck. Cron and port changes apply without a restart.
+Several services can share a host on different paths (SPA on "/", API on "/api"); a host+path two services claim is refused.`,
+
+	"addresses": `Domains: spec.domains [{host, port, paths?}]. Passify creates DNS records when it manages the zone (domains tool shows each record's state) and gets certificates.
+Automatic addresses: when the instance has a platform domain (overview shows it), every routed domain also answers at <service>-<environment>-<project>.<platform domain>; a domain entry with no host ({port}; compose also {port, target}) gets only that automatic address, and a static site with no domains at all gets it by itself. Apps, workers, databases, buckets and compose stacks with no domains get no address. Without a platform domain there are no automatic addresses.
+The urls in overview and get_service list what a service answers at. ${{web.url}} gives another service a service's public address.`,
+
+	"databases": `A database is dedicated or shared:
+- dedicated {kind:database, database:{engine: postgres|mysql|mariadb|mongodb|redis, version}}: its own server and volume, any engine, extra databases (database.databases [{name}]), ports, limits, other servers.
+- shared {kind:database, database:{engine:"postgres", shared:true, connections?}}: a database and login of its own on the one Postgres server Passify runs for the instance. Cheap for small apps, but it shares that server's CPU, memory, version and restarts; no extra databases, ports, limits or other server; connections caps open connections (default 20).
+Passify generates passwords (and names the shared database and its login). Other services use ${{db.url}} (postgres://, mysql://, mongodb:// or redis://; also .user .password .name .host .port, and ${{db.<database>.url}} for an extra database); get_service on the database lists them under provides.
+Shared or dedicated is fixed once created: to switch, create the other kind and restore a backup into it.
+Backups: the backups tool turns on a daily dump per database (backups service=X enabled=true); overview flags databases and buckets with none.`,
+
+	"buckets": `A bucket ({kind:bucket, bucket:{name?, quota?, region?}}) is S3-compatible storage. Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
+Other services use ${{files.endpoint}}, ${{files.bucket}}, ${{files.accessKeyId}}, ${{files.secretAccessKey}}, ${{files.region}}, ${{files.publicEndpoint}}, ${{files.publicUrl}} (also the AWS_* and S3_* names, e.g. ${{files.AWS_SECRET_ACCESS_KEY}}). get_service on the bucket lists them under provides. A domain on port 3900 exposes the S3 API, on 3902 the files publicly.
+Back it up with the backups tool (it archives the bucket's volume).`,
+
+	"variables": `References: ${{env.NAME}} is a project variable of the service's environment; ${{db.url}}, ${{db.<database>.url}}, ${{svc.host}}, ${{web.url}}, ${{files.endpoint}}… point at other services of the same environment. They resolve at deploy time; get_service shows whether each resolves and what a service provides; create_service and update_spec plans report broken ones.
+Secrets never pass through the conversation:
+- Secrets nobody has to know (session keys, signing salts, JWT keys): generate on create_service or update_spec, e.g. generate: {CMS_SECRET: "base64:32", IMGPROXY_KEY: "hex:64", SIGNING_KEY: "ed25519"}. Passify stores them as project variables of the environment (an existing value is kept) and points env at them. Formats: token (default), hex, base64, alphanumeric, each with optional :length (8-512; bytes for base64). Key pairs: ed25519 (PEM, or ed25519:base64 for the raw seed and public key), p256 (ES256, PEM), rsa / rsa:3072 / rsa:4096 (PEM): NAME holds the private key and NAME_PUBLIC the public key. The variables tool's generate does the same per environment without touching a spec.
+- Values a person must supply (API keys from another dashboard): declare them with variables require: {NAME: "where it comes from"} and reference ${{env.NAME}}; the person fills them in on the project's Variables tab, and services that use them can't deploy until then. Never ask a person to paste a secret into the chat.
+Secret values are shown as "<hidden>"; leave "<hidden>" in a spec to keep the stored value. The variables tool also copies, moves, promotes or links values between environments and services without revealing them.`,
+
+	"uploads": `To deploy files from your machine or sandbox (a built site, a folder not in Git) use deploy upload=true (or create_service upload=true). It returns a single-use URL (15 min) and a shell command: fill in <folder> and run it. In a git checkout it sends what git would (tracked files, plus untracked ones .gitignore doesn't exclude); in an ignored build folder (dist/) or outside git, everything but .git and node_modules; never .env files. The upload answers with the deploy operation and warns if the archive held .env files or node_modules.
+The upload becomes the service's source (Git pushes stop redeploying it). For a built static site upload the output folder with output='.'. Never base64 files into a tool call.
+Where the passify CLI is installed and signed in, "passify deploy <service> --dir <folder>" (one existing service, honours .gitignore and .dockerignore) or "passify up <folder>" (a folder with passify.json) uploads, deploys and follows the log in one step.`,
+
+	"changes": `To change a service: update_spec with patch (a JSON merge patch: objects merge, null removes a key, arrays replace), e.g. patch: {env: {API_URL: "https://…", OLD: null}}; or spec with the whole spec from get_service. Without apply you get the plan: the diff, its effect (none, routes, restart, rebuild…) and warnings (broken references, data left behind on a server move). Then call again with apply=true, and deploy=true to roll it out.
+Deploy, restart, stop, start, rollback and delete return an operation id; pass wait=true or use get_operation to follow it. Over the hosted MCP one call waits at most 45 s, then returns progress: call get_operation with wait=true again.
+deploy is refused while an input the service references has no value.`,
+
+	"servers": `spec.server ("name" from servers.list; empty = the main server) runs any service (app, worker, database, bucket, static site, compose stack) on another server joined over the WireGuard mesh. The main server still builds images and serves every domain, and services in one environment reach each other by name across servers.
+Changing server starts the service fresh there and nothing is copied: volumes, database data and bucket files stay on the old server, and the update_spec plan lists them under warnings. Show those to the person before applying (to keep data: back up, move, restore). Shared Postgres databases can't move to other servers.`,
+
+	"operations": `Everything the other tools don't cover (environments, DNS providers, the Cloudflare tunnel, alerts, GitHub, updates, volumes, restores, servers…) is reachable with find_operations, then call_operation. Destructive operations need confirm=true after the person said yes.
+For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.
+Updating Passify itself (call_operation system.update with body {"release":"vX.Y.Z"}) restarts it: ask the person in the conversation first, naming the version, and call it only after they say yes.`,
+}
+
+func (t *tools) guide(_ context.Context, _ *sdk.CallToolRequest, in guideIn) (*sdk.CallToolResult, any, error) {
+	topic := strings.ToLower(strings.TrimSpace(in.Topic))
+	if g, ok := guideTopics[topic]; ok {
+		return text(g), nil, nil
+	}
+	names := make([]string, 0, len(guideTopics))
+	for k := range guideTopics {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	if topic != "" {
+		return nil, nil, fmt.Errorf("no topic %q; topics: %s", topic, strings.Join(names, ", "))
+	}
+	return text("Topics: " + strings.Join(names, ", ") + ". Call guide with one of them."), nil, nil
+}

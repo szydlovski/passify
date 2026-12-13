@@ -206,8 +206,9 @@ func (s *Server) putProjectVars(w http.ResponseWriter, r *http.Request) error {
 		Unset  map[string][]string          `json:"unset"`
 		// Generate fills random values Passify makes, never shown:
 		// {"production": {"KEY": "hex:64"}} (format token, hex, base64 or
-		// alphanumeric; length optional). Names that already have a value
-		// keep it.
+		// alphanumeric; length optional), or a key pair ("ed25519", "p256",
+		// "rsa"): KEY gets the private key, KEY_PUBLIC the public one.
+		// Names that already have a value keep it.
 		Generate map[string]map[string]string `json:"generate"`
 	}
 	if err := readJSON(r, &body); err != nil {
@@ -226,19 +227,20 @@ func (s *Server) putProjectVars(w http.ResponseWriter, r *http.Request) error {
 			if _, ok := cur[k]; ok {
 				continue
 			}
-			format, length, err := secret.ParseRecipe(recipe)
+			vals, err := secret.GenerateNamed(k, recipe)
 			if err != nil {
-				return errf(422, "invalid_format", "use format token, hex, base64 or alphanumeric, optionally with :length (8-512), e.g. hex:64", "%s: %s", k, err)
+				return errf(422, "invalid_format", secret.RecipeHelp, "%s: %s", k, err)
 			}
-			v, _ := secret.Generate(format, length)
 			if body.Values == nil {
 				body.Values = map[string]map[string]string{}
 			}
 			if body.Values[e] == nil {
 				body.Values[e] = map[string]string{}
 			}
-			if _, given := body.Values[e][k]; !given {
-				body.Values[e][k] = v
+			for name, v := range vals {
+				if _, given := body.Values[e][name]; !given {
+					body.Values[e][name] = v
+				}
 			}
 		}
 		if body.Values[e] == nil && len(names) > 0 {

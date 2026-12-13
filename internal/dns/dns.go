@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -287,7 +288,7 @@ func (m *Manager) AddConnection(ctx context.Context, providerName, name, token s
 	if c.Name == "" {
 		c.Name = zs[0].Name
 		if len(zs) > 1 {
-			c.Name += fmt.Sprintf(" +%d", len(zs)-1)
+			c.Name = fmt.Sprintf("Cloudflare (%d zones)", len(zs))
 		}
 	}
 	cs, err := m.connections(ctx)
@@ -560,7 +561,7 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 					if p != nil {
 						if msgs := dropTunnelCNAME(ctx, p, ref.zone.ID, h, tun.CNAME(), tag); len(msgs) > 0 {
 							for _, msg := range msgs {
-								changes = append(changes, Change{Host: h, ServiceID: w.ServiceID, Message: msg + " (" + ref.conn.Name + ")", Warning: true})
+								changes = append(changes, Change{Host: h, ServiceID: w.ServiceID, Message: msg + connNote(ref.zone.Name, ref.conn.Name), Warning: true})
 							}
 						}
 					}
@@ -586,7 +587,7 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 			st.Message = strings.Join(msgs, "; ")
 			for _, msg := range msgs {
 				if state != "ok" {
-					changes = append(changes, Change{Host: h, ServiceID: w.ServiceID, Message: msg + " (" + ref.conn.Name + ")", Warning: state == "conflict"})
+					changes = append(changes, Change{Host: h, ServiceID: w.ServiceID, Message: msg + connNote(ref.zone.Name, ref.conn.Name), Warning: state == "conflict"})
 				}
 			}
 			if state == "ok" {
@@ -785,4 +786,17 @@ func proxiedNote(p bool) string {
 		return " (proxied)"
 	}
 	return ""
+}
+
+// autoName matches names Passify gave connections before 1.3.1
+// ("example.com +9"), which say nothing useful in a log.
+var autoName = regexp.MustCompile(`^\S+ \+\d+$`)
+
+// connNote says where a DNS change happened, for deploy logs: the zone,
+// and the DNS connection when its name says more than the zone does.
+func connNote(zone, conn string) string {
+	if conn == "" || conn == zone || autoName.MatchString(conn) {
+		return " (zone " + zone + ")"
+	}
+	return " (zone " + zone + ", DNS connection \"" + conn + "\")"
 }

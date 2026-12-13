@@ -200,9 +200,9 @@ func (e *Engine) bucketRef(ctx context.Context, s store.Service, sp *spec.Servic
 		return endpoint, nil
 	case "bucket", "name", "S3_BUCKET", "BUCKET":
 		return b.Name, nil
-	case "accessKeyId", "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID":
+	case "accessKeyId", "accessKey", "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID":
 		return b.AccessKey, nil
-	case "secretAccessKey", "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY":
+	case "secretAccessKey", "secretKey", "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY":
 		return b.SecretKey, nil
 	case "region", "AWS_REGION", "AWS_DEFAULT_REGION", "S3_REGION":
 		return b.RegionName(), nil

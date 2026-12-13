@@ -137,8 +137,10 @@ func (s *Server) newUploadSlot(r *http.Request, v store.Service, ctxDir, output 
 		"method":    "PUT",
 		"expiresAt": sl.Expires.UTC().Format(time.RFC3339),
 		"singleUse": true,
-		"command":   "tar czf - -C <folder> . | curl -fsS -T - '" + u + "'",
-		"next": "Send the folder as a .tar.gz to url (the command above, from a shell; up to 512 MB). " +
+		"command":   UploadCommand(u),
+		"next": "Send the folder as a .tar.gz to url (the command above, from a shell, with <folder> filled in; up to 512 MB). " +
+			"In a git checkout it sends the files git would (tracked, plus untracked ones .gitignore doesn't exclude); in an ignored build folder or outside git, everything but .git and node_modules; never .env files. " +
+			"Where the passify CLI is signed in, passify deploy <service> --dir <folder> does the same and also honours .dockerignore. " +
 			"The answer names the deploy operation it started; follow it with get_operation. The URL works once and expires in 15 minutes.",
 	}, nil
 }
@@ -194,13 +196,16 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) error {
 	used := false
 	defer func() { done(used) }()
 
-	id, size, err := s.eng.SaveUpload(http.MaxBytesReader(w, r.Body, engine.MaxUpload+1))
+	id, size, warnings, err := s.eng.SaveUploadChecked(http.MaxBytesReader(w, r.Body, engine.MaxUpload+1))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			return errf(413, "too_large", "leave dependencies and build caches out", "the upload is too large")
 		}
 		return errf(400, "bad_upload", "send the folder as a .tar.gz: tar czf - -C <folder> . | curl -fsS -T - URL", "%s", err)
+	}
+	for _, w := range warnings {
+		s.log.Warn("upload: "+w, "service", sl.ServiceID)
 	}
 	ctx := context.WithValue(r.Context(), identityKey{}, identity{Kind: "upload", Actor: sl.Actor})
 	r = r.WithContext(ctx)
@@ -224,15 +229,30 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 202, map[string]any{
+	out := map[string]any{
 		"service":   target(v),
 		"upload":    id,
 		"size":      size,
 		"revision":  v.Revision,
 		"operation": op.ID,
 		"next":      "deploying; follow it with get_operation " + op.ID,
-	})
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	writeJSON(w, 202, out)
 	return nil
+}
+
+// UploadCommand is the shell command that sends <folder> to url: in a git
+// checkout the files git knows of (tracked, plus untracked ones that
+// .gitignore doesn't exclude); in a folder git ignores (a built dist/) or
+// outside git, everything but .git and node_modules. .env files are left
+// out either way.
+func UploadCommand(url string) string {
+	return "cd <folder> && if git rev-parse --git-dir >/dev/null 2>&1 && ! git check-ignore -q ./; " +
+		"then git ls-files -coz --exclude-standard; else find . -type f ! -path './.git/*' ! -path '*/node_modules/*' -print0; fi " +
+		"| grep -zvE '(^|/)\\.env(\\.[^/]*)?$' | tar czf - --null -T - | curl -fsS -T - '" + url + "'"
 }
 
 // uploadSpec is the service's spec building from upload id: the archive

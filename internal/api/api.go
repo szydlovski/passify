@@ -490,6 +490,9 @@ type ServiceView struct {
 	Connection string        `json:"connection,omitempty"`
 	// URLs are the addresses the service answers on, custom and generated.
 	URLs []string `json:"urls,omitempty"`
+	// Provides lists the references other services of the environment can
+	// use for this one, e.g. ${{db.url}} (single-service answers only).
+	Provides []string `json:"provides,omitempty"`
 }
 
 // serviceURLs maps service IDs to their routed addresses.
@@ -611,6 +614,7 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) error {
 	statuses, _ := s.eng.Statuses(r.Context())
 	sv := s.view(v, statuses)
 	sv.URLs = s.serviceURLs(r.Context())[v.ID]
+	sv.Provides = v.Spec.RefFields(v.Name)
 	writeJSON(w, 200, sv)
 	return nil
 }
@@ -710,9 +714,18 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	broken := s.brokenRefs(r.Context(), envID, body.Spec)
+	if len(broken) > 0 {
+		// Saved as written (the service it points at may come next), but
+		// a deploy would fail on them, so say so now.
+		resp["brokenReferences"] = broken
+		resp["hint"] = "fix these with update_spec (patch), or create the services they point at, then deploy; get_service on the target lists its fields under provides"
+	}
 	if len(missing) > 0 {
 		// Created, but it waits for its inputs instead of failing to deploy.
 		resp["missingInputs"] = missing
+	} else if len(broken) > 0 && body.Deploy {
+		resp["deploySkipped"] = "not deployed: it has broken references"
 	} else if body.Deploy {
 		op, err := s.startDeploy(r, v, v.Revision, "deploy")
 		if err != nil {
@@ -751,6 +764,9 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	}
 	plan := spec.Diff(v.Spec, body.Spec)
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
+	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
+		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)
+	}
 	writeJSON(w, 200, plan)
 	return nil
 }
@@ -962,6 +978,9 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	}
 	plan := spec.Diff(v.Spec, body.Spec)
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
+	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
+		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)
+	}
 	resp := map[string]any{"plan": plan}
 	if plan.Effect != "none" {
 		if v, err = s.st.UpdateSpec(r.Context(), v.ID, body.Revision, actor(r), body.Spec); err != nil {

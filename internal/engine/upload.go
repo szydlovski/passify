@@ -48,12 +48,20 @@ func (e *Engine) uploadPath(id string) string { return filepath.Join(e.uploadsDi
 // SaveUpload stores an uploaded .tar.gz and returns its id. The archive is
 // checked by reading it through once.
 func (e *Engine) SaveUpload(r io.Reader) (id string, size int64, err error) {
+	id, size, _, err = e.SaveUploadChecked(r)
+	return id, size, err
+}
+
+// SaveUploadChecked is SaveUpload that also says what the archive should
+// probably not have held: local secrets (.env files) and installed
+// dependencies (node_modules), which the build makes again.
+func (e *Engine) SaveUploadChecked(r io.Reader) (id string, size int64, warnings []string, err error) {
 	if err := os.MkdirAll(e.uploadsDir(), 0o700); err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	tmp, err := os.CreateTemp(e.uploadsDir(), "incoming-*")
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
@@ -62,27 +70,49 @@ func (e *Engine) SaveUpload(r io.Reader) (id string, size int64, err error) {
 		err = cerr
 	}
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	if size > MaxUpload {
-		return "", 0, fmt.Errorf("the upload is larger than %s", humanBytes(MaxUpload))
+		return "", 0, nil, fmt.Errorf("the upload is larger than %s", humanBytes(MaxUpload))
 	}
 	f, err := os.Open(tmp.Name())
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
-	err = walkUpload(f, func(*tar.Header, io.Reader) error { return nil })
+	var envFiles []string
+	deps := false
+	err = walkUpload(f, func(h *tar.Header, _ io.Reader) error {
+		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		base := path.Base(name)
+		if (base == ".env" || strings.HasPrefix(base, ".env.")) && base != ".env.example" && base != ".env.sample" && h.Typeflag == tar.TypeReg {
+			envFiles = append(envFiles, name)
+		}
+		if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
+			deps = true
+		}
+		return nil
+	})
 	f.Close()
 	if err != nil {
-		return "", 0, fmt.Errorf("not a .tar.gz archive: %w", err)
+		return "", 0, nil, fmt.Errorf("not a .tar.gz archive: %w", err)
 	}
 	id = hex.EncodeToString(h.Sum(nil))[:24]
 	if err := os.Rename(tmp.Name(), e.uploadPath(id)); err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	now := time.Now()
 	_ = os.Chtimes(e.uploadPath(id), now, now)
-	return id, size, nil
+	if len(envFiles) > 0 {
+		if len(envFiles) > 5 {
+			envFiles = append(envFiles[:5], "…")
+		}
+		warnings = append(warnings, "the upload holds local env files ("+strings.Join(envFiles, ", ")+
+			"): their secrets are now on the server and in the build; leave them out (git ls-files, or passify deploy --dir, which skips them) and set values as variables instead")
+	}
+	if deps {
+		warnings = append(warnings, "the upload holds node_modules: the build installs dependencies again, so leaving it out makes uploads much smaller")
+	}
+	return id, size, warnings, nil
 }
 
 // UploadFile reads one file from an upload (nil, os.ErrNotExist if absent).

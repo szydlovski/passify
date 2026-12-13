@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 
 	"passify/internal/ops"
+	"passify/internal/spec"
 	"passify/internal/store"
 )
 
@@ -151,26 +153,51 @@ func (s *Server) serviceRefs(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	all := map[string]string{}
-	if v.Spec != nil {
-		for k, val := range v.Spec.Env {
-			all[k] = val
-		}
-		if v.Spec.Build != nil {
-			for k, val := range v.Spec.Build.Args {
-				all["build.args."+k] = val
-			}
-			for k, val := range v.Spec.Build.Secrets {
-				all["build.secrets."+k] = val
-			}
-		}
-	}
-	refs, err := s.eng.Refs(r.Context(), v.EnvID, all)
+	refs, err := s.eng.Refs(r.Context(), v.EnvID, refVars(v.Spec))
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 200, refs)
 	return nil
+}
+
+// refVars is every value of sp that may hold references: variables,
+// build arguments and build secrets.
+func refVars(sp *spec.Service) map[string]string {
+	all := map[string]string{}
+	if sp == nil {
+		return all
+	}
+	for k, val := range sp.Env {
+		all[k] = val
+	}
+	if sp.Build != nil {
+		for k, val := range sp.Build.Args {
+			all["build.args."+k] = val
+		}
+		for k, val := range sp.Build.Secrets {
+			all["build.secrets."+k] = val
+		}
+	}
+	return all
+}
+
+// brokenRefs lists the references in sp that don't resolve in the
+// environment, as "VAR: ${{ref}}: why". Missing shared variables are left
+// to the inputs check, which says how to fill them in.
+func (s *Server) brokenRefs(ctx context.Context, envID string, sp *spec.Service) []string {
+	refs, err := s.eng.Refs(ctx, envID, refVars(sp))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range refs {
+		if r.OK || strings.HasPrefix(r.Ref, "env.") {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: ${{%s}}: %s", r.Var, r.Ref, r.Err))
+	}
+	return out
 }
 
 // notify tells open panels that something other than a service changed.

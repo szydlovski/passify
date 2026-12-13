@@ -138,7 +138,7 @@ func TestConnectAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conn.Name != "pipeville.dev +1" || len(conn.Zones) != 2 {
+	if conn.Name != "Cloudflare (2 zones)" || len(conn.Zones) != 2 {
 		t.Fatalf("connection %+v", conn)
 	}
 
@@ -359,5 +359,17 @@ func TestTunnelOtherAccount(t *testing.T) {
 	}
 	if w := m.HostWarning(ctx, "nowhere.example.org"); !strings.Contains(w, "no connected DNS zone") {
 		t.Fatalf("no zone warning: %q", w)
+	}
+}
+
+func TestConnNote(t *testing.T) {
+	for in, want := range map[[2]string]string{
+		{"ppvl.top", "blogalaxy.net +9"}:     " (zone ppvl.top)",
+		{"ppvl.top", "ppvl.top"}:             " (zone ppvl.top)",
+		{"ppvl.top", "Cloudflare (2 zones)"}: ` (zone ppvl.top, DNS connection "Cloudflare (2 zones)")`,
+	} {
+		if got := connNote(in[0], in[1]); got != want {
+			t.Errorf("%v: %q", in, got)
+		}
 	}
 }

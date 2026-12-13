@@ -23,10 +23,11 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 
 | Tool | |
 |---|---|
-| `overview` | The Passify version (and latest release), what runs and what needs attention |
-| `get_service` | A service's spec and state |
-| `create_service` | A new service |
-| `update_spec` | Always plans first; `apply=true` saves, `deploy=true` rolls out |
+| `guide` | How Passify works, one topic at a time (specs, databases, buckets, variables, uploads…), so the server instructions stay short |
+| `overview` | The Passify version (and latest release), what runs and what needs attention, including databases and buckets without backups |
+| `get_service` | A service's spec and state, the references it uses and the ones it provides (e.g. `${{files.accessKeyId}}`) |
+| `create_service` | A new service; reports references that don't resolve; `generate` makes secrets on the server |
+| `update_spec` | `patch` (a JSON merge patch) or the whole `spec`; always plans first; `apply=true` saves, `deploy=true` rolls out; `generate` adds server-made secrets |
 | `deploy` | Deploy a service; `upload=true` deploys a local folder instead (see below) |
 | `service_action` | Restart, stop, start, rollback |
 | `get_operation` | An operation; `wait=true` follows it (see below) |

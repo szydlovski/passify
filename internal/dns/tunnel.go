@@ -323,14 +323,14 @@ func reconcileTunnelHost(ctx context.Context, p provider, zoneID, host string, w
 		if err := p.Create(ctx, zoneID, Record{Type: "CNAME", Name: host, Content: target, Proxied: true, Comment: comment}); err != nil {
 			return nil, "", err
 		}
-		return append(msgs, fmt.Sprintf("created CNAME %s → tunnel", host)), "created", nil
+		return append(msgs, fmt.Sprintf("created CNAME %s → this server's Cloudflare Tunnel", host)), "created", nil
 	}
 	if own.Content != target || !own.Proxied {
 		own.Content, own.Proxied, own.Comment = target, true, comment
 		if err := p.Update(ctx, zoneID, *own); err != nil {
 			return nil, "", err
 		}
-		msgs = append(msgs, fmt.Sprintf("updated CNAME %s → tunnel", host))
+		msgs = append(msgs, fmt.Sprintf("updated CNAME %s → this server's Cloudflare Tunnel", host))
 		if state == "ok" {
 			state = "updated"
 		}

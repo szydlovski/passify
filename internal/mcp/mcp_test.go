@@ -82,6 +82,17 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `[{"seq":1,"ts":"t","line":"#5 RUN npm ci"}]`)
 	case "GET /api/v1/operations/op_1/logs":
 		io.WriteString(w, `[{"seq":1,"ts":"t","line":"stopping"},{"seq":2,"ts":"t","line":"started"}]`)
+	case "PUT /api/v1/projects/demos/variables":
+		io.WriteString(w, `{"environments":["production"],"variables":[]}`)
+	case "GET /api/v1/projects/demos":
+		io.WriteString(w, `{"project":{"name":"demos","environments":[{"name":"production"}]}}`)
+	case "POST /api/v1/services":
+		w.WriteHeader(201)
+		io.WriteString(w, `{"service":{"id":"svc_9","name":"cms"}}`)
+	case "PUT /api/v1/services/demos.production.redis/spec":
+		io.WriteString(w, `{"service":{"id":"svc_1","project":"demos","environment":"production","name":"redis"}}`)
+	case "GET /api/v1/backups":
+		io.WriteString(w, `{"apps":{"services":[{"serviceId":"svc_1","service":"demos.production.redis","kind":"database","policy":null}]}}`)
 	case "GET /api/v1/dns":
 		io.WriteString(w, `{"connections":[],"address":{"ipv4":"1.2.3.4"},"hosts":[{"host":"r.example.dev","serviceId":"svc_1","state":"ok"},{"host":"other.dev","serviceId":"svc_2","state":"conflict"}]}`)
 	default:
@@ -154,10 +165,10 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		byName[tl.Name] = tl
 	}
-	if len(res.Tools) > 15 {
-		t.Errorf("%d tools; the plan caps the MCP at 15", len(res.Tools))
+	if len(res.Tools) > 16 {
+		t.Errorf("%d tools; the plan caps the MCP at 15 plus guide", len(res.Tools))
 	}
-	for _, n := range []string{"overview", "get_service", "create_service", "update_spec", "deploy", "service_action",
+	for _, n := range []string{"guide", "overview", "get_service", "create_service", "update_spec", "deploy", "service_action",
 		"get_operation", "service_logs", "variables", "domains", "backups", "delete_service",
 		"find_operations", "call_operation", "run_script"} {
 		if byName[n] == nil {
@@ -392,5 +403,92 @@ func TestRedactKeepsShape(t *testing.T) {
 	}
 	if !strings.Contains(s, `"B":""`) || !strings.Contains(s, `"hasToken":true`) {
 		t.Errorf("shape changed: %s", s)
+	}
+}
+
+func TestUpdateSpecPatchAndGenerate(t *testing.T) {
+	cs, api := setup(t)
+	out, isErr := call(t, cs, "update_spec", map[string]any{"service": "demos.production.redis", "apply": true,
+		"patch":    map[string]any{"env": map[string]any{"MODE": "y", "NEW": "1"}, "build": nil},
+		"generate": map[string]any{"SIGNING_KEY": "ed25519"}})
+	if isErr {
+		t.Fatal(out)
+	}
+	var body struct {
+		Spec map[string]any `json:"spec"`
+	}
+	json.Unmarshal([]byte(api.bodies["PUT /api/v1/services/demos.production.redis/spec"]), &body)
+	env, _ := body.Spec["env"].(map[string]any)
+	want := map[string]any{"REDIS_PASSWORD": "hunter2", "MODE": "y", "NEW": "1",
+		"SIGNING_KEY": "${{env.SIGNING_KEY}}", "SIGNING_KEY_PUBLIC": "${{env.SIGNING_KEY_PUBLIC}}"}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("env[%s] = %v, want %v", k, env[k], v)
+		}
+	}
+	if _, ok := body.Spec["build"]; ok || body.Spec["image"] != "redis:7" {
+		t.Errorf("patch: %v", body.Spec)
+	}
+	gen := api.bodies["PUT /api/v1/projects/demos/variables"]
+	if !strings.Contains(gen, `"generate":{"production":{"SIGNING_KEY":"ed25519"}}`) {
+		t.Errorf("generate body = %s", gen)
+	}
+	if !strings.Contains(out, "SIGNING_KEY_PUBLIC") || strings.Contains(out, "PRIVATE KEY") {
+		t.Errorf("answer:\n%s", out)
+	}
+}
+
+func TestCreateServiceGenerates(t *testing.T) {
+	cs, api := setup(t)
+	out, isErr := call(t, cs, "create_service", map[string]any{"project": "demos", "name": "cms",
+		"spec":     map[string]any{"kind": "app", "image": "x:1", "env": map[string]any{"CMS_SECRET": "keep"}},
+		"generate": map[string]any{"CMS_SECRET": "base64:32", "OTHER": "hex:64"}})
+	if isErr {
+		t.Fatal(out)
+	}
+	var body struct {
+		Spec struct {
+			Env map[string]string `json:"env"`
+		} `json:"spec"`
+	}
+	json.Unmarshal([]byte(api.bodies["POST /api/v1/services"]), &body)
+	if body.Spec.Env["CMS_SECRET"] != "keep" || body.Spec.Env["OTHER"] != "${{env.OTHER}}" {
+		t.Errorf("env = %v", body.Spec.Env)
+	}
+	if out, isErr := call(t, cs, "create_service", map[string]any{"project": "demos", "name": "cms2",
+		"spec": map[string]any{"kind": "app", "image": "x:1"}, "generate": map[string]any{"K": "rsa:1024"}}); !isErr {
+		t.Errorf("bad recipe accepted: %s", out)
+	}
+}
+
+func TestOverviewFlagsMissingBackups(t *testing.T) {
+	cs, _ := setup(t)
+	out, _ := call(t, cs, "overview", nil)
+	if !strings.Contains(out, "demos.production.redis (database) has no backups") {
+		t.Errorf("no backup nudge:\n%s", out)
+	}
+}
+
+func TestGuideTopics(t *testing.T) {
+	cs, _ := setup(t)
+	out, _ := call(t, cs, "guide", nil)
+	if !strings.Contains(out, "variables") {
+		t.Fatal(out)
+	}
+	out, _ = call(t, cs, "guide", map[string]any{"topic": "buckets"})
+	if !strings.Contains(out, "secretAccessKey") {
+		t.Fatal(out)
+	}
+	if len(instructions) > 2000 {
+		t.Errorf("instructions are %d bytes; clients cut long ones off, move details to the guide", len(instructions))
+	}
+}
+
+func TestMergePatch(t *testing.T) {
+	got := MergePatch(map[string]any{"a": map[string]any{"b": 1, "c": 2}, "d": []any{1}, "e": 1},
+		map[string]any{"a": map[string]any{"b": nil, "x": 3}, "d": []any{2}, "e": nil})
+	b, _ := json.Marshal(got)
+	if string(b) != `{"a":{"c":2,"x":3},"d":[2]}` {
+		t.Fatal(string(b))
 	}
 }

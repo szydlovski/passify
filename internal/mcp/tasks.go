@@ -104,6 +104,7 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 			}
 		}
 	}
+	problems = append(problems, t.unprotected(ctx, svcs)...)
 	oq := url.Values{"limit": {"30"}}
 	if in.Project != "" {
 		oq.Set("project", in.Project)
@@ -367,4 +368,36 @@ func (t *tools) ensureProject(ctx context.Context, project, env string) error {
 		}
 	}
 	return t.c.JSON(ctx, "POST", "/projects/"+esc(project)+"/environments", nil, map[string]string{"name": env}, nil)
+}
+
+// unprotected lists databases and buckets among svcs that have no daily
+// backup, so an agent that just created one is nudged to turn it on.
+func (t *tools) unprotected(ctx context.Context, svcs []map[string]any) []string {
+	var state struct {
+		Apps struct {
+			Services []struct {
+				ServiceID string         `json:"serviceId"`
+				Service   string         `json:"service"`
+				Kind      string         `json:"kind"`
+				Policy    map[string]any `json:"policy"`
+			} `json:"services"`
+		} `json:"apps"`
+	}
+	if err := t.c.JSON(ctx, "GET", "/backups", nil, nil, &state); err != nil {
+		return nil // backups turned off or not reachable: say nothing
+	}
+	shown := map[string]bool{}
+	for _, v := range svcs {
+		shown[str(v, "id")] = true
+	}
+	var out []string
+	for _, j := range state.Apps.Services {
+		if !shown[j.ServiceID] || (j.Kind != "database" && j.Kind != "bucket") {
+			continue
+		}
+		if j.Policy == nil || j.Policy["enabled"] != true {
+			out = append(out, fmt.Sprintf("%s (%s) has no backups: backups service=%s enabled=true turns on a daily one", j.Service, j.Kind, j.Service))
+		}
+	}
+	return out
 }

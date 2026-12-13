@@ -164,7 +164,7 @@ func TestOAuthFlowAndMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	tools, err := cs.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) == 0 || len(tools.Tools) > 15 {
+	if err != nil || len(tools.Tools) == 0 || len(tools.Tools) > 16 {
 		t.Fatalf("tools: %v %d", err, len(tools.Tools))
 	}
 	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "call_operation", Arguments: map[string]any{"operation": "auth.apps.list"}})

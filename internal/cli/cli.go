@@ -82,7 +82,9 @@ Everyday:
   vars generate <project> <env> NAME[=format[:length]]…
                              random values Passify makes and never shows
                              (format token, hex, base64, alphanumeric; e.g.
-                             IMGPROXY_KEY=hex:64); names with a value keep it
+                             IMGPROXY_KEY=hex:64; or a key pair: ed25519, p256,
+                             rsa → NAME and NAME_PUBLIC); names with a value
+                             keep it
   vars require <project> NAME "where the value comes from"
 
 Folders and stack files:

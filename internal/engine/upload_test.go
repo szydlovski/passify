@@ -198,3 +198,19 @@ func TestSizesAndPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadWarnsAboutEnvAndDeps(t *testing.T) {
+	e, _ := testEngine(t, Config{})
+	_, _, warns, err := e.SaveUploadChecked(bytes.NewReader(tarGz(t,
+		entry{name: "index.js", body: "x"}, entry{name: ".env.local", body: "SECRET=1"},
+		entry{name: ".env.example", body: "SECRET="}, entry{name: "node_modules/a/b.js", body: "x"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 2 || !strings.Contains(warns[0], ".env.local") || strings.Contains(warns[0], ".env.example") || !strings.Contains(warns[1], "node_modules") {
+		t.Fatalf("warnings %q", warns)
+	}
+	if _, _, warns, _ := e.SaveUploadChecked(bytes.NewReader(tarGz(t, entry{name: "a", body: "a"}))); len(warns) != 0 {
+		t.Fatalf("clean upload warned: %q", warns)
+	}
+}
