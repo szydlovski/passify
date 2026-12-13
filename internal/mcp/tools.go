@@ -15,7 +15,7 @@ import (
 )
 
 // Version is reported to MCP clients.
-const Version = "1.2.1"
+const Version = "1.3.0"
 
 const instructions = `Passify deploys and runs services (apps from Git or an image, static sites from Git, databases: Postgres, MySQL, MariaDB, MongoDB or Redis, compose stacks) on Docker.
 Git apps build with their Dockerfile, or with Railpack when there is none (build.builder: dockerfile or railpack; build.command and build.start override what Railpack detects; Railpack apps get PORT = the first domain's port). A static site ({kind:static, git:{repo}, static:{output?, spa?}}) is built the same way (or build.builder none: the files published as they are, as the panel's Drop page does) and its files are served by the proxy, no container; rollback to a build still on the server is instant. Automatic addresses: when the instance has a platform domain (overview shows it), every routed domain also answers at <service>-<environment>-<project>.<platform domain>; a domain entry with no host ({port}, compose also {port, target}) gets only that automatic address, and a static site with no domains at all gets it by itself. Apps, workers, databases, buckets and compose stacks with no domains get no address. Without a platform domain there are no automatic addresses. The urls in overview and get_service list what a service answers at.
