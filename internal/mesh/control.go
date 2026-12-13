@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -71,6 +72,8 @@ type Relays struct {
 	cur    []Relay
 	cache  map[string]cachedIP
 	listen map[string][]int // container → ports it listens on
+	fw     firewall
+	logger *slog.Logger
 	stop   chan struct{}
 	once   sync.Once
 }
@@ -81,7 +84,7 @@ type cachedIP struct {
 }
 
 func NewRelays(docker *client.Client, log *slog.Logger) *Relays {
-	r := &Relays{fwd: tcpfwd.New(log), docker: docker, cache: map[string]cachedIP{}, listen: map[string][]int{}, stop: make(chan struct{})}
+	r := &Relays{fwd: tcpfwd.New(log), docker: docker, logger: log, cache: map[string]cachedIP{}, listen: map[string][]int{}, stop: make(chan struct{})}
 	go r.watch()
 	return r
 }
@@ -114,7 +117,7 @@ func (r *Relays) sync() {
 		}
 		for _, p := range ports {
 			ctr, port := x.Container, p
-			rules = append(rules, tcpfwd.Rule{Network: "tcp4", Host: x.Addr, Port: p, Label: x.Label,
+			rules = append(rules, tcpfwd.Rule{Network: "tcp4", Host: x.Addr, Port: p, Label: x.Label, Allow: FromServer,
 				Upstream: func(ctx context.Context) (string, error) {
 					ip, err := r.containerIP(ctx, ctr)
 					if err != nil {
@@ -126,6 +129,28 @@ func (r *Relays) sync() {
 	}
 	r.mu.Unlock()
 	r.fwd.Sync(rules)
+	r.syncFirewall()
+}
+
+// FromServer says whether a connection to a relay comes from a server of
+// the mesh: another server's node address (its containers and proxy are
+// masqueraded behind it) or this host itself. A container on this server
+// comes from its bridge address and is refused: it reaches services of
+// its own environment by name, never through a relay.
+func FromServer(from net.Addr) bool {
+	ta, ok := from.(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	ip, ok := netip.AddrFromSlice(ta.IP)
+	if !ok {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() {
+		return true
+	}
+	return Prefix.Contains(ip) && ip.Is4() && ip.As4()[3] == 1
 }
 
 // watch re-reads the ports the relayed containers listen on.
@@ -140,6 +165,8 @@ func (r *Relays) watch() {
 		}
 		if r.refreshListening(context.Background()) {
 			r.sync()
+		} else {
+			r.syncFirewall() // containers come and go, with new addresses
 		}
 	}
 }
@@ -320,7 +347,10 @@ type Control struct {
 	Relays *Relays
 	// Apply sets service addresses and relays (PUT /passify/state).
 	Apply func(addrs []string, relays []Relay) error
-	Log   *slog.Logger
+	// ApplyEgress sets what containers here may reach in the mesh, when
+	// the state carries it.
+	ApplyEgress func(EgressPolicy)
+	Log         *slog.Logger
 
 	dockerOnce sync.Once
 	docker     http.Handler
@@ -351,8 +381,9 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(res)
 	case "/passify/state":
 		var body struct {
-			Addrs  []string `json:"addrs"`
-			Relays []Relay  `json:"relays"`
+			Addrs  []string      `json:"addrs"`
+			Relays []Relay       `json:"relays"`
+			Egress *EgressPolicy `json:"egress"`
 		}
 		if r.Method != http.MethodPut || json.NewDecoder(r.Body).Decode(&body) != nil {
 			http.Error(w, "PUT {addrs, relays}", 400)
@@ -361,6 +392,9 @@ func (c *Control) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := c.Apply(body.Addrs, body.Relays); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
+		}
+		if body.Egress != nil && c.ApplyEgress != nil {
+			c.ApplyEgress(*body.Egress)
 		}
 		w.WriteHeader(204)
 	default:

@@ -89,6 +89,7 @@ type remoteClient struct {
 type nodeState struct {
 	Addrs  []string
 	Relays []mesh.Relay
+	Egress mesh.EgressPolicy
 }
 
 func New(st *store.Store, docker *client.Client, dataDir string, log *slog.Logger) *Fleet {
@@ -177,6 +178,7 @@ func (f *Fleet) Ensure(ctx context.Context) error {
 	f.linkErr = nil
 	if st, ok := f.state[""]; ok {
 		f.relays.Set(st.Relays)
+		f.relays.SetEgress(st.Egress)
 	}
 	f.serveFront()
 	return nil
@@ -387,15 +389,20 @@ func (f *Fleet) Report(ctx context.Context, s store.RemoteServer, seen string) (
 		}
 	}
 	f.mu.Lock()
-	st := f.state[s.ID]
+	st, known := f.state[s.ID]
 	f.mu.Unlock()
 	node.ServiceAddrs = st.Addrs
 	relays := st.Relays
 	if relays == nil {
 		relays = []mesh.Relay{}
 	}
-	return &mesh.AgentConfig{Mesh: &node, ControlKey: s.ControlKey,
-		Registry: net.JoinHostPort(mesh.NodeAddr(0).String(), strconv.Itoa(mesh.RegistryPort)), Relays: relays}, nil
+	cfg := &mesh.AgentConfig{Mesh: &node, ControlKey: s.ControlKey,
+		Registry: net.JoinHostPort(mesh.NodeAddr(0).String(), strconv.Itoa(mesh.RegistryPort)), Relays: relays}
+	if known {
+		eg := st.Egress
+		cfg.Egress = &eg
+	}
+	return cfg, nil
 }
 
 // serveFront opens the registry to agents on the main server's mesh
@@ -543,9 +550,9 @@ func (f *Fleet) Probe(ctx context.Context, serverID, u string) (int, error) {
 
 // SetState sets the service addresses and relays of a server ("" = the
 // main server) and applies them there.
-func (f *Fleet) SetState(ctx context.Context, serverID string, addrs []string, relays []mesh.Relay) error {
+func (f *Fleet) SetState(ctx context.Context, serverID string, addrs []string, relays []mesh.Relay, egress mesh.EgressPolicy) error {
 	slices.Sort(addrs)
-	want := nodeState{Addrs: addrs, Relays: relays}
+	want := nodeState{Addrs: addrs, Relays: relays, Egress: egress}
 	f.mu.Lock()
 	f.state[serverID] = want
 	same := reflect.DeepEqual(f.pushed[serverID], want)
@@ -562,7 +569,7 @@ func (f *Fleet) SetState(ctx context.Context, serverID string, addrs []string, r
 		if err != nil {
 			return err
 		}
-		if err := f.call(ctx, s, "PUT", "/passify/state", map[string]any{"addrs": addrs, "relays": relays}, nil); err != nil {
+		if err := f.call(ctx, s, "PUT", "/passify/state", map[string]any{"addrs": addrs, "relays": relays, "egress": egress}, nil); err != nil {
 			return err
 		}
 	}

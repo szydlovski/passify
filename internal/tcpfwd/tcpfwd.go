@@ -32,6 +32,9 @@ type Rule struct {
 	// Upstream returns the address to dial for a new connection, or an
 	// error when the service can't take one (stopped, not deployed).
 	Upstream func(ctx context.Context) (string, error)
+	// Allow, when set, says whether a connection from this address may
+	// go through; the others are closed at once.
+	Allow func(from net.Addr) bool
 }
 
 func (r Rule) key() string { return fmt.Sprintf("%s/%s/%d", r.Network, r.Host, r.Port) }
@@ -189,6 +192,10 @@ func (l *listener) handle(c net.Conn, log *slog.Logger) {
 		l.mu.Unlock()
 		_ = c.Close()
 	}()
+	if r.Allow != nil && !r.Allow(c.RemoteAddr()) {
+		log.Debug("port forward: caller not allowed", "port", r.Port, "service", r.Label, "from", c.RemoteAddr().String())
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	up, err := r.Upstream(ctx)
 	if err == nil {

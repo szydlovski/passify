@@ -203,6 +203,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 		rep.Logf("mesh address %s", addr)
+		// Its containers may only call what the policy lets them: make
+		// sure the policy knows the service before they start.
+		x.SyncMesh(ctx)
 		if had.Addr != addr {
 			if names := x.staleCallers(ctx, s, time.Now()); len(names) > 0 {
 				rep.Logf("%s now runs on another server than %s: redeploy them if they call it by name", s.Name, strings.Join(names, ", "))

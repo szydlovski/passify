@@ -179,6 +179,9 @@ func (a *Agent) meshApply(cfg mesh.AgentConfig, save bool) {
 	}
 	if cfg.Relays != nil && !a.pushedRecently() {
 		a.m.relays.Set(cfg.Relays)
+		if cfg.Egress != nil {
+			a.m.relays.SetEgress(*cfg.Egress)
+		}
 	}
 	a.serveControl(mesh.NodeAddr(node.Index).String())
 	a.serveRegistry()
@@ -221,6 +224,14 @@ func (a *Agent) serveControl(addr string) {
 			a.m.lastPush = time.Now()
 			a.m.relays.Set(relays)
 			return nil
+		},
+		ApplyEgress: func(p mesh.EgressPolicy) {
+			a.m.mu.Lock()
+			r := a.m.relays
+			a.m.mu.Unlock()
+			if r != nil {
+				r.SetEgress(p)
+			}
 		},
 	}
 	srv := &http.Server{Handler: ctl, ReadHeaderTimeout: 10 * time.Second}

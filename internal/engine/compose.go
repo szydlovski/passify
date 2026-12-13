@@ -132,6 +132,8 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	}
 
 	rep.Step("Compose up")
+	// The mesh firewall must know the stack before its containers start.
+	x.SyncMesh(ctx)
 	if x.Remote() {
 		rep.Logf("running on server %s", sp.Server)
 	}

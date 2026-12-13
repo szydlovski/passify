@@ -38,7 +38,7 @@ func (f *oneDockerFleet) DockerEnv(context.Context, string) ([]string, error) { 
 func (f *oneDockerFleet) Probe(ctx context.Context, _, url string) (int, error) {
 	return httpGet(ctx, url)
 }
-func (f *oneDockerFleet) SetState(_ context.Context, id string, _ []string, relays []mesh.Relay) error {
+func (f *oneDockerFleet) SetState(_ context.Context, id string, _ []string, relays []mesh.Relay, _ mesh.EgressPolicy) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.relays[id] = relays
