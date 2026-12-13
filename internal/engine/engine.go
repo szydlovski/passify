@@ -306,7 +306,7 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 			continue // the service runs on another server now
 		}
 		if c.Labels[LabelKind] == string(spec.KindCompose) {
-			if e.Remote() && c.Labels[composeServiceLabel] != "" {
+			if c.Labels[composeServiceLabel] != "" {
 				id := c.Labels[LabelService]
 				if stacks[id] == nil {
 					stacks[id] = map[string]string{}

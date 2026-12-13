@@ -182,7 +182,8 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	_ = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
 		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
 	w.Flush()
-	if x.Remote() {
+	if x.Remote() || x.meshActive(ctx) {
+		// Other servers reach the stack at its own address in the mesh.
 		if err := x.rememberStack(ctx, s); err != nil {
 			return err
 		}
@@ -213,7 +214,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		if s.DeployedRevision > 0 {
 			e.retireStack(ctx, rep, s, prev, file, dir)
 		}
-		if target == "" {
+		if target == "" && !e.meshActive(ctx) {
 			_ = e.st.DeleteMeshAddr(ctx, s.ID)
 			e.mu.Lock()
 			delete(e.stacks, s.ID)

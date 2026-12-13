@@ -282,11 +282,28 @@ func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
 		return nil
 	}
 	var out []string
+	shared := false
 	for _, o := range list {
-		if o.ID == s.ID || o.Kind == spec.KindStatic || o.Kind == spec.KindCompose {
+		if o.ID == s.ID || o.Kind == spec.KindStatic {
+			continue
+		}
+		if o.Kind == spec.KindDatabase && e.isShared(ctx, o) {
+			shared = true // reached at the shared server's host name, below
 			continue
 		}
 		m, ok := addrs[o.ID]
+		if o.Kind == spec.KindCompose {
+			// A stack answers on one address, under its services' names.
+			if !ok {
+				m, ok = e.reserveStackAddr(ctx, o.ID)
+			}
+			if ok && m.Server != e.server {
+				for _, h := range e.stackHosts(ctx, o) {
+					out = append(out, h+":"+m.Addr)
+				}
+			}
+			continue
+		}
 		if !ok {
 			// Not deployed anywhere yet: reserve its address where it will run.
 			full, err := e.st.Service(ctx, o.ID)
@@ -306,6 +323,87 @@ func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
 		}
 		if m.Server != e.server {
 			out = append(out, o.Name+":"+m.Addr)
+		}
+	}
+	if shared && e.Remote() {
+		// The shared Postgres server runs on the main server: other
+		// servers reach it at its own address in the mesh.
+		v := &Engine{st: e.st, server: "", shared: e.shared}
+		if a, err := v.ensureMeshAddr(ctx, SharedPGMeshID, []int{5432}); err == nil {
+			out = append(out, spec.SharedPostgresHost+":"+a)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// reserveStackAddr gives a stack deployed before the mesh (or by an older
+// Passify) its address on the server it runs on, with the ports its
+// domains and TCP ports use.
+func (e *Engine) reserveStackAddr(ctx context.Context, id string) (store.MeshAddr, bool) {
+	full, err := e.st.Service(ctx, id)
+	if err != nil || full.Spec == nil || full.DeployedRevision == 0 {
+		return store.MeshAddr{}, false
+	}
+	srv, err := e.ServerID(ctx, full.Spec.Server)
+	if err != nil {
+		return store.MeshAddr{}, false
+	}
+	ports := make([]int, 0)
+	for p := range StackPorts(full.Spec) {
+		if p > 0 {
+			ports = append(ports, p)
+		}
+	}
+	sort.Ints(ports)
+	v := &Engine{st: e.st, server: srv, shared: e.shared}
+	a, err := v.ensureMeshAddr(ctx, id, ports)
+	if err != nil {
+		return store.MeshAddr{}, false
+	}
+	return store.MeshAddr{ServiceID: id, Server: srv, Addr: a, Ports: ports}, true
+}
+
+// isShared reports whether a database service of the environment lives on
+// the shared Postgres server (the list's services come without specs).
+func (e *Engine) isShared(ctx context.Context, o store.Service) bool {
+	sp := o.Spec
+	if sp == nil {
+		full, err := e.st.Service(ctx, o.ID)
+		if err != nil {
+			return false
+		}
+		sp = full.Spec
+	}
+	return sp != nil && sp.IsShared()
+}
+
+// stackHosts are the names a compose stack's services answer to from
+// other servers: the services its domains and TCP ports target (the only
+// ports its address relays), as StackAliases names them.
+func (e *Engine) stackHosts(ctx context.Context, o store.Service) []string {
+	sp := o.Spec
+	if sp == nil {
+		full, err := e.st.Service(ctx, o.ID)
+		if err != nil {
+			return nil
+		}
+		sp = full.Spec
+	}
+	e.mu.Lock()
+	count := len(e.stacks[o.ID])
+	e.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, target := range StackPorts(sp) {
+		if target == "" {
+			continue
+		}
+		for _, h := range StackAliases(o.Name, target, count) {
+			if !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
 		}
 	}
 	sort.Strings(out)
@@ -385,7 +483,11 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			continue
 		}
 		ctr := ""
-		if e.Placement(m.ServiceID) == m.Server && desired[m.ServiceID] == "running" {
+		if m.ServiceID == SharedPGMeshID {
+			if m.Server == "" && e.sharedRunning(ctx) {
+				ctr = SharedPGName
+			}
+		} else if e.Placement(m.ServiceID) == m.Server && desired[m.ServiceID] == "running" {
 			ctr = e.Live(m.ServiceID)
 		}
 		x.relays = append(x.relays, mesh.Relay{Addr: m.Addr, Ports: m.Ports, Container: ctr, Label: m.ServiceID})

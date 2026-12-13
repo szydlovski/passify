@@ -737,10 +737,10 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		if e.Placement(s.ID) != "" {
 			e.setPlaced(s.ID, "")
-			e.mu.Lock()
-			delete(e.stacks, s.ID)
-			e.mu.Unlock()
 		}
+		e.mu.Lock()
+		delete(e.stacks, s.ID)
+		e.mu.Unlock()
 	}
 	rep.Step("Remove containers")
 	e.setLive(s.ID, "")

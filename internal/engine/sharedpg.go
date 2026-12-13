@@ -40,6 +40,9 @@ const (
 	sharedPGAdmin    = "postgres"
 	// SharedImage marks a shared database's deploys in place of an image.
 	SharedImage = "shared:postgres:" + spec.SharedPostgresVersion
+	// SharedPGMeshID holds the shared server's address in the mesh, in
+	// place of a service id: services on other servers reach it there.
+	SharedPGMeshID = "shared-postgres"
 	// sharedPGMaxConnections leaves room for many capped logins.
 	sharedPGMaxConnections = 400
 )
@@ -209,6 +212,19 @@ func (e *Engine) deployShared(ctx context.Context, rep *ops.Reporter, s store.Se
 		return err
 	}
 	rep.Logf("services in %s reach it at %s:5432", s.Environment, spec.SharedPostgresHost)
+	if e.meshActive(ctx) {
+		// Services on other servers reach it through the mesh.
+		addr, err := e.ensureMeshAddr(ctx, SharedPGMeshID, []int{5432})
+		if err != nil {
+			return err
+		}
+		rep.Logf("services on other servers reach it through the mesh (%s)", addr)
+		if s.DeployedRevision == 0 {
+			if stale := e.staleCallers(ctx, s, time.Now()); len(stale) > 0 {
+				rep.Logf("redeploy %s on other servers so they know %s", strings.Join(stale, ", "), spec.SharedPostgresHost)
+			}
+		}
+	}
 	if err := e.st.MarkDeployed(ctx, s.ID, rev, SharedImage); err != nil {
 		return err
 	}

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"passify/internal/logs"
+	"passify/internal/ops"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -92,9 +95,7 @@ func (s *Server) setupLogs(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var started []store.Operation
-	storeURL := c.URL
 	if c.Managed() {
-		storeURL = "http://victorialogs:9428"
 		op, err := s.upsertAndDeploy(r, envID, p.Name, envName, "victorialogs", &spec.Service{
 			Kind: spec.KindApp, Image: logs.VictoriaLogsImage,
 			Command: []string{"-storageDataPath=/data", "-retentionPeriod=" + c.Retention, "-httpListenAddr=:9428"},
@@ -106,18 +107,26 @@ func (s *Server) setupLogs(w http.ResponseWriter, r *http.Request) error {
 		}
 		started = append(started, op)
 	}
-	op, err := s.upsertAndDeploy(r, envID, p.Name, envName, "vector", &spec.Service{
-		Kind: spec.KindApp, Image: logs.VectorImage,
-		Volumes: []spec.Volume{
-			{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock", ReadOnly: true},
-			{Name: "data", Target: "/var/lib/vector"},
-		},
-		Files: []spec.File{{Target: "/etc/vector/vector.yaml", Content: logs.VectorConfig(c, storeURL), Secret: c.Password != ""}},
-	})
+	op, err := s.upsertAndDeploy(r, envID, p.Name, envName, "vector", shipperSpec(c, ""))
 	if err != nil {
 		return err
 	}
 	started = append(started, op)
+	// Every other server reads its own containers' logs.
+	if servers, err := s.st.RemoteServers(ctx); err == nil && s.fleet != nil {
+		for _, srv := range servers {
+			name := shipperName(srv.Name)
+			if v, ok := s.logShipper(ctx, srv.Name); ok {
+				name = v.Name
+			}
+			op, err := s.upsertAndDeploy(r, envID, p.Name, envName, name, shipperSpec(c, srv.Name))
+			if err != nil {
+				s.log.Warn("log history: shipper", "server", srv.Name, "err", err)
+				continue
+			}
+			started = append(started, op)
+		}
+	}
 	b, _ := json.Marshal(c)
 	if err := s.st.SetSetting(ctx, logsKey, b); err != nil {
 		return err
@@ -125,6 +134,139 @@ func (s *Server) setupLogs(w http.ResponseWriter, r *http.Request) error {
 	s.log.Info("log history set up", "store", c.Store, "managed", c.Managed(), "by", actor(r))
 	writeJSON(w, 202, map[string]any{"operations": started})
 	return nil
+}
+
+// shipperSpec is Vector's service on a server ("" = the main one). It
+// reaches the managed store by name, through the mesh on other servers.
+func shipperSpec(c logs.Config, server string) *spec.Service {
+	storeURL := c.URL
+	if c.Managed() {
+		storeURL = "http://victorialogs:9428"
+	}
+	return &spec.Service{
+		Kind: spec.KindApp, Image: logs.VectorImage, Server: server,
+		Volumes: []spec.Volume{
+			{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock", ReadOnly: true},
+			{Name: "data", Target: "/var/lib/vector"},
+		},
+		Files: []spec.File{{Target: "/etc/vector/vector.yaml", Content: logs.VectorConfig(c, storeURL), Secret: c.Password != ""}},
+	}
+}
+
+// shipperName names the log shipper of another server.
+func shipperName(server string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(server) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	n := strings.Trim(b.String(), "-")
+	if len(n) > 40 {
+		n = strings.Trim(n[:40], "-")
+	}
+	if n == "" {
+		n = "server"
+	}
+	return "vector-" + n
+}
+
+// logShipper finds the log shipper that runs on a server.
+func (s *Server) logShipper(ctx context.Context, server string) (store.Service, bool) {
+	for _, v := range s.logShippers(ctx) {
+		if v.Spec.Server == server {
+			return v, true
+		}
+	}
+	return store.Service{}, false
+}
+
+// logShippers lists the logs project's shippers on other servers.
+func (s *Server) logShippers(ctx context.Context) []store.Service {
+	p, err := s.st.Project(ctx, logs.Project)
+	if err != nil {
+		return nil
+	}
+	list, err := s.st.Services(ctx, store.ServiceFilter{ProjectID: p.ID})
+	if err != nil {
+		return nil
+	}
+	var out []store.Service
+	for _, v := range list {
+		if !strings.HasPrefix(v.Name, "vector") {
+			continue
+		}
+		full, err := s.st.Service(ctx, v.ID)
+		if err == nil && full.Spec != nil && full.Spec.Server != "" && full.Spec.Image == logs.VectorImage {
+			out = append(out, full)
+		}
+	}
+	return out
+}
+
+// shipperTries keeps a server whose agent reports from starting its log
+// shipper more than once every few minutes.
+var shipperTries sync.Map // server id → time.Time
+
+// ensureLogShipper starts log history on a server that joined after it
+// was set up: called on its agent's reports.
+func (s *Server) ensureLogShipper(srv store.RemoteServer) {
+	if last, ok := shipperTries.Load(srv.ID); ok && time.Since(last.(time.Time)) < 5*time.Minute {
+		return
+	}
+	shipperTries.Store(srv.ID, time.Now())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	c, ok, err := s.logsConfig(ctx)
+	if err != nil || !ok {
+		return
+	}
+	v, found := s.logShipper(ctx, srv.Name)
+	if found && (v.DeployedRevision > 0 || s.runner.Busy(v.ID) != "") {
+		return
+	}
+	if !found {
+		main, err := s.st.ServiceByPath(ctx, logs.Project, "production", "vector")
+		if err != nil {
+			return // log history isn't running on the main server either
+		}
+		sp := shipperSpec(c, srv.Name)
+		name := shipperName(srv.Name)
+		sp.Normalize(name)
+		if sp.Validate() != nil {
+			return
+		}
+		if v, err = s.st.CreateService(ctx, main.EnvID, name, "passify", sp); err != nil {
+			s.log.Warn("log history: shipper", "server", srv.Name, "err", err)
+			return
+		}
+	}
+	if _, err := s.startDeployAs(ctx, v, "passify"); err != nil {
+		s.log.Warn("log history: shipper deploy", "server", srv.Name, "err", err)
+		return
+	}
+	s.log.Info("log history: shipper started", "server", srv.Name)
+}
+
+// removeLogShipper deletes a server's log shipper as the server leaves.
+func (s *Server) removeLogShipper(r *http.Request, server string) {
+	v, ok := s.logShipper(r.Context(), server)
+	if !ok {
+		return
+	}
+	_, err := s.runner.Start(r.Context(), ops.Request{
+		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor(r),
+	}, func(ctx context.Context, rep *ops.Reporter) error {
+		if err := s.eng.Remove(ctx, rep, v, v.Spec, true); err != nil {
+			rep.Logf("the server can't be reached (%v): its log shipper container stays there", err)
+		}
+		return s.st.DeleteService(ctx, v.ID)
+	})
+	if err != nil {
+		s.log.Warn("log history: remove shipper", "server", server, "err", err)
+	}
 }
 
 // upsertAndDeploy creates a service of the logs project, or saves a new

@@ -385,9 +385,14 @@ func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if n := s.placedCounts(r.Context())[srv.Name]; n > 0 {
+	n := s.placedCounts(r.Context())[srv.Name]
+	if _, ok := s.logShipper(r.Context(), srv.Name); ok {
+		n-- // log history's own shipper leaves with the server
+	}
+	if n > 0 {
 		return errf(409, "in_use", "move or delete them first", "%d service(s) run on %s", n, srv.Name)
 	}
+	s.removeLogShipper(r, srv.Name)
 	if err := s.st.DeleteServer(r.Context(), id); err != nil {
 		return err
 	}
@@ -445,6 +450,7 @@ func (s *Server) agentReport(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if cfg != nil {
+			go s.ensureLogShipper(srv)
 			writeJSON(w, 200, cfg)
 			return nil
 		}

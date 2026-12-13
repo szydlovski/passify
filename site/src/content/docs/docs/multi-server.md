@@ -25,7 +25,12 @@ The main server still builds images (they reach the other server through a regis
 
 ## Names work across servers
 
-Every service gets its own address in the mesh (`10.209.<server>.<n>`), and its server relays that address's ports to the live container. So `db:5432` or `${{db.url}}` reaches a database on another server unchanged. When a service moves to another server, redeploy the services that call it by name; the deploy log lists them.
+Every service gets its own address in the mesh (`10.209.<server>.<n>`), and its server relays that address's ports to the live container: the ports Passify knows (domains, TCP ports, the health port, database and bucket ports, what the image exposes) and every TCP port the container listens on, found every few seconds. So `db:5432` or `${{db.url}}` reaches a database on another server unchanged, and so does an internal API on a port nobody declared. When a service moves to another server, redeploy the services that call it by name; the deploy log lists them.
+
+- **Shared Postgres** runs on the main server and has its own mesh address, so `${{db.url}}` (`shared-postgres.internal`) works from apps on every server.
+- A **compose stack** answers from other servers as `<stack>-<service>` (and `<stack>` when it has one service, or one named like it) for the services its domains and TCP ports target, on those ports only. Within a stack and on its own server every name and port works as usual.
+- **Log history** runs a log shipper (`vector-<server>` in the logs project) on every server, so searches cover services wherever they run. A server that joins later gets one on its first report, and it leaves with the server.
+- UDP doesn't cross servers.
 
 ## Moving services
 
