@@ -81,7 +81,7 @@ type createServiceIn struct {
 	Project     string            `json:"project" jsonschema:"project name or id"`
 	Environment string            `json:"environment,omitempty" jsonschema:"environment name, default production"`
 	Name        string            `json:"name" jsonschema:"service name: lowercase letters, digits and dashes"`
-	Spec        map[string]any    `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]} or {kind:database, database:{engine:postgres, version:17-alpine}} or {kind:bucket}"`
+	Spec        map[string]any    `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]}, a database (dedicated, its own server, any engine: {kind:database, database:{engine:postgres, version:17-alpine}}; or shared Postgres, a database and login on the instance's one shared Postgres server: {kind:database, database:{engine:postgres, shared:true}}; guide topic databases weighs them) or {kind:bucket}"`
 	Deploy      bool              `json:"deploy,omitempty" jsonschema:"deploy right after creating"`
 	Upload      bool              `json:"upload,omitempty" jsonschema:"for an app or static site whose files come from your shell: no git or image needed; the answer has a single-use upload URL and the tar|curl command that deploys it"`
 	Context     *string           `json:"context,omitempty" jsonschema:"with upload: the folder inside the archive to build (default: its top)"`

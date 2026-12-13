@@ -26,6 +26,7 @@ A repository can describe its services in `passify.json` at its root. Each servi
 ```
 
 - `kind` can be left out when it's obvious: `database` and `bucket` blocks say it, anything else is an `app`.
+- A Postgres database is dedicated (its own server, as `db` above) or shared (`{ "database": { "engine": "postgres", "shared": true } }`: a database and login on the instance's shared Postgres server). See [Databases](/docs/services/databases/#shared-or-dedicated) for the trade-offs.
 - Services that build from source build from the repository the file is in (or the folder `passify up` sent).
 - **Secrets never go in the file.** Name them under `inputs` and reference them as `${{env.NAME}}`. Inputs with `generate` get a random value when left empty: `format` is `token` (the default: letters, digits, `-` and `_`), `hex`, `base64` or `alphanumeric`, and `length` counts characters (bytes for `base64`), 32 by default.
 - `${{web.url}}` is a web service's public address, so services can point at each other in every environment and preview.
