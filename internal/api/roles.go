@@ -115,7 +115,7 @@ func (w *redactWriter) finish() {
 	if w.buf == nil {
 		return
 	}
-	out := mcp.RedactJSON(w.buf.Bytes())
+	out := viewerRedactJSON(w.buf.Bytes())
 	w.Header().Del("Content-Length")
 	w.ResponseWriter.WriteHeader(w.status)
 	_, _ = w.ResponseWriter.Write(out)
@@ -218,4 +218,59 @@ func roleOf(readOnly bool) string {
 		return store.RoleViewer
 	}
 	return store.RoleAdmin
+}
+
+// viewerRedactJSON hides what agents may see but read-only callers may
+// not: on top of the secret values every agent gets hidden, the text of
+// inline compose files (and its lines in plan and history diffs), which
+// hold literal passwords as often as not, and the alert webhook URL,
+// which is a credential for the chat it posts to.
+func viewerRedactJSON(b []byte) []byte {
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return b
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // keeps "<hidden>" readable
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(viewerHide("", mcp.Redact(v))); err != nil {
+		return b
+	}
+	return buf.Bytes()
+}
+
+func viewerHide(parent string, v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		if p, ok := t["path"].(string); ok && strings.HasPrefix(p, "compose.inline") {
+			for _, k := range []string{"from", "to"} {
+				if s, ok := t[k].(string); ok && s != "" {
+					t[k] = mcp.Hidden
+				}
+			}
+		}
+		for k, val := range t {
+			switch {
+			case parent == "compose" && k == "inline", k == "webhookUrl":
+				if s, ok := val.(string); ok && s != "" {
+					t[k] = mcp.Hidden
+				}
+			default:
+				t[k] = viewerHide(k, val)
+			}
+		}
+		return t
+	case []any:
+		for i := range t {
+			t[i] = viewerHide(parent, t[i])
+		}
+	}
+	return v
+}
+
+// readOnly says whether the request comes from a read-only identity.
+func readOnly(r *http.Request) bool {
+	id, ok := identityOf(r.Context())
+	return ok && id.ReadOnly
 }

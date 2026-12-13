@@ -210,6 +210,11 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 	f.want(201, "POST", "/api/v1/services", map[string]any{"project": "acme", "name": "stack",
 		"spec": map[string]any{"kind": "compose", "compose": map[string]any{"inline": "services:\n  a:\n    image: nginx\n    environment:\n      DB_PASSWORD: " + c + "-compose\n"}}}, &stack)
 	f.want(200, "PUT", "/api/v1/projects/acme/variables", map[string]any{"values": map[string]any{"production": map[string]string{"STRIPE_KEY": c + "-var"}}}, nil)
+	// A second revision, so plans, history and activity hold a diff of
+	// the file's lines.
+	f.want(200, "PUT", "/api/v1/services/"+stack.Service.ID+"/spec", map[string]any{"revision": 1,
+		"spec": map[string]any{"kind": "compose", "compose": map[string]any{"inline": "services:\n  a:\n    image: nginx\n    environment:\n      DB_PASSWORD: " + c + "-compose\n      API_KEY: " + c + "-compose2\n"}}}, nil)
+	f.want(200, "PUT", "/api/v1/system/alerts", map[string]any{"webhookUrl": "https://hooks.example.com/services/" + c + "-hook"}, nil)
 	var loc storageView
 	f.want(200, "POST", "/api/v1/storage", map[string]any{"name": "Main", "endpoint": endpoint, "region": "us-east-1", "bucket": "b",
 		"accessKeyId": "key", "secretAccessKey": c + "-s3"}, &loc)
@@ -226,10 +231,9 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 	f.want(200, "GET", "/api/v1/backups/key", nil, &key)
 	secrets := map[string]string{"env": c + "-env", "plain env": c + "-plain", "build arg": c + "-arg", "build secret": c + "-buildsecret",
 		"project variable": c + "-var", "storage key": c + "-s3", "database password": pw, "backup key": key["backupKey"],
-		"API token": "tok_full", "webhook secret": `"whsec"`, "GitHub App key": "PRIVATE KEY"}
-	// Known gap, being fixed separately: inline compose files reach
-	// viewers verbatim. Move it into secrets once they are redacted.
-	knownGaps := map[string]string{"inline compose file": c + "-compose"}
+		"API token": "tok_full", "webhook secret": `"whsec"`, "GitHub App key": "PRIVATE KEY",
+		"inline compose file": c + "-compose", "alert webhook URL": c + "-hook"}
+	knownGaps := map[string]string{}
 
 	var vt struct{ Token string }
 	f.want(200, "POST", "/api/v1/auth/viewer-token", nil, &vt)
@@ -314,7 +318,7 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 		}
 	}
 	// The admin saw what was seeded, so its absence above means something.
-	for _, name := range []string{"env", "plain env", "build arg", "build secret", "project variable", "database password", "backup key"} {
+	for _, name := range []string{"env", "plain env", "build arg", "build secret", "project variable", "database password", "backup key", "inline compose file", "alert webhook URL"} {
 		if !adminSaw[name] {
 			t.Errorf("no route showed the admin the %s: the check above proves nothing for it", name)
 		}

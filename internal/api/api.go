@@ -25,6 +25,7 @@ import (
 	"passify/internal/engine"
 	"passify/internal/fleet"
 	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/metrics"
 	"passify/internal/ops"
 	"passify/internal/proxy"
@@ -1088,6 +1089,9 @@ func (s *Server) composeFile(w http.ResponseWriter, r *http.Request) error {
 	f, err := s.eng.ComposeFile(r.Context(), v)
 	if err != nil {
 		return err
+	}
+	if readOnly(r) && f.Source == "inline" && f.Content != "" {
+		f.Content = mcp.Hidden // the file is where its passwords are
 	}
 	writeJSON(w, 200, f)
 	return nil
