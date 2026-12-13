@@ -104,7 +104,11 @@ launch() {
   timeout 600 "$INCUS" launch "$IMAGE" "$m" -q \
     -c security.nesting=true \
     -c security.syscalls.intercept.mknod=true \
-    -c security.syscalls.intercept.setxattr=true
+    -c security.syscalls.intercept.setxattr=true \
+    -c raw.lxc=lxc.apparmor.profile=unconfined
+  # (Unconfined AppArmor: current runc can't set a container's
+  # net.ipv4.ip_unprivileged_port_start under the host's LXC profile,
+  # "open sysctl …: permission denied"; a VM has no such layer.)
   # /dev/net/tun, as on any VPS: WireGuard falls back to it (userspace)
   # where the kernel module is missing.
   "$INCUS" config device add "$m" tun unix-char path=/dev/net/tun -q >/dev/null
@@ -162,6 +166,7 @@ NODE_IP="$(ipv4 "$NODE")"
 ok "$MAIN at $MAIN_IP, $NODE at $NODE_IP"
 
 # ----------------------------------------------------------------- install
+{
 if [ "$FROM" = none ]; then
   step "Installing the build under test with this checkout's install.sh"
   "$INCUS" file push "$ROOT/scripts/install.sh" "$MAIN/root/install.sh" -q
@@ -175,6 +180,8 @@ else
   vm "$MAIN" env PASSIFY_LISTEN=0.0.0.0:7171 PASSIFY_GITHUB_TOKEN="${GITHUB_TOKEN:-}" PASSIFY_REPO="$REPO" \
     bash /root/install.sh --version "$FROM"
 fi
+} 2>&1 | tee "$WORK/install.log"
+grep -qF "Panel:     http://$MAIN_IP:7171" "$WORK/install.log" || fail "install.sh didn't print the panel's address (http://$MAIN_IP:7171)"
 vm "$MAIN" systemctl is-active --quiet passify || fail "passify.service isn't running"
 vm "$MAIN" docker info >/dev/null || fail "Docker doesn't run on $MAIN"
 export PASSIFY_SERVER="http://$MAIN_IP:7171"

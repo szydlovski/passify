@@ -270,7 +270,10 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 systemctl --no-pager --lines=0 status passify.service | head -3 || true
-IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+# The address the default route leaves from; hostname -I can list
+# Docker's bridge (172.17.0.1) first.
+IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
+[ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 LISTEN="$(sed -n 's/^PASSIFY_LISTEN=//p' "$ENV_FILE" | tail -1)"
 echo
 echo "Passify $("$DIR/passifyd" --version) is running."
