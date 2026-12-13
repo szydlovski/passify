@@ -91,6 +91,9 @@ type previewState struct {
 	hosts    map[string]previewHost   // preview host → its environment
 	cookieMu sync.Mutex
 	key      []byte
+	// power: one sleep or wake per environment at a time, so a wake that
+	// comes in while the stops are being queued waits for them.
+	power sync.Map // env id → *sync.Mutex
 }
 
 type previewAction struct {
@@ -1241,9 +1244,13 @@ func (s *Server) sleepPreview(ctx context.Context, envID, who string) error {
 	if env.Preview.State == "sleeping" {
 		return nil
 	}
+	mu := s.powerLock(env.ID)
+	mu.Lock()
 	env.Preview.State, env.Preview.Message = "sleeping", ""
 	s.savePreview(ctx, env.ID, env.Preview)
-	if err := s.lifecycleAll(ctx, env.ID, "stop", who); err != nil {
+	err = s.lifecycleAll(ctx, env.ID, "stop", who)
+	mu.Unlock()
+	if err != nil {
 		return err
 	}
 	return s.eng.SyncRoutes(ctx)
@@ -1261,7 +1268,10 @@ func (s *Server) wakePreview(envID, who string) {
 	go func() {
 		c, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
+		mu := s.powerLock(envID)
+		mu.Lock()
 		err := s.lifecycleAll(c, envID, "start", who)
+		mu.Unlock()
 		env, e2 := s.st.Environment(c, envID)
 		if e2 != nil || env.Preview == nil {
 			return
@@ -1352,4 +1362,9 @@ func looksSecret(name, value string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Server) powerLock(envID string) *sync.Mutex {
+	m, _ := s.previews.power.LoadOrStore(envID, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
