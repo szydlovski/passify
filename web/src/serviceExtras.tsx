@@ -237,9 +237,9 @@ export function BucketCard({ s, value, onChange }: { s: Service; value: Spec["bu
           <input className="input mono" value={b.quota ?? ""} placeholder="none" inputMode="numeric"
             onChange={(e) => onChange({ ...b, quota: Number(e.target.value.replace(/\D/g, "")) || undefined })} /></label>
         <label className="field" style={{ flex: "1 1 120px" }}><span>Region</span>
-          <input className="input mono" value={b.region ?? ""} placeholder="garage" onChange={(e) => onChange({ ...b, region: e.target.value.trim() || undefined })} />
+          <input className="input mono" value={b.region ?? ""} placeholder="(old default)" onChange={(e) => onChange({ ...b, region: e.target.value.trim() || undefined })} />
           {(b.region ?? "") !== "us-east-1" && <small>Most S3 clients assume us-east-1 when they can't be told otherwise. Set it here, then redeploy the bucket and the services that use it.</small>}</label>
-        <label className="field" style={{ flex: "1 1 120px" }}><span>Garage version</span>
+        <label className="field" style={{ flex: "1 1 120px" }}><span>Server version</span>
           <input className="input mono" value={b.version ?? ""} onChange={(e) => onChange({ ...b, version: e.target.value || undefined })} /></label>
       </div>
     </div>

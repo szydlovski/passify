@@ -81,6 +81,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
   const [image, setImage] = useState("");
   const [engine, setEngine] = useState<Engine>("postgres");
   const [dbVersion, setDbVersion] = useState(ENGINE_VERSIONS.postgres[0]);
+  const [dbShared, setDbShared] = useState(true);
   const [composeMode, setComposeMode] = useState<"repo" | "inline">("repo");
   const [composePath, setComposePath] = useState("docker-compose.yml");
   const [composeInline, setComposeInline] = useState("");
@@ -173,7 +174,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
     if (src === "static" && output.trim()) sp.static = { output: output.trim() };
     if (src === "image" || (src === "worker" && workerFrom === "image")) sp.image = image.trim();
     if (src === "worker" && workerFrom === "image" && startCmd.trim()) sp.command = ["sh", "-c", startCmd.trim()];
-    if (src === "database") sp.database = { engine, version: dbVersion };
+    if (src === "database") sp.database = engine === "postgres" && dbShared ? { engine, version: "", shared: true } : { engine, version: dbVersion };
     if (src === "compose") sp.compose = composeMode === "repo" ? { path: composePath.trim() } : { inline: composeInline };
     if (host.trim() && src !== "database" && src !== "worker") {
       sp.domains = [{
@@ -453,24 +454,43 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
                   </button>
                 ))}
               </div>
-              <label className="field"><span>Version</span>
-                <select className="select" value={dbVersion} onChange={(e) => setDbVersion(e.target.value)}>
-                  {ENGINE_VERSIONS[engine].map((v) => <option key={v} value={v}>{v.replace(/-alpine$/, "")}</option>)}
-                </select>
-                <small>A password is generated. Other services connect with <span className="mono">{"${{"}{name || "db"}.url{"}}"}</span>.</small>
-              </label>
+              {engine === "postgres" && (
+                <div className="preset-grid">
+                  <button type="button" className={"choice sm" + (dbShared ? " on" : "")} onClick={() => setDbShared(true)}>
+                    <b>Shared</b><span>A database and login of its own on the shared Postgres server. Light on memory; good for small apps</span>
+                  </button>
+                  <button type="button" className={"choice sm" + (!dbShared ? " on" : "")} onClick={() => setDbShared(false)}>
+                    <b>Dedicated</b><span>Its own server and volume: own resources, version, limits and extra databases</span>
+                  </button>
+                </div>
+              )}
+              {engine === "postgres" && dbShared ? (
+                <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+                  Passify names the database and its login and generates a password. It shares the server's CPU, memory and restarts with other shared databases, and can't switch to dedicated later (create a dedicated one and restore a backup into it).
+                  Other services connect with <span className="mono">{"${{"}{name || "db"}.url{"}}"}</span>.
+                </div>
+              ) : (
+                <label className="field"><span>Version</span>
+                  <select className="select" value={dbVersion} onChange={(e) => setDbVersion(e.target.value)}>
+                    {ENGINE_VERSIONS[engine].map((v) => <option key={v} value={v}>{v.replace(/-alpine$/, "")}</option>)}
+                  </select>
+                  <small>A password is generated. Other services connect with <span className="mono">{"${{"}{name || "db"}.url{"}}"}</span>.</small>
+                </label>
+              )}
             </>
           )}
           {src === "bucket" && (
             <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-              Runs <b style={{ color: "var(--text)" }}>Garage</b>, an S3-compatible server, with one bucket and a generated access key.
+              S3-compatible storage with one bucket and a generated access key.
               Other services connect with <span className="mono">{"${{"}{name || "files"}.endpoint{"}}"}</span>, <span className="mono">.bucket</span>, <span className="mono">.accessKeyId</span> and <span className="mono">.secretAccessKey</span>.
             </div>
           )}
           <label className="field"><span>Name</span>
             <input className="input" value={name} autoFocus placeholder={src === "database" ? "db" : src === "bucket" ? "files" : "web"}
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
-            <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>
+            {src === "database" && engine === "postgres" && dbShared
+              ? <small>The service's name in Passify. Apps reach the database through <span className="mono">{"${{"}{name || "name"}.url{"}}"}</span>.</small>
+              : <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>}
           </label>
           {remotes.length > 0 && (
             <label className="field"><span>Server</span>

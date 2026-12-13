@@ -19,6 +19,25 @@ A database is a service of kind `database` with an engine and a version (the ima
 
 Passify generates the password when you create it, gives the data a named volume, and adds a health check. The first database is named after the service unless you set `database`.
 
+## Shared or dedicated
+
+A Postgres database can be **shared**: instead of a server of its own, it gets a database and a login on the one Postgres server Passify runs for the whole instance. That login reaches only its own database.
+
+```json
+{ "kind": "database", "database": { "engine": "postgres", "shared": true } }
+```
+
+Shared databases are light: ten small apps don't need ten Postgres servers. The trade-offs:
+
+- They share the server's CPU, memory and disk, so a busy one slows the others. `connections` caps how many connections each login may open (default 20).
+- One version for all of them (Postgres 17), and restarts or upgrades of the server touch them all.
+- No extra databases, ports, limits, volumes or other servers: those belong to a dedicated database.
+- Shared or dedicated is fixed once created. To move, create the other kind and restore a backup into it.
+
+Passify names a shared database and its login (the service name plus a short id, so names never clash) and generates the password. Apps reach it at `shared-postgres.internal:5432`; `${{db.url}}` gives the whole URL, as for any database. Backups dump it with `pg_dump`, without owners, so a dump restores into a shared or a dedicated database alike. Stopping a shared database closes its login and ends its connections; deleting it keeps the data (login closed) unless you choose to delete the data too.
+
+The panel offers both when you create a Postgres database; shared is the default there. Through the API, the MCP server or a stack file, a database is dedicated unless it says `"shared": true`. **Settings → Server** shows the shared server and which services use it (also `GET /api/v1/system/shared-postgres`, or the `system.shared_postgres` operation over MCP).
+
 ## Connecting
 
 Other services in the same environment reach the database by its service name. Use a reference rather than copying the password:

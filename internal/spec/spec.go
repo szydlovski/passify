@@ -277,6 +277,46 @@ type DB struct {
 	// Admin is who the dump tools log in as when it isn't the engine's
 	// usual admin (MySQL databases adopted from compose with only a user).
 	Admin string `json:"-"`
+	// Shared puts the database on the Postgres server Passify runs for the
+	// whole instance instead of a container of its own: one database and
+	// one login for this service, which reach nothing else on that
+	// server. Cheap for small apps; they share its CPU, memory, version
+	// and restarts. Postgres only, fixed once created. Passify names the
+	// database and its login (Database and User) so they are unique on
+	// the server.
+	Shared bool `json:"shared,omitempty"`
+	// Connections caps how many connections a shared database's login may
+	// open at once. Default SharedConnections.
+	Connections int `json:"connections,omitempty"`
+}
+
+// The shared Postgres server: its version, the connection cap a shared
+// database gets by default, and the host name services reach it at
+// inside their environment.
+const (
+	SharedPostgresVersion = "17-alpine"
+	SharedConnections     = 20
+	SharedPostgresHost    = "shared-postgres.internal"
+)
+
+// SharedName is the database and login a shared database gets on the
+// shared server: the service name and part of its id, so services with
+// the same name in different environments or projects never collide.
+func SharedName(service, id string) string {
+	n := strings.ReplaceAll(service, "-", "_")
+	if n == "" || !(n[0] >= 'a' && n[0] <= 'z' || n[0] == '_') {
+		n = "db_" + n
+	}
+	_, short, _ := strings.Cut(id, "_")
+	if len(n) > 50 {
+		n = n[:50]
+	}
+	return strings.ToLower(n + "_" + short)
+}
+
+// IsShared reports whether a spec is a shared database.
+func (s *Service) IsShared() bool {
+	return s != nil && s.Database != nil && s.Database.Shared && (s.Kind == KindDatabase || s.Kind == KindPostgres)
 }
 
 // SQL reports whether the engine has databases and users.
@@ -438,8 +478,19 @@ func (s *Service) Normalize(name string) {
 		}
 	}
 	s.Upgrade()
-	if s.Kind == KindDatabase && s.Database != nil {
+	if s.Kind == KindDatabase && s.Database != nil && s.Database.Shared {
+		// Passify names the database and login (store.CreateService) and
+		// keeps them; the server's version is the shared one.
 		db := s.Database
+		if db.Engine == EnginePostgres {
+			db.Version = SharedPostgresVersion
+		}
+		if db.Connections == 0 {
+			db.Connections = SharedConnections
+		}
+	} else if s.Kind == KindDatabase && s.Database != nil {
+		db := s.Database
+		db.Connections = 0
 		if db.HasDatabases() {
 			if db.User == "" {
 				db.User = "postgres"
@@ -597,6 +648,23 @@ func (s *Service) Validate() error {
 		}
 		if len(s.Domains) > 0 {
 			add("database: databases cannot have public domains")
+		}
+		if d := s.Database; d != nil && d.Shared {
+			if d.Engine != EnginePostgres {
+				add("database.shared: only Postgres databases can be shared")
+			}
+			if len(d.Databases) > 0 {
+				add("database.shared: a shared database has one database; create another shared database for another app")
+			}
+			if d.Connections < 0 || d.Connections > 500 {
+				add("database.connections: between 1 and 500")
+			}
+			if s.Server != "" {
+				add("database.shared: shared databases live on the main server; leave server empty")
+			}
+			if len(s.Ports) > 0 || len(s.Volumes) > 0 || len(s.Files) > 0 || len(s.Command) > 0 || s.Limits != nil || len(s.Env) > 0 {
+				add("database.shared: ports, volumes, files, command, env and limits belong to a database's own server; use a dedicated database for them")
+			}
 		}
 	case KindBucket:
 		if s.Bucket == nil {
@@ -795,6 +863,9 @@ func (s *Service) Validate() error {
 // Stateful services cannot run two copies at once (a volume is in use,
 // or a database holds a lock), so they are replaced stop-then-start.
 func (s *Service) Stateful() bool {
+	if s.IsShared() {
+		return false
+	}
 	return s.Kind == KindDatabase || s.Kind == KindBucket || len(s.Volumes) > 0
 }
 

@@ -1,7 +1,7 @@
 import { HealthStrip, ObserveTab, routed } from "../observe";
 import { FromRepoNotice } from "../stack";
 import { ServiceBackups, useBackups } from "../serviceBackups";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, streamLogs, tailLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
@@ -152,12 +152,13 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked: false, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
+  const shared = !!s.spec?.database?.shared;
   const sections: [string, string, boolean][] = [
     ["general", "General", true],
-    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", true],
+    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", !shared],
     ["cron", "Cron jobs", s.kind === "app"],
     ["databases", "Databases", s.kind === "database"],
-    ["volumes", "Volumes & files", s.kind !== "static"],
+    ["volumes", "Volumes & files", s.kind !== "static" && !shared],
     ["compose", "Compose file", s.kind === "compose"],
     ["backups", "Backups", hasBackups],
     ["advanced", "Name & delete", true],
@@ -951,6 +952,32 @@ function VariablesTab({ s, e }: { s: Service; e: Edit }) {
 }
 
 // ---------- databases ----------
+
+// SharedDatabase: a database and login on the shared Postgres server.
+function SharedDatabase({ s, e, refRow }: { s: Service; e: Edit; refRow: (r: string, what: string) => ReactNode }) {
+  const p = e.draft.database!;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="card card-pad">
+        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>Shared server
+          <Help>This database lives on the one Postgres server Passify runs for all shared databases. Its login reaches only this database. The server's CPU, memory, version and restarts are shared with the other databases on it; pick a dedicated database for anything big or busy.</Help></div>
+        <div className="kv2">
+          <span>Engine</span><span>{ENGINE.postgres} {p.version.replace(/-alpine$/, "")}, shared</span>
+          <span>Host</span><span className="mono">shared-postgres.internal:5432 <span className="muted">(inside {s.environment})</span></span>
+          <span>Database</span><span className="mono">{p.database ?? "named when created"}</span>
+          <span>Login</span><span className="mono">{p.user ?? "named when created"}</span>
+        </div>
+        {refRow(`${s.name}.url`, "connection URL for apps")}
+      </div>
+      <div className="card card-pad">
+        <label className="field" style={{ maxWidth: 260 }}><span>Connection limit</span>
+          <input className="input mono" value={p.connections ?? ""} placeholder="20" inputMode="numeric"
+            onChange={(ev) => e.set((d) => ({ ...d, database: { ...d.database!, connections: Number(ev.target.value.replace(/\D/g, "")) || undefined } }))} />
+          <small>How many connections this database's login may open at once, so one app can't take the whole server. Applies on the next deploy.</small></label>
+      </div>
+    </div>
+  );
+}
 function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
   const toast = useToast();
   const p = e.draft.database ?? { engine: "postgres" as const, version: "" };
@@ -964,6 +991,7 @@ function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
     <span className="ref-row"><span className="mono">{`\${{${r}}}`}</span> <span className="muted">{what}</span>
       <button type="button" className="icon-btn" title="Copy" onClick={() => copy(`\${{${r}}}`)}><Icon name="copy" size={13} /></button></span>
   );
+  if (p.shared) return <SharedDatabase s={s} e={e} refRow={refRow} />;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div className="card card-pad">
@@ -1202,6 +1230,7 @@ function ComposeTab({ s, e }: { s: Service; e: Edit }) {
 
 // ---------- settings ----------
 function SettingsTab({ s, e }: { s: Service; e: Edit }) {
+  const shared = !!s.spec?.database?.shared;
   const d = e.draft;
   const setGit = (patch: Partial<NonNullable<Spec["git"]>>) => e.set((x) => ({ ...x, git: { ...x.git!, ...patch } }));
   const setBuild = (patch: Partial<NonNullable<Spec["build"]>>) => e.set((x) => ({ ...x, build: { ...x.build, ...patch } }));
@@ -1234,7 +1263,12 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
           <label className="field"><span>Image</span>
             <input className="input mono" value={d.image ?? ""} onChange={(ev) => e.set((x) => ({ ...x, image: ev.target.value }))} placeholder="ghcr.io/owner/app:latest" /></label>
         )}
-        {s.kind === "database" && (
+        {s.kind === "database" && d.database?.shared && (
+          <div className="muted" style={{ fontSize: 13 }}>
+            {ENGINE.postgres} on the shared server, database <span className="mono">{d.database?.database}</span>. To move it to a server of its own, create a dedicated database and restore a backup of this one into it.
+          </div>
+        )}
+        {s.kind === "database" && !d.database?.shared && (
           <div className="muted" style={{ fontSize: 13 }}>
             {ENGINE[d.database?.engine ?? "postgres"]} {d.database?.version}{d.database?.engine !== "redis" && <>, database <span className="mono">{d.database?.database ?? "app"}</span></>}. Changing the major version needs a dump and restore, so it isn't offered here.
           </div>
@@ -1292,9 +1326,9 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
 
       {s.kind === "static" && <StaticCard e={e} />}
       {s.kind === "bucket" && <BucketCard s={s} value={d.bucket} onChange={(bucket) => e.set((x) => ({ ...x, bucket }))} />}
-      {<ServerCard s={s} value={d.server} onChange={(server) => e.set((x) => ({ ...x, server }))} />}
+      {!shared && <ServerCard s={s} value={d.server} onChange={(server) => e.set((x) => ({ ...x, server }))} />}
       {s.kind === "app" && <PreDeployCard value={d.preDeploy} onChange={(preDeploy) => e.set((x) => ({ ...x, preDeploy }))} />}
-      {(s.kind === "app" || s.kind === "database" || s.kind === "bucket") && <LimitsCard value={d.limits} onChange={(limits) => e.set((x) => ({ ...x, limits }))} />}
+      {(s.kind === "app" || (s.kind === "database" && !shared) || s.kind === "bucket") && <LimitsCard value={d.limits} onChange={(limits) => e.set((x) => ({ ...x, limits }))} />}
 
       {s.kind === "app" && (
         <div className="card card-pad">

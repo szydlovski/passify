@@ -317,12 +317,20 @@ Changing ports restarts nothing. Clones and previews don't copy ports.
 ## Buckets
 
 `{"kind": "bucket", "bucket": {"quota"?: 10}}` runs S3-compatible storage
-([Garage](https://garagehq.deuxfleurs.fr)) with one bucket and a generated
-key. Other services connect with `${{files.endpoint}}`, `${{files.bucket}}`,
+(Garage, an internal detail: clients never see the name) with one bucket and a
+generated key. Other services connect with `${{files.endpoint}}`, `${{files.bucket}}`,
 `${{files.accessKeyId}}`, `${{files.secretAccessKey}}` and `${{files.region}}`
 (path-style). A domain on port 3900 exposes the S3 API; on port 3902 it serves
 the bucket's files read-only to anyone, like a CDN. Its data volume is backed
 up like any other.
+
+`{"kind": "database", "database": {"engine": "postgres", "shared": true}}` is
+a shared database: a database and login of its own (named by Passify) on one
+Postgres server Passify runs for the whole instance (`passify-postgres`,
+created on first use, joined to each environment as
+`shared-postgres.internal`). Cheap, but it shares that server's resources,
+version and restarts; `connections` caps its logins (default 20). Fixed once
+created.
 
 ## API in one minute
 

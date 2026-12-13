@@ -424,6 +424,16 @@ func scanService(r interface{ Scan(...any) error }) (Service, error) {
 func (s *Store) CreateService(ctx context.Context, envID, name, actor string, sp *spec.Service) (Service, error) {
 	ts := now()
 	id := NewID("svc")
+	if sp.IsShared() {
+		// A shared database's name and login are unique on the shared
+		// server, whatever the spec was copied from.
+		cp := *sp
+		db := *sp.Database
+		db.Database = spec.SharedName(name, id)
+		db.User = db.Database
+		cp.Database = &db
+		sp = &cp
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Service{}, err

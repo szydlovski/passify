@@ -1,15 +1,15 @@
 ---
 title: Buckets
-description: S3-compatible storage served by Garage.
+description: S3-compatible storage with a generated key.
 ---
 
 ```json
 { "kind": "bucket", "bucket": { "quota": 10 } }
 ```
 
-A bucket service runs [Garage](https://garagehq.deuxfleurs.fr) with one bucket and a generated key. `quota` is in GiB (0 for none).
+A bucket service is S3-compatible storage with one bucket and a generated key. `quota` is in GiB (0 for none).
 
-`region` is the region the S3 API answers as. New buckets use `us-east-1`, which is what most S3 libraries assume when a tool gives no way to set one, so they work without extra settings. Buckets made before 1.2.1 answer as `garage`: set `"region": "us-east-1"` and redeploy the bucket and the services that use it to switch. A request signed for another region fails with a bare `400` on `HeadBucket`.
+`region` is the region the S3 API answers as. New buckets use `us-east-1`, which is what most S3 libraries assume when a tool gives no way to set one, so they work without extra settings. Buckets made before 1.2.1 answer as an older default region name: set `"region": "us-east-1"` and redeploy the bucket and the services that use it to switch. A request signed for another region fails with a bare `400` on `HeadBucket`.
 
 Other services connect with references (path-style addressing):
 

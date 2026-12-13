@@ -30,7 +30,7 @@ export interface Spec {
   };
   static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
   compose?: { path?: string; inline?: string; host?: boolean };
-  database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[] };
+  database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[]; shared?: boolean; connections?: number };
   files?: SpecFile[];
   env?: Record<string, string>;
   command?: string[];
@@ -432,6 +432,7 @@ export const api = {
   zoneRecords: (zone: string) => call<ZoneRecord[]>("GET", `/dns/zones/${zone}/records`),
   deleteZoneRecord: (zone: string, id: string) => call<ZoneRecord>("DELETE", `/dns/zones/${zone}/records/${id}`),
   system: () => call<SystemInfo>("GET", "/system"),
+  sharedPostgres: () => call<SharedPostgres>("GET", "/system/shared-postgres"),
   release: (fresh = false) => call<ReleaseInfo>("GET", `/system/release${fresh ? "?fresh=1" : ""}`),
   setReleaseRepo: (repo: string) => call<ReleaseInfo>("PUT", "/system/release-repo", { repo }),
   installRelease: (release: string) => call<UpdateRecord>("POST", "/system/update", { release }),
@@ -583,4 +584,9 @@ export type AutoUpdate = {
   enabled: boolean; hour: number;
   status: { day?: string; at?: string; version?: string; state?: "current" | "installing" | "waiting" | "failed"; message?: string };
   gate: { ok: boolean; why?: string };
+};
+
+export type SharedPostgres = {
+  running: boolean; version: string; databases: number; sizeBytes: number;
+  services: { id: string; service: string; database: string; connections: number; deployed: boolean }[];
 };

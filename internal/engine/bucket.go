@@ -46,7 +46,7 @@ func (e *Engine) garage(ctx context.Context, ctr string, args ...string) (string
 		return out, err
 	}
 	if code != 0 {
-		return out, fmt.Errorf("garage %s: %s", strings.Join(args, " "), lastLine(out))
+		return out, fmt.Errorf("storage %s: %s", strings.Join(args, " "), lastLine(out))
 	}
 	return out, nil
 }
@@ -64,7 +64,7 @@ func (e *Engine) setupBucket(ctx context.Context, rep *ops.Reporter, s store.Ser
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("garage did not start: %w", err)
+			return fmt.Errorf("the storage server did not start: %w", err)
 		}
 		time.Sleep(time.Second)
 	}

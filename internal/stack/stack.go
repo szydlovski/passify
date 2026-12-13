@@ -405,6 +405,9 @@ func keepValues(cur, sp *spec.Service) {
 	if sp.Database.Password == "" {
 		sp.Database.Password = cur.Database.Password
 	}
+	if cur.Database.Shared && sp.Database.Shared {
+		sp.Database.Database, sp.Database.User = cur.Database.Database, cur.Database.User
+	}
 	for i := range sp.Database.Databases {
 		d := &sp.Database.Databases[i]
 		for _, o := range cur.Database.Databases {
@@ -549,7 +552,13 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 				sp.Volumes = nil
 			}
 		}
-		if db := sp.Database; db != nil {
+		if db := sp.Database; db != nil && db.Shared {
+			// Passify names it.
+			db.Password, db.Database, db.User = "", "", ""
+			if db.Connections == spec.SharedConnections {
+				db.Connections = 0
+			}
+		} else if db := sp.Database; db != nil {
 			db.Password = ""
 			for i := range db.Databases {
 				db.Databases[i].Password = ""

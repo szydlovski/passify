@@ -353,6 +353,7 @@ func (e *Engine) RunIn(ctx context.Context, serviceID, command string) (string, 
 // RemoveEnvNetwork removes an environment's private network once its
 // services are gone.
 func (e *Engine) RemoveEnvNetwork(ctx context.Context, envID string) {
+	e.leaveSharedPG(ctx, envID)
 	for _, v := range e.allViews(ctx) {
 		_, _ = v.docker.NetworkRemove(ctx, envNetwork(envID), client.NetworkRemoveOptions{})
 	}

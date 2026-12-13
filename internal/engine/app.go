@@ -40,6 +40,8 @@ func DeploySteps(sp *spec.Service) []string {
 
 func deploySteps(sp *spec.Service) []string {
 	switch {
+	case sp.IsShared():
+		return []string{"Prepare shared server", "Create database", "Connect environment"}
 	case sp.Kind == spec.KindStatic && sp.Server != "":
 		return []string{"Fetch source", "Build site", "Publish files", "Package site", "Ship image", "Start new container", "Health check", "Switch traffic", "Retire old container"}
 	case sp.Kind == spec.KindStatic:
@@ -77,6 +79,9 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	}
 	if sp.Kind == spec.KindStatic {
 		return e.deployStatic(ctx, rep, s, sp, rev)
+	}
+	if sp.IsShared() {
+		return e.deployShared(ctx, rep, s, sp, rev)
 	}
 	target, err := e.ServerID(ctx, sp.Server)
 	if err != nil {
@@ -160,7 +165,13 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			break
 		}
 		w := rep.Writer()
-		err := x.pull(ctx, image, w)
+		var out io.Writer = w
+		if sp.Kind == spec.KindBucket {
+			// Which S3 server stands behind a bucket is Passify's business.
+			out = io.Discard
+			rep.Logf("fetching the storage server")
+		}
+		err := x.pull(ctx, image, out)
 		w.Flush()
 		if err != nil {
 			if !x.imageExists(ctx, image) {
@@ -600,6 +611,9 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "stop")
 	}
+	if sp.IsShared() {
+		return e.main.stopShared(ctx, rep, s, sp)
+	}
 	if x, err := e.at(ctx, s.ID); err != nil {
 		return err
 	} else if x != e {
@@ -627,6 +641,9 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "start")
+	}
+	if sp.IsShared() {
+		return e.main.startShared(ctx, rep, s, sp)
 	}
 	if x, err := e.at(ctx, s.ID); err != nil {
 		return err
@@ -663,6 +680,9 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "restart")
 	}
+	if sp.IsShared() {
+		return e.main.restartShared(ctx, rep, sp)
+	}
 	if x, err := e.at(ctx, s.ID); err != nil {
 		return err
 	} else if x != e {
@@ -688,6 +708,9 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // Remove deletes a service's containers. Named volumes are kept unless
 // purge is set: deleting data should never be a side effect.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge bool) error {
+	if sp.IsShared() {
+		return e.main.removeShared(ctx, rep, sp, purge)
+	}
 	if sp.Kind != spec.KindCompose {
 		if x, err := e.at(ctx, s.ID); err != nil {
 			return err
@@ -824,8 +847,27 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 	}
 	e.mu.Unlock()
 	// Static sites run no container: they are up when their files are.
+	// Shared databases are up when the shared server is.
 	if svcs, err := e.st.Services(ctx, store.ServiceFilter{}); err == nil {
+		sharedUp := -1
 		for _, v := range svcs {
+			if v.Kind == spec.KindDatabase && IsSharedDeploy(v.LiveImage) {
+				if sharedUp == -1 {
+					sharedUp = 0
+					if e.sharedRunning(ctx) {
+						sharedUp = 1
+					}
+				}
+				st := Status{State: "missing", Container: SharedPGName}
+				if sharedUp == 1 {
+					st.State, st.Total = "stopped", 1
+					if v.Desired == "running" {
+						st.State, st.Running = "running", 1
+					}
+				}
+				out[v.ID] = st
+				continue
+			}
 			if v.Kind != spec.KindStatic || v.DeployedRevision == 0 || e.Placement(v.ID) != "" {
 				continue // a site on another server has a container: as above
 			}
@@ -874,6 +916,9 @@ func (e *Engine) Logs(ctx context.Context, s store.Service, tail int, follow boo
 	}
 	if s.Kind == spec.KindStatic && e.Placement(s.ID) == "" {
 		return errors.New("static sites have no container logs; see the deploy log")
+	}
+	if s.Kind == spec.KindDatabase && IsSharedDeploy(s.LiveImage) {
+		return errors.New("a shared database has no logs of its own: its server is shared with other databases; see the deploy log")
 	}
 	if x, err := e.at(ctx, s.ID); err != nil {
 		return err

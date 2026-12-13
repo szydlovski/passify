@@ -267,6 +267,7 @@ func (s *Server) Handler() http.Handler {
 	h("PATCH /api/v1/servers/{id}", s.renameServer)
 	h("PUT /api/v1/servers/{id}/mesh", s.setServerMesh)
 	h("GET /api/v1/system", s.getSystem)
+	h("GET /api/v1/system/shared-postgres", s.getSharedPostgres)
 	h("POST /api/v1/system/update", s.update)
 	h("GET /api/v1/system/auto-update", s.getAutoUpdate)
 	h("PUT /api/v1/system/auto-update", s.putAutoUpdate)
@@ -532,7 +533,11 @@ func (s *Server) view(v store.Service, statuses map[string]engine.Status) Servic
 		Pending: v.DeployedRevision != 0 && v.Revision != v.DeployedRevision}
 	if v.Spec != nil && v.Spec.Kind == spec.KindDatabase && v.Spec.Database != nil {
 		d := v.Spec.Database
-		out.Connection = d.URL(v.Name, d.Database, d.User, d.Password)
+		host := v.Name
+		if v.Spec.IsShared() {
+			host = spec.SharedPostgresHost
+		}
+		out.Connection = d.URL(host, d.Database, d.User, d.Password)
 	}
 	return out
 }
@@ -735,6 +740,9 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 		return errf(400, "bad_request", "", "spec is required")
 	}
 	keepSecrets(v.Spec, body.Spec)
+	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+		return err
+	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
 		return err
 	}
@@ -745,6 +753,39 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	writeJSON(w, 200, plan)
 	return nil
+}
+
+// getSharedPostgres says how the shared Postgres server is doing.
+func (s *Server) getSharedPostgres(w http.ResponseWriter, r *http.Request) error {
+	st := s.eng.SharedPostgres(r.Context())
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	list := []map[string]any{}
+	for _, v := range svcs {
+		if v.Kind != spec.KindDatabase {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if err != nil || !full.Spec.IsShared() {
+			continue
+		}
+		d := full.Spec.Database
+		list = append(list, map[string]any{"id": v.ID, "service": target(v), "database": d.Database, "connections": d.Connections, "deployed": v.DeployedRevision > 0})
+	}
+	writeJSON(w, 200, map[string]any{"running": st.Running, "version": st.Version, "databases": st.Databases, "sizeBytes": st.SizeBytes, "services": list})
+	return nil
+}
+
+// sharedSwitch refuses turning a database between shared and dedicated:
+// the data would stay behind on the other server.
+func sharedSwitch(old, new *spec.Service) error {
+	if old == nil || new == nil || old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
+		return nil
+	}
+	return errf(422, "invalid_spec", "create a new database service, then restore a backup of this one into it",
+		"a database can't switch between shared and dedicated after it is created")
 }
 
 // keepSecrets lets clients omit database passwords they never saw: an
@@ -782,6 +823,10 @@ func keepSecrets(old, new *spec.Service) {
 	var prev *spec.DB
 	if old != nil {
 		prev = old.Database
+	}
+	if prev != nil && prev.Shared && new.Database.Shared {
+		// Passify named them when the database was created.
+		new.Database.Database, new.Database.User = prev.Database, prev.User
 	}
 	if new.Database.Password == "" {
 		if prev != nil && prev.Password != "" {
@@ -906,6 +951,9 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
 	}
 	keepSecrets(v.Spec, body.Spec)
+	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+		return err
+	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
 		return err
 	}
