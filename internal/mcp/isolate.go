@@ -110,7 +110,13 @@ func (t *tools) runIsolated(ctx context.Context, in scriptIn) (ScriptResult, err
 	if err := cmd.Start(); err != nil {
 		return ScriptResult{}, err
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
 	enc := json.NewEncoder(stdin)
 	if err := enc.Encode(childMsg{Job: &scriptJob{In: in, MaxWait: t.maxWait}}); err != nil {
 		return ScriptResult{}, err
@@ -131,13 +137,30 @@ func (t *tools) runIsolated(ctx context.Context, in scriptIn) (ScriptResult, err
 			}
 		}
 	}
+	// The child is gone or going; reap it so stderr is complete and no
+	// longer written to before reading it.
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	waited = true
 	if ctx.Err() != nil {
 		return ScriptResult{Error: "time limit reached"}, nil
 	}
-	if strings.Contains(stderr.String(), "out of memory") || strings.Contains(stderr.String(), "cannot allocate memory") {
+	if outOfMemory(stderr.String()) {
 		return ScriptResult{Error: fmt.Sprintf("the script used more than %d MB of memory and was stopped", scriptMemory>>20)}, nil
 	}
 	return ScriptResult{Error: "the script stopped unexpectedly: " + lastLines(stderr.String(), 3)}, nil
+}
+
+// outOfMemory reads a child's last words: the Go runtime's, the kernel
+// refusing memory (ENOMEM, errno 12), or the race detector's own
+// allocator failing under the same limit.
+func outOfMemory(stderr string) bool {
+	for _, s := range []string{"out of memory", "cannot allocate memory", "failed to allocate", "errno: 12"} {
+		if strings.Contains(stderr, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // scriptChildEnv keeps a test's own markers (PASSIFY_SCRIPT_CHILD) and

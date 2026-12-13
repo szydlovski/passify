@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,24 +90,29 @@ func TestScriptMemoryIsBounded(t *testing.T) {
 		"let s='x'.repeat(2**31); return s.length",
 	} {
 		before := heapInUse()
-		peak := before
-		stop := make(chan struct{})
+		var peak atomic.Uint64
+		peak.Store(before)
+		stop, done := make(chan struct{}), make(chan struct{})
 		go func() {
+			defer close(done)
 			for {
 				select {
 				case <-stop:
 					return
 				case <-time.After(5 * time.Millisecond):
-					peak = max(peak, heapInUse())
+					if h := heapInUse(); h > peak.Load() {
+						peak.Store(h)
+					}
 				}
 			}
 		}()
 		out, isErr := call(t, cs, "run_script", map[string]any{"script": script, "timeoutSeconds": 20})
 		close(stop)
+		<-done
 		if !isErr || !strings.Contains(out, "memory") {
 			t.Errorf("%s: want a memory error, got %v %s", script, isErr, out)
 		}
-		if grew := int64(peak) - int64(before); grew > 128<<20 {
+		if grew := int64(peak.Load()) - int64(before); grew > 128<<20 {
 			t.Errorf("%s: passifyd's heap grew by %d MB", script, grew>>20)
 		}
 	}
