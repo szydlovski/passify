@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +33,16 @@ func TestServiceLifecycle(t *testing.T) {
 	if op := f.waitOp(c.Operation.ID); op.State != "succeeded" {
 		t.Fatalf("first deploy %s: %s", op.State, op.Error)
 	}
+	// What reached Docker: the image, the env and the labels Passify
+	// finds its containers by.
+	runs := func(want string) {
+		t.Helper()
+		c, ok := f.docker.lastCreate("acme-production-")
+		if !ok || c.Image != "nginx:alpine" || !slices.Contains(c.Env, want) || c.Labels["dev.passify.service"] != id {
+			t.Errorf("Docker was asked for %+v (found %v), want %s", c, ok, want)
+		}
+	}
+	runs("MODE=prod")
 	// The same name, or a host another service has, is refused.
 	f.want(409, "POST", "/api/v1/services", map[string]any{"project": "acme", "name": "web", "spec": map[string]any{"kind": "app", "image": "x"}}, nil)
 	if code, _ := f.do("POST", "/api/v1/services", map[string]any{"project": "acme", "name": "web2",
@@ -67,8 +78,8 @@ func TestServiceLifecycle(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	f.want(200, "POST", "/api/v1/services/"+id+"/plan", map[string]any{"spec": sp}, &plan)
-	if plan.Effect == "" {
-		t.Errorf("plan %+v", plan)
+	if plan.Effect != "redeploy" {
+		t.Errorf("an env change planned %q, want redeploy: %+v", plan.Effect, plan)
 	}
 	f.want(400, "POST", "/api/v1/services/"+id+"/plan", map[string]any{}, nil)
 	sp.Env["DB"] = "${{nothere.url}}"
@@ -87,6 +98,7 @@ func TestServiceLifecycle(t *testing.T) {
 	if put.Operation == nil || f.waitOp(put.Operation.ID).State != "succeeded" {
 		t.Fatalf("second deploy %+v", put)
 	}
+	runs("MODE=staging")
 	stale := sp
 	stale.Env = map[string]string{"MODE": "other"}
 	f.want(409, "PUT", "/api/v1/services/"+id+"/spec", map[string]any{"revision": v.Revision, "spec": stale}, nil)
@@ -135,6 +147,7 @@ func TestServiceLifecycle(t *testing.T) {
 	if env.Env["MODE"] != "prod" {
 		t.Errorf("after rollback env %v", env.Env)
 	}
+	runs("MODE=prod")
 	f.want(404, "POST", "/api/v1/services/"+id+"/rollback", map[string]any{"revision": 99}, nil)
 	f.want(404, "POST", "/api/v1/services/"+id+"/rollback", map[string]any{"deployment": "op_none"}, nil)
 	f.start("POST", "/api/v1/services/"+id+"/rollback", map[string]any{}) // the previous one
