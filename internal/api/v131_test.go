@@ -41,6 +41,17 @@ func TestCreateReportsBrokenReferences(t *testing.T) {
 	if out["operation"] != nil || out["deploySkipped"] == nil {
 		t.Fatalf("deployed with broken references: %v", out)
 	}
+	// Git services deploy on push unless the spec turns it off, and say so.
+	if code, out := create(`{"project":"shop","name":"site","spec":{"kind":"app","git":{"repo":"o/r"}}}`); code != 201 || out["warnings"] != nil {
+		t.Fatalf("git app: %d %v", code, out)
+	}
+	if v, _ := s.loadService(ctx, "shop.production.site"); !v.Spec.AutoDeploy {
+		t.Fatal("autoDeploy not on by default")
+	}
+	code, out = create(`{"project":"shop","name":"site2","spec":{"kind":"app","git":{"repo":"o/r"},"autoDeploy":false}}`)
+	if ws, _ := out["warnings"].([]any); code != 201 || len(ws) != 1 || !strings.Contains(ws[0].(string), "won't deploy") {
+		t.Fatalf("autoDeploy off: %d %v", code, out)
+	}
 	v, _ := s.loadService(ctx, "shop.production.files")
 	if got := v.Spec.RefFields(v.Name); len(got) == 0 || got[2] != "${{files.accessKeyId}}" {
 		t.Fatalf("provides = %v", got)

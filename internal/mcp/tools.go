@@ -144,7 +144,7 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "One service: its full spec (secret values hidden), live status, deployed vs current revision, the references it uses (and whether each resolves), the references it provides to other services (provides, e.g. ${{files.accessKeyId}}) and any running operation. revisions=true adds the spec history.",
 		Annotations: readOnly}, t.getService)
 	sdk.AddTool(s, &sdk.Tool{Name: "create_service", Title: "Create service",
-		Description: "Create a service from a spec, creating its project and environment if they don't exist; deploy=true also deploys it (wait=true to follow). Database passwords are generated; generate makes other secrets and key pairs on the server. References are checked: brokenReferences lists any that don't resolve (and then deploy waits). " +
+		Description: "Create a service from a spec, creating its project and environment if they don't exist; deploy=true also deploys it (wait=true to follow). Database passwords are generated; generate makes other secrets and key pairs on the server. References are checked: brokenReferences lists any that don't resolve (and then deploy waits). Git services deploy on every push to their branch (autoDeploy) unless the spec sets autoDeploy:false. " +
 			"upload=true creates an app or static site whose files come from your shell (no git or image): the answer's upload has a single-use URL and the tar|curl command that sends the folder and deploys it.",
 		Annotations: safeWrite}, t.createService)
 	sdk.AddTool(s, &sdk.Tool{Name: "update_spec", Title: "Plan or apply a spec change",

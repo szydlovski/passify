@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -643,8 +644,22 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		// carries a single-use upload URL that deploys it.
 		Upload json.RawMessage `json:"upload"`
 	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	// A Git service deploys on push unless the spec says otherwise, as the
+	// panel's form does: an omitted autoDeploy used to mean off, silently.
+	var probe struct {
+		Spec map[string]json.RawMessage `json:"spec"`
+	}
+	_ = json.Unmarshal(raw, &probe)
+	if _, said := probe.Spec["autoDeploy"]; !said && body.Spec != nil && body.Spec.Git != nil {
+		body.Spec.AutoDeploy = true
 	}
 	upload, err := parseUploadOptions(body.Upload)
 	if err != nil {
@@ -700,7 +715,16 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
-	if ws := s.domainWarnings(r.Context(), nil, body.Spec); len(ws) > 0 {
+	ws := s.domainWarnings(r.Context(), nil, body.Spec)
+	if g := body.Spec.Git; g != nil && !strings.HasPrefix(g.Repo, engine.UploadPrefix) && g.Repo != engine.UploadWaiting {
+		switch {
+		case !body.Spec.AutoDeploy:
+			ws = append(ws, "autoDeploy is off: pushes to "+g.Repo+"@"+body.Spec.Git.Branch+" won't deploy; set autoDeploy true to deploy on push")
+		case s.gh != nil && !s.gh.Info(r.Context()).Webhooks:
+			ws = append(ws, "autoDeploy is on, but GitHub can't deliver pushes to this Passify yet (connect the GitHub App with a public URL in Settings → Integrations), so pushes won't deploy until then")
+		}
+	}
+	if len(ws) > 0 {
 		resp["warnings"] = ws
 	}
 	if upload != nil {

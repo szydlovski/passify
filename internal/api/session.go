@@ -395,8 +395,9 @@ func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/assets/"):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		case p == "sw.js" || p == "manifest.json":
-			// A new version of the panel must reach installed apps.
+		case p == "sw.js" || p == "manifest.json" || p == "favicon.svg" || strings.HasSuffix(p, ".png"):
+			// A new version of the panel (or its icon) must reach browsers
+			// and installed apps.
 			w.Header().Set("Cache-Control", "no-cache")
 		}
 		files.ServeHTTP(w, r)
