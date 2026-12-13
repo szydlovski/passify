@@ -607,6 +607,11 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 	if err := s.st.SetSetting(r.Context(), settingOIDC, b); err != nil {
 		return err
 	}
+	if old != nil && (old.Issuer != req.Issuer || old.AllowAnyone != req.AllowAnyone ||
+		!slices.Equal(old.Groups, req.Groups) || !slices.Equal(old.ReadOnlyGroups, req.ReadOnlyGroups)) {
+		// Roles came from the old rules: sign in again under the new ones.
+		s.endProviderSessions(r.Context(), "provider settings changed")
+	}
 	s.log.Info("identity provider saved", "issuer", req.Issuer, "client", req.ClientID, "actor", actor(r))
 	writeJSON(w, 200, s.oidcView(r, &req))
 	return nil
@@ -616,6 +621,7 @@ func (s *Server) deleteOIDC(w http.ResponseWriter, r *http.Request) error {
 	if err := s.st.SetSetting(r.Context(), settingOIDC, nil); err != nil {
 		return err
 	}
+	s.endProviderSessions(r.Context(), "provider removed")
 	s.log.Info("identity provider removed", "actor", actor(r))
 	writeJSON(w, 200, s.oidcView(r, nil))
 	return nil

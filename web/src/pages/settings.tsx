@@ -663,7 +663,7 @@ function SessionsCard() {
       <div className="card-head">
         <div>
           <div className="card-title">Signed-in browsers</div>
-          <div className="muted" style={{ fontSize: 13 }}>Sessions last 30 days. Sign out one you don't recognise, or all of them.</div>
+          <div className="muted" style={{ fontSize: 13 }}>Sessions last 30 days (12 hours when signed in with the identity provider, so its groups are checked again). Sign out one you don't recognise, or all of them.</div>
         </div>
       </div>
       <div className="table-wrap">

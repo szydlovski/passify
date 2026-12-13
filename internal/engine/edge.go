@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -11,18 +13,28 @@ import (
 	"passify/internal/store"
 )
 
-// The edge network is shared by every project: the proxy reaches services
-// on it. So only containers the proxy routes to join it; databases,
-// buckets without a public domain, workers and the rest of a compose stack
-// stay on their environment's private network, out of other projects'
-// reach.
+// The proxy reaches a routed service on that service's own environment
+// network: the proxy joins the network of every environment that has a
+// routed service here, and nothing joins a network shared across
+// environments. (The edge network is the proxy's and cloudflared's alone;
+// containers an older Passify put on it are taken off.) So an app can
+// reach the proxy and its own environment, never another project's app.
 
 const composeServiceLabel = "com.docker.compose.service"
 
-// wantsEdge reports whether a service's container must be on the edge
-// network: it has a domain the proxy routes to it.
+// wantsEdge reports whether a service's container is one the proxy routes
+// to: it has a domain.
 func wantsEdge(sp *spec.Service) bool {
 	return sp != nil && sp.Kind != spec.KindStatic && sp.Kind != spec.KindCompose && len(sp.Domains) > 0
+}
+
+// routed reports whether the proxy dials into the service's environment
+// network for it: an app with a domain, or a compose stack with one.
+func routed(s store.Service) bool {
+	if s.Spec == nil {
+		return false
+	}
+	return wantsEdge(s.Spec) || (s.Spec.Kind == spec.KindCompose && len(s.Spec.Domains) > 0)
 }
 
 // edgeTargets names the services of a compose stack that domains route to.
@@ -53,65 +65,156 @@ func containerIP(nets map[string]*network.EndpointSettings) string {
 
 // edgeChange is what syncEdge does to one container.
 type edgeChange struct {
-	ID      string
-	Connect bool
-	Alias   string // compose: the alias routes use
+	ID        string
+	LeaveEdge bool   // on the shared edge network: take it off
+	Alias     string // a compose target: the alias the proxy uses, on its environment network
 }
 
-// edgeChanges compares a service's containers with what it should have on
-// the edge network.
+// edgeChanges compares a service's containers with what they should have:
+// none on the shared edge network, and a compose stack's routed services
+// known to the proxy by their alias. haveAlias reports whether a
+// container already answers to an alias on its environment network.
 func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 	var out []edgeChange
 	targets := edgeTargets(s.Spec)
 	for _, c := range cs {
-		if c.State != container.StateRunning || c.HostConfig.NetworkMode == "host" {
+		if c.State != container.StateRunning || c.HostConfig.NetworkMode == "host" || c.NetworkSettings == nil {
 			continue
 		}
-		var on bool
-		if c.NetworkSettings != nil {
-			on = c.NetworkSettings.Networks[EdgeNetwork] != nil
-		}
-		want, alias := wantsEdge(s.Spec), ""
+		ch := edgeChange{ID: c.ID, LeaveEdge: c.NetworkSettings.Networks[EdgeNetwork] != nil}
 		if s.Kind == spec.KindCompose {
-			name := c.Labels[composeServiceLabel]
-			want, alias = name != "" && targets[name], composeAlias(s.ID, name)
+			if name := c.Labels[composeServiceLabel]; name != "" && targets[name] {
+				ep := c.NetworkSettings.Networks[envNetwork(s.EnvID)]
+				if alias := composeAlias(s.ID, name); ep != nil && !slices.Contains(ep.Aliases, alias) {
+					ch.Alias = alias
+				}
+			}
 		}
-		switch {
-		case want && !on:
-			out = append(out, edgeChange{ID: c.ID, Connect: true, Alias: alias})
-		case !want && on:
-			out = append(out, edgeChange{ID: c.ID})
+		if ch.LeaveEdge || ch.Alias != "" {
+			out = append(out, ch)
 		}
 	}
 	return out
 }
 
-// syncEdge puts the containers of services on this server on the edge
-// network or takes them off it, so a domain added without a redeploy
-// works and a database deployed by an older Passify leaves it.
+// syncEdge keeps the proxy on the networks of the environments it routes
+// to here, and off the others, and takes containers off the shared edge
+// network (an older Passify put routed services there).
 func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
+	envs := map[string]bool{}
 	for _, s := range svcs {
-		if s.Kind == spec.KindStatic || e.Placement(s.ID) != "" {
+		if s.Kind == spec.KindStatic {
 			continue
 		}
-		cs, err := e.containers(ctx, s.ID)
+		x := e
+		if srv := e.Placement(s.ID); srv != "" {
+			if e.edgeDone(s.ID, srv) {
+				continue
+			}
+			v, err := e.on(ctx, srv)
+			if err != nil {
+				continue
+			}
+			x = v
+		} else if routed(s) {
+			envs[envNetwork(s.EnvID)] = true
+		}
+		cs, err := x.containers(ctx, s.ID)
 		if err != nil {
 			e.log.Warn("edge network: list containers", "service", s.ID, "err", err)
 			continue
 		}
+		ok := true
 		for _, ch := range edgeChanges(s, cs) {
-			if ch.Connect {
-				var ep *network.EndpointSettings
-				if ch.Alias != "" {
-					ep = &network.EndpointSettings{Aliases: []string{ch.Alias}}
-				}
-				_, err = e.docker.NetworkConnect(ctx, EdgeNetwork, client.NetworkConnectOptions{Container: ch.ID, EndpointConfig: ep})
-			} else {
-				_, err = e.docker.NetworkDisconnect(ctx, EdgeNetwork, client.NetworkDisconnectOptions{Container: ch.ID})
+			if err := x.applyEdgeChange(ctx, s, ch); err != nil {
+				ok = false
+				e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "err", err)
 			}
-			if err != nil {
-				e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "connect", ch.Connect, "err", err)
+		}
+		if ok && x != e {
+			e.setEdgeDone(s.ID, x.server)
+		}
+	}
+	e.syncProxyNetworks(ctx, envs)
+}
+
+func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeChange) error {
+	if ch.Alias != "" {
+		// Docker can't add an alias to a live endpoint: rejoin with it.
+		net := envNetwork(s.EnvID)
+		in, err := x.docker.ContainerInspect(ctx, ch.ID, client.ContainerInspectOptions{})
+		if err != nil {
+			return err
+		}
+		var aliases []string
+		if in.Container.NetworkSettings != nil {
+			if ep := in.Container.NetworkSettings.Networks[net]; ep != nil {
+				for _, a := range ep.Aliases {
+					if !strings.HasPrefix(ch.ID, a) {
+						aliases = append(aliases, a)
+					}
+				}
+			}
+		}
+		if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
+			return err
+		}
+		if _, err := x.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ch.ID,
+			EndpointConfig: &network.EndpointSettings{Aliases: append(aliases, ch.Alias)}}); err != nil {
+			return err
+		}
+	}
+	if ch.LeaveEdge {
+		if _, err := x.docker.NetworkDisconnect(ctx, EdgeNetwork, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncProxyNetworks connects the proxy to the environment networks in want
+// and disconnects it from any other environment network.
+func (e *Engine) syncProxyNetworks(ctx context.Context, want map[string]bool) {
+	c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{})
+	if err != nil || c.Container.NetworkSettings == nil {
+		return
+	}
+	on := c.Container.NetworkSettings.Networks
+	for net := range want {
+		if on[net] != nil {
+			continue
+		}
+		if err := e.ensureNetwork(ctx, net); err != nil {
+			e.log.Warn("proxy network", "network", net, "err", err)
+			continue
+		}
+		if _, err := e.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: CaddyName}); err != nil &&
+			!strings.Contains(err.Error(), "already exists") {
+			e.log.Warn("proxy network: connect", "network", net, "err", err)
+		}
+	}
+	for net := range on {
+		if strings.HasPrefix(net, envNetwork("")) && !want[net] {
+			if _, err := e.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: CaddyName, Force: true}); err != nil {
+				e.log.Warn("proxy network: disconnect", "network", net, "err", err)
 			}
 		}
 	}
+}
+
+// edgeDone remembers services on other servers already taken off that
+// server's edge network, so routes don't ask their server every time.
+func (e *Engine) edgeDone(serviceID, server string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.edgeLeft[serviceID] == server
+}
+
+func (e *Engine) setEdgeDone(serviceID, server string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.edgeLeft == nil {
+		e.edgeLeft = map[string]string{}
+	}
+	e.edgeLeft[serviceID] = server
 }

@@ -44,6 +44,29 @@ type fakeDockerd struct {
 	calls []string
 	// answers overrides by "METHOD path-suffix".
 	answers map[string]string
+	// creates are the bodies of POST /containers/create, in order.
+	creates []containerCreate
+}
+
+// containerCreate is what Passify asked Docker to create.
+type containerCreate struct {
+	Name   string
+	Image  string   `json:"Image"`
+	Env    []string `json:"Env"`
+	Labels map[string]string
+}
+
+// lastCreate is the last container Passify created whose name starts
+// with prefix.
+func (f *fakeDockerd) lastCreate(prefix string) (containerCreate, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.creates) - 1; i >= 0; i-- {
+		if strings.HasPrefix(f.creates[i].Name, prefix) {
+			return f.creates[i], true
+		}
+	}
+	return containerCreate{}, false
 }
 
 func (f *fakeDockerd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +76,12 @@ func (f *fakeDockerd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+path)
+	if r.Method == "POST" && path == "/containers/create" {
+		var c containerCreate
+		_ = json.NewDecoder(r.Body).Decode(&c)
+		c.Name = r.URL.Query().Get("name")
+		f.creates = append(f.creates, c)
+	}
 	ans, ok := f.answers[r.Method+" "+path]
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

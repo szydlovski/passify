@@ -187,9 +187,7 @@ func TestBackupsFlow(t *testing.T) {
 	f.want(200, "PUT", "/api/v1/backups/drills", map[string]any{"enabled": true, "weekday": 0, "hour": 4}, &dv)
 	f.want(400, "PUT", "/api/v1/backups/drills", map[string]any{"enabled": true, "weekday": 9, "hour": 4}, nil)
 	f.want(200, "GET", "/api/v1/backups/drills", nil, &dv)
-	if code, _ := f.do("POST", "/api/v1/backups/drills/run", nil, nil); code != 202 && code != 409 {
-		t.Errorf("drill: %d", code)
-	}
+	f.want(202, "POST", "/api/v1/backups/drills/run", nil, nil)
 
 	// Once nothing uses it, the location can go.
 	f.want(200, "PUT", "/api/v1/backups/system", map[string]any{"enabled": false, "hour": 3, "keepLocal": 3}, nil)
@@ -225,8 +223,17 @@ func TestSystemSettings(t *testing.T) {
 
 	f.want(400, "PUT", "/api/v1/system/auto-update", map[string]any{"enabled": false, "hour": 25}, nil)
 	f.want(200, "PUT", "/api/v1/system/auto-update", map[string]any{"enabled": false, "hour": 4}, nil)
-	if code, _ := f.do("PUT", "/api/v1/system/auto-update", map[string]any{"enabled": true, "hour": 4}, nil); code != 200 && code != 409 {
-		t.Errorf("auto-update on: %d", code)
+	// Turning it on needs a passifyd that can update itself.
+	oldSU := selfUpdatable
+	t.Cleanup(func() { selfUpdatable = oldSU })
+	selfUpdatable = func() (bool, string) { return false, "not under systemd" }
+	f.want(409, "PUT", "/api/v1/system/auto-update", map[string]any{"enabled": true, "hour": 4}, nil)
+	selfUpdatable = func() (bool, string) { return true, "" }
+	var au map[string]any
+	f.want(200, "PUT", "/api/v1/system/auto-update", map[string]any{"enabled": true, "hour": 4}, nil)
+	f.want(200, "GET", "/api/v1/system/auto-update", nil, &au)
+	if b, _ := json.Marshal(au); !strings.Contains(string(b), `"enabled":true`) {
+		t.Errorf("auto-update not kept on: %s", b)
 	}
 
 	f.want(400, "PUT", "/api/v1/system/release-repo", map[string]any{"repo": "not/a/repo"}, nil)

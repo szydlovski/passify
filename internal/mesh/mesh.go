@@ -95,6 +95,8 @@ type AgentConfig struct {
 	// Registry is the main server's registry on the mesh.
 	Registry string  `json:"registry,omitempty"`
 	Relays   []Relay `json:"relays"`
+	// Egress is what this server's containers may reach in the mesh.
+	Egress *EgressPolicy `json:"egress,omitempty"`
 }
 
 // Info is what a server says about its side of the mesh.

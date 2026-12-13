@@ -1,0 +1,223 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// needComposeCLI skips a test when the docker compose command line isn't
+// installed (config needs no daemon).
+func needComposeCLI(t *testing.T) {
+	t.Helper()
+	if exec.Command("docker", "compose", "version").Run() != nil {
+		t.Skip("docker compose is not installed")
+	}
+}
+
+// TestComposeCheckBypasses: every way a compose file can reach the server
+// that the deploy-time check once let through (security audit 2026-12-13,
+// H1). Each file is checked the way a deploy reads it.
+func TestComposeCheckBypasses(t *testing.T) {
+	needComposeCLI(t)
+	t.Setenv("PASSIFY_TOKEN", "daemon-secret") // passifyd's own environment
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct{ file, want string }{
+		"variable default to host network": {`services:
+  a:
+    image: alpine
+    network_mode: ${NM:-host}
+`, "network_mode host"},
+		"variable default to host pid": {`services:
+  a:
+    image: alpine
+    pid: ${P:-host}
+`, "pid host"},
+		"variable default to privileged": {`services:
+  a:
+    image: alpine
+    privileged: ${PRIV:-true}
+`, "privileged"},
+		"variable source for a short volume": {`services:
+  a:
+    image: alpine
+    volumes:
+      - ${SRC:-/}:/host
+`, "bind mount /"},
+		"named volume that binds a host path": {`services:
+  a:
+    image: alpine
+    volumes:
+      - root:/r
+volumes:
+  root:
+    driver: local
+    driver_opts: {type: none, o: bind, device: /}
+`, "volume root"},
+		"another stack's volume by name": {`services:
+  a:
+    image: alpine
+    volumes:
+      - other:/v
+volumes:
+  other:
+    external: true
+    name: pfy-other_data
+`, "volume other"},
+		"volumes_from another container": {`services:
+  a:
+    image: alpine
+    volumes_from: [container:passify-caddy]
+`, "volumes_from container:passify-caddy"},
+		"secret read from a host file": {`services:
+  a:
+    image: alpine
+    secrets: [s]
+secrets:
+  s:
+    file: ` + filepath.Join(outside, "secret") + `
+`, "secret s"},
+		"config read from a host file": {`services:
+  a:
+    image: alpine
+    configs: [c]
+configs:
+  c:
+    file: ` + filepath.Join(outside, "secret") + `
+`, "config c"},
+		"env_file outside the checkout": {`services:
+  a:
+    image: alpine
+    env_file: [` + filepath.Join(outside, "secret") + `]
+`, "env_file"},
+		"another environment's network": {`services:
+  a:
+    image: alpine
+    networks: [n]
+networks:
+  n:
+    external: true
+    name: pfy-env_victim
+`, "network n"},
+		"a network named like another": {`services:
+  a:
+    image: alpine
+    networks: [n]
+networks:
+  n:
+    name: passify-postgres
+`, "network n"},
+		"build context outside the checkout": {`services:
+  a:
+    build: {context: ` + outside + `}
+`, "build context"},
+		"docker socket through use_api_socket": {`services:
+  a:
+    image: alpine
+    use_api_socket: true
+`, "use_api_socket"},
+		"device cgroup rules": {`services:
+  a:
+    image: alpine
+    device_cgroup_rules: ["c 1:3 mr"]
+`, "device_cgroup_rules"},
+		"selinux labels off": {`services:
+  a:
+    image: alpine
+    security_opt: ["label=disable"]
+`, "security_opt label=disable"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "docker-compose.yml")
+			if err := os.WriteFile(file, []byte(c.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			got, err := checkComposeFile(ctx, dir, file, "pfy-test", nil)
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if !strings.Contains(strings.Join(got, "; "), c.want) {
+				t.Fatalf("got %q, want a risk naming %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestComposeCheckSafeFiles: ordinary stacks still pass.
+func TestComposeCheckSafeFiles(t *testing.T) {
+	needComposeCLI(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TAG=1.25\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(file, []byte(`services:
+  web:
+    build: .
+    image: nginx:${TAG}
+    env_file: [app.env]
+    volumes: [data:/data, ./conf:/conf:ro]
+    networks: [back]
+    depends_on: [db]
+    secrets: [s]
+  db:
+    image: postgres
+    network_mode: service:cache
+  cache:
+    image: redis
+volumes:
+  data: {}
+networks:
+  back: {}
+secrets:
+  s:
+    environment: TAG
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	got, err := checkComposeFile(ctx, dir, file, "pfy-test", nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %q %v, want nothing", got, err)
+	}
+}
+
+// TestComposeEnvLeavesDaemonOut: compose fills ${…} from the stack's .env
+// only, never from passifyd's own environment (PASSIFY_TOKEN and the
+// like).
+func TestComposeEnvLeavesDaemonOut(t *testing.T) {
+	needComposeCLI(t)
+	t.Setenv("PASSIFY_TOKEN", "daemon-secret")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(file, []byte("services:\n  a:\n    image: alpine\n    environment:\n      LEAK: ${PASSIFY_TOKEN:-none}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := output(ctx, dir, composeEnv(nil), "docker", "compose", "-f", file, "config")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if strings.Contains(out, "daemon-secret") {
+		t.Fatalf("passifyd's environment reached the stack:\n%s", out)
+	}
+}

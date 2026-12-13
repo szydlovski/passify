@@ -65,7 +65,7 @@ func TestServerGate(t *testing.T) {
 	if _, err := f.Probe(ctx, s.ID, "http://x"); err == nil || !strings.Contains(err.Error(), "hasn't joined the mesh") {
 		t.Fatalf("no control key: %v", err)
 	}
-	if err := f.SetState(ctx, s.ID, []string{"10.209.1.10"}, nil); err == nil {
+	if err := f.SetState(ctx, s.ID, []string{"10.209.1.10"}, nil, mesh.EgressPolicy{}); err == nil {
 		t.Fatal("state pushed to a server without a control key")
 	}
 

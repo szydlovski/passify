@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"passify/internal/engine"
@@ -120,4 +122,36 @@ func (s *Server) repoStackFile(ctx context.Context, g *spec.Git) bool {
 		return false
 	}
 	return err == nil
+}
+
+// keepFields returns old with the top-level fields a stack file sets taken
+// from cur. The source fields (image, git, build) go together: whichever
+// the file names decides where the code comes from.
+func keepFields(old, cur *spec.Service, fields []string) (*spec.Service, error) {
+	var o, c map[string]json.RawMessage
+	ob, _ := json.Marshal(old)
+	cb, _ := json.Marshal(cur)
+	if err := json.Unmarshal(ob, &o); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(cb, &c); err != nil {
+		return nil, err
+	}
+	keep := slices.Clone(fields)
+	if slices.ContainsFunc(keep, func(f string) bool { return f == "image" || f == "git" || f == "build" }) {
+		keep = append(keep, "image", "git", "build")
+	}
+	for _, f := range keep {
+		if v, ok := c[f]; ok {
+			o[f] = v
+		} else {
+			delete(o, f)
+		}
+	}
+	b, _ := json.Marshal(o)
+	var out spec.Service
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

@@ -39,9 +39,12 @@ func NewServer(c *Client) *sdk.Server { return newServer(c, 30*time.Minute) }
 const RemoteMaxWait = 45 * time.Second
 
 func newServer(c *Client, maxWait time.Duration) *sdk.Server {
+	return newServerWith(&tools{c: c, poll: time.Second, maxWait: maxWait})
+}
+
+func newServerWith(t *tools) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "passify", Title: "Passify", Version: Version},
 		&sdk.ServerOptions{Instructions: instructions})
-	t := &tools{c: c, poll: time.Second, maxWait: maxWait}
 	t.register(s)
 	return s
 }
@@ -51,6 +54,9 @@ type tools struct {
 	poll time.Duration // how often wait loops poll an operation
 	// maxWait caps one call's wait (timeoutSeconds can't go past it).
 	maxWait time.Duration
+	// isolate runs scripts in a memory-capped child process (inside
+	// passifyd, where a runaway script would take the daemon down).
+	isolate bool
 }
 
 func ptr[T any](v T) *T { return &v }

@@ -100,7 +100,9 @@ type shared struct {
 	// placed says which server a service's live container is on (server
 	// id; missing or "" is the main server).
 	placed map[string]string
-	views  map[string]*Engine
+	// edgeLeft: services on other servers already off that server's edge network.
+	edgeLeft map[string]string
+	views    map[string]*Engine
 	// stacks: for a compose stack on another server, compose service →
 	// container name, which the mesh relays to.
 	stacks map[string]map[string]string
@@ -595,6 +597,11 @@ func run(ctx context.Context, w io.Writer, dir string, env []string, name string
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
+	if name == "docker" && len(args) > 0 && args[0] == "compose" {
+		// A compose file fills ${…} from the environment: passifyd's own
+		// (PASSIFY_TOKEN, …) must not be part of it.
+		cmd.Env = composeEnv(env)
+	}
 	cmd.Stdout, cmd.Stderr = w, w
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {

@@ -1,11 +1,16 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 func TestComposeHostAccess(t *testing.T) {
@@ -43,7 +48,7 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"volumes":[` + bind(filepath.Join(dir, "incheck")) + `,` + bind(filepath.Join(dir, "later")) + `,` + bind(filepath.Join(dir, "sub", "new")) + `]}`,
 	}
 	for _, svc := range safe {
-		got, err := composeHostAccess(cfg(svc), dir)
+		got, err := composeHostAccess(cfg(svc), dir, "pfy-test")
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: got %v %v, want nothing", svc, got, err)
 		}
@@ -67,9 +72,62 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"volumes":[{"type":"bind","source":"rel/path","target":"/x"}]}`: "bind mount rel/path",
 	}
 	for svc, want := range risky {
-		got, err := composeHostAccess(cfg(svc), dir)
+		got, err := composeHostAccess(cfg(svc), dir, "pfy-test")
 		if err != nil || len(got) != 1 || !strings.Contains(got[0], want) {
 			t.Errorf("%s: got %v %v, want %q", svc, got, err, want)
 		}
+	}
+}
+
+// The deploy path enforces the host-access check: a stack whose file
+// reaches the server (privileged, host network, binds outside the
+// checkout) is refused before anything starts, unless the service allows
+// host access.
+func TestComposeDeployRefusesHostAccess(t *testing.T) {
+	e, _ := testEngine(t, Config{})
+	// Where a deploy keeps the stack's files (made before this step).
+	if err := os.MkdirAll(filepath.Join(e.cfg.DataDir, "compose", "svc_stack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	// docker compose runs without passifyd's environment: the path is
+	// spelled out.
+	calls, _ := fakeDockerCLI(t, `cat '`+cfgFile+`'`)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "compose.yml")
+	if err := os.WriteFile(file, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := func(host bool) store.Service {
+		return store.Service{ID: "svc_stack", Name: "stack", EnvID: "env_1",
+			Spec: &spec.Service{Kind: spec.KindCompose, Compose: &spec.Compose{Path: "compose.yml", Host: host}}}
+	}
+	for cfg, risk := range map[string]string{
+		`{"services":{"a":{"image":"nginx","privileged":true}}}`:                                                "privileged",
+		`{"services":{"a":{"image":"nginx","network_mode":"host"}}}`:                                            "network_mode host",
+		`{"services":{"a":{"image":"nginx","volumes":[{"type":"bind","source":"/","target":"/host"}]}}}`:        "bind mount /",
+		`{"services":{"a":{"image":"nginx","volumes":[{"type":"bind","source":"/etc","target":"/e"}]},"b":{}}}`: "bind mount /etc",
+	} {
+		if err := os.WriteFile(cfgFile, []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "reaches the server itself") || !strings.Contains(err.Error(), risk) {
+			t.Errorf("%s deployed without host access: %v", cfg, err)
+		}
+		// With host access allowed on the service, the same file goes.
+		if _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil); err != nil {
+			t.Errorf("%s with host access: %v", cfg, err)
+		}
+	}
+	// A plain file goes without it.
+	if err := os.WriteFile(cfgFile, []byte(`{"services":{"a":{"image":"nginx"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil); err != nil {
+		t.Errorf("a plain file: %v", err)
+	}
+	if got := calls(); len(got) == 0 || !slices.Contains(got[0], "config") {
+		t.Errorf("docker compose config was not asked: %v", got)
 	}
 }

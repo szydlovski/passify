@@ -35,7 +35,7 @@ type Fleet interface {
 	// Probe GETs a URL from a server ("" = main).
 	Probe(ctx context.Context, serverID, url string) (int, error)
 	// SetState gives a server its service addresses and relays.
-	SetState(ctx context.Context, serverID string, addrs []string, relays []mesh.Relay) error
+	SetState(ctx context.Context, serverID string, addrs []string, relays []mesh.Relay, egress mesh.EgressPolicy) error
 }
 
 // SetFleet turns on services on other servers.
@@ -492,13 +492,72 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 		}
 		x.relays = append(x.relays, mesh.Relay{Addr: m.Addr, Ports: m.Ports, Container: ctr, Label: m.ServiceID})
 	}
+	egress := e.egressPolicy(ctx, addrs)
 	for id, x := range per {
 		if x.relays == nil {
 			x.relays = []mesh.Relay{}
 		}
-		if err := e.fleet.SetState(ctx, id, x.addrs, x.relays); err != nil {
+		eg := egress
+		if id == "" {
+			// The proxy routes every domain, wherever its service runs.
+			eg.Open = []string{CaddyName}
+		}
+		if err := e.fleet.SetState(ctx, id, x.addrs, x.relays, eg); err != nil {
 			e.log.Debug("mesh state", "server", id, "err", err)
 		}
+	}
+}
+
+// egressPolicy says which mesh addresses each service's containers may
+// call: those of the services in its own environment, and the shared
+// Postgres server's when its environment has a shared database. Every
+// other connection from a container into the mesh is dropped on the
+// server it starts from (another project's service included).
+func (e *Engine) egressPolicy(ctx context.Context, addrs []store.MeshAddr) mesh.EgressPolicy {
+	p := mesh.EgressPolicy{Services: map[string][]string{}}
+	all, err := e.st.Services(ctx, store.ServiceFilter{})
+	if err != nil {
+		return p
+	}
+	envOf := map[string]string{}
+	shared := map[string]bool{} // environments with a shared database
+	for _, s := range all {
+		envOf[s.ID] = s.EnvID
+		if s.Kind == spec.KindDatabase && e.isShared(ctx, s) {
+			shared[s.EnvID] = true
+		}
+	}
+	byEnv := map[string][]string{}
+	sharedAddr := ""
+	for _, m := range addrs {
+		if m.ServiceID == SharedPGMeshID {
+			sharedAddr = m.Addr
+			continue
+		}
+		if env, ok := envOf[m.ServiceID]; ok {
+			byEnv[env] = append(byEnv[env], m.Addr)
+		}
+	}
+	for _, s := range all {
+		list := slices.Clone(byEnv[s.EnvID])
+		if shared[s.EnvID] && sharedAddr != "" {
+			list = append(list, sharedAddr)
+		}
+		slices.Sort(list)
+		p.Services[s.ID] = list
+	}
+	return p
+}
+
+// SyncMesh pushes service addresses, relays and the egress policy to
+// every server now, e.g. before a new service's first containers start.
+func (e *Engine) SyncMesh(ctx context.Context) {
+	e = e.main
+	if !e.meshActive(ctx) {
+		return
+	}
+	if svcs, err := e.st.AllDeployed(ctx); err == nil {
+		e.syncMesh(ctx, svcs)
 	}
 }
 

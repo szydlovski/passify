@@ -25,6 +25,7 @@ import (
 	"passify/internal/engine"
 	"passify/internal/fleet"
 	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/metrics"
 	"passify/internal/ops"
 	"passify/internal/proxy"
@@ -1089,6 +1090,9 @@ func (s *Server) composeFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if readOnly(r) && f.Source == "inline" && f.Content != "" {
+		f.Content = mcp.Hidden // the file is where its passwords are
+	}
 	writeJSON(w, 200, f)
 	return nil
 }
@@ -1234,6 +1238,17 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !s.reusable(r.Context(), v, image) {
 		image = ""
+	}
+	if env, err := s.st.Environment(r.Context(), v.EnvID); err == nil {
+		if st := lockedEnv(env); st != nil {
+			// The file manages these settings: go back to the earlier
+			// build, not to settings the file has since replaced.
+			if fields, named := st.Managed[v.Name]; named {
+				if old, err = keepFields(old, v.Spec, fields); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {

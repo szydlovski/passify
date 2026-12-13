@@ -51,7 +51,11 @@ func (t *tools) runScript(ctx context.Context, _ *sdk.CallToolRequest, in script
 	if strings.TrimSpace(in.Script) == "" {
 		return nil, nil, errors.New("script is required")
 	}
-	out, err := t.run(ctx, in)
+	run := t.run
+	if t.isolate {
+		run = t.runIsolated
+	}
+	out, err := run(ctx, in)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -106,11 +106,6 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if err := x.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
 		return err
 	}
-	if x.Remote() {
-		if err := x.ensureNetwork(ctx, EdgeNetwork); err != nil {
-			return err
-		}
-	}
 
 	// 1. Image.
 	var image string
@@ -203,6 +198,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 		rep.Logf("mesh address %s", addr)
+		// Its containers may only call what the policy lets them: make
+		// sure the policy knows the service before they start.
+		x.SyncMesh(ctx)
 		if had.Addr != addr {
 			if names := x.staleCallers(ctx, s, time.Now()); len(names) > 0 {
 				rep.Logf("%s now runs on another server than %s: redeploy them if they call it by name", s.Name, strings.Join(names, ", "))
@@ -350,10 +348,8 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
 	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
+	// The proxy reaches a routed app on this network too (see edge.go).
 	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {Aliases: []string{s.Name}}}
-	if wantsEdge(sp) {
-		nets[EdgeNetwork] = &network.EndpointSettings{}
-	}
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:             name,
 		Config:           cfg,

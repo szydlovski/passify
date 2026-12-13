@@ -17,6 +17,7 @@ import (
 	"passify/internal/engine"
 	"passify/internal/ops"
 	"passify/internal/spec"
+	"passify/internal/store"
 )
 
 func tarGz(t *testing.T, files map[string]string) []byte {
@@ -195,5 +196,61 @@ func TestUploadSlotExpires(t *testing.T) {
 	done(true)
 	if _, _, err := ss.take(tok); err == nil {
 		t.Fatal("used slot taken again")
+	}
+}
+
+// TestUploadURLChecksTheFileLockOnArrival: a URL made before the
+// environment followed a passify.json can't change the service after: the
+// lock is checked when the archive arrives too, within the 15 minutes.
+func TestUploadURLChecksTheFileLockOnArrival(t *testing.T) {
+	s, _ := varsServer(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng, err := engine.New(engine.Config{DataDir: t.TempDir()}, s.st, nil, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.eng = eng
+	s.runner = ops.NewRunner(s.st, s.hub, log)
+	ctx := context.Background()
+	hs := httptest.NewServer(s.Handler())
+	t.Cleanup(hs.Close)
+	req, _ := http.NewRequest("POST", hs.URL+"/api/v1/services/shop.production.web/upload-url", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer tok_123")
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slot map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&slot)
+	res.Body.Close()
+	if res.StatusCode != 201 {
+		t.Fatalf("upload-url: %d %v", res.StatusCode, slot)
+	}
+	// The environment starts following a file.
+	_, env, _ := s.environment(ctx, "shop", "production")
+	if _, err := s.st.PatchEnvVars(ctx, env.ID, "t", map[string]string{"STRIPE_KEY": "sk_test"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.SetStack(ctx, env.ID, &store.Stack{Repo: "acme/shop", Branch: "main", Auto: true,
+		SyncedAt: "2026-12-13T08:00:00Z", Managed: map[string][]string{"web": {"image"}}}); err != nil {
+		t.Fatal(err)
+	}
+	put, _ := http.NewRequest("PUT", slot["url"].(string), bytes.NewReader(tarGz(t, map[string]string{"Dockerfile": "FROM busybox"})))
+	res, err = http.DefaultClient.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 409 {
+		t.Fatalf("an upload URL from before the file changed a file-managed service: %d %s", res.StatusCode, body)
+	}
+	v, _ := s.loadService(ctx, "shop.production.web")
+	if v.Spec.Git != nil || v.Spec.Image != "nginx" {
+		t.Fatalf("spec changed: %+v", v.Spec)
+	}
+	for i := 0; i < 100 && s.runner.Busy(v.ID) != ""; i++ {
+		time.Sleep(50 * time.Millisecond)
 	}
 }

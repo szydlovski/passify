@@ -13,6 +13,7 @@ import (
 
 	"passify/internal/engine"
 	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/spec"
 	"passify/internal/stack"
 	"passify/internal/store"
@@ -520,7 +521,14 @@ func (s *Server) exportStack(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		named = append(named, stack.Named{Name: v.Name, Spec: full.Spec})
+		sp := full.Spec
+		if readOnly(r) && sp != nil && sp.Compose != nil && sp.Compose.Inline != "" {
+			cp, cc := *sp, *sp.Compose
+			cc.Inline = mcp.Hidden
+			cp.Compose = &cc
+			sp = &cp
+		}
+		named = append(named, stack.Named{Name: v.Name, Spec: sp})
 		for _, n := range envRefs(full.Spec) {
 			used[n] = true
 		}

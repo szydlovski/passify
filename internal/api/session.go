@@ -29,6 +29,10 @@ import (
 const (
 	sessionCookie = "passify_session"
 	sessionTTL    = 30 * 24 * time.Hour
+	// oidcSessionTTL: a provider session carries the role its groups gave
+	// at sign-in, so it is asked again daily. Signing in again is one
+	// redirect while the provider's own session lasts.
+	oidcSessionTTL = 12 * time.Hour
 )
 
 type limiter struct {
@@ -163,6 +167,7 @@ type sessionStore interface {
 	Sessions(ctx context.Context, now time.Time) ([]store.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 	DeleteSessions(ctx context.Context, keepID string) (int, error)
+	DeleteSessionsByMethod(ctx context.Context, method string) (int, error)
 }
 
 // sessionKey derives a signing key from the API token for short-lived
@@ -197,6 +202,9 @@ func (s *Server) current(r *http.Request) (store.Session, bool) {
 	if err != nil || subtle.ConstantTimeCompare([]byte(se.TokenFP), []byte(s.tokenFP())) != 1 {
 		return store.Session{}, false
 	}
+	if se.Method == "oidc" && now.Sub(se.CreatedAt) > oidcSessionTTL {
+		return store.Session{}, false // made before this limit, or simply old
+	}
 	if now.Sub(se.LastSeen) > 5*time.Minute {
 		_ = s.sessions.TouchSession(r.Context(), se.ID, now)
 	}
@@ -221,8 +229,12 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who,
 	if len(ua) > 200 {
 		ua = ua[:200]
 	}
+	ttl := sessionTTL
+	if method == "oidc" {
+		ttl = oidcSessionTTL
+	}
 	se := store.Session{Who: who, Method: method, Role: role, IP: s.clientIP(r), UserAgent: ua, TokenFP: s.tokenFP(),
-		CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(sessionTTL)}
+		CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(ttl)}
 	if _, err := s.sessions.CreateSession(r.Context(), hashSecret(secret), se); err != nil {
 		return err
 	}
@@ -404,4 +416,17 @@ func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 		}
 		files.ServeHTTP(w, r)
 	})
+}
+
+// endProviderSessions signs out everyone who signed in with the identity
+// provider: their roles came from groups that may no longer apply.
+func (s *Server) endProviderSessions(ctx context.Context, why string) {
+	if s.sessions == nil {
+		return
+	}
+	if n, err := s.sessions.DeleteSessionsByMethod(ctx, "oidc"); err != nil {
+		s.log.Warn("sign out provider sessions", "err", err)
+	} else if n > 0 {
+		s.log.Info("signed out provider sessions", "count", n, "why", why)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,8 +79,8 @@ func TestE2ECaddyAdminIsPrivate(t *testing.T) {
 	}
 }
 
-// TestE2EEdgeNetworkSync: syncEdge takes a database off the shared edge
-// network and puts a routed app on it, on a live Docker.
+// TestE2EEdgeNetworkSync: syncEdge takes containers an older Passify put
+// on the shared edge network off it, on a live Docker.
 func TestE2EEdgeNetworkSync(t *testing.T) {
 	e := dockerEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -88,8 +89,14 @@ func TestE2EEdgeNetworkSync(t *testing.T) {
 	if err := e.ensureNetwork(ctx, EdgeNetwork); err != nil {
 		t.Fatal(err)
 	}
-	run := func(id string, edge bool) string {
-		args := []string{"run", "-d", "--label", LabelService + "=" + id, "--label", LabelManaged + "=true"}
+	envID := "e2eedge" + suffix()
+	envNet := envNetwork(envID)
+	if err := e.ensureNetwork(ctx, envNet); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", envNet).Run() })
+	run := func(id string, edge bool, extra ...string) string {
+		args := append([]string{"run", "-d", "--label", LabelService + "=" + id, "--label", LabelManaged + "=true"}, extra...)
 		if edge {
 			args = append(args, "--network", EdgeNetwork)
 		}
@@ -102,11 +109,30 @@ func TestE2EEdgeNetworkSync(t *testing.T) {
 		return cid
 	}
 	dbID, webID := "e2eedgedb"+suffix(), "e2eedgeweb"+suffix()
-	dbC, webC := run(dbID, true), run(webID, false)
+	dbC, webC := run(dbID, true), run(webID, true)
+	// A compose target an older Passify deployed: its proxy alias was on
+	// the edge network, not on its environment's.
+	stackID := "e2eedgestack" + suffix()
+	frontC := run(stackID, true, "--label", composeServiceLabel+"=front")
+	if out, err := exec.CommandContext(ctx, "docker", "network", "connect", "--alias", "stack", envNet, frontC).CombinedOutput(); err != nil {
+		t.Fatalf("connect: %v %s", err, out)
+	}
 	e.syncEdge(ctx, []store.Service{
-		{ID: dbID, Kind: spec.KindDatabase, Spec: &spec.Service{Kind: spec.KindDatabase}},
-		{ID: webID, Kind: spec.KindApp, Spec: &spec.Service{Kind: spec.KindApp, Domains: []spec.Domain{{Host: "x.test", Port: 80}}}},
+		{ID: dbID, EnvID: envID, Kind: spec.KindDatabase, Spec: &spec.Service{Kind: spec.KindDatabase}},
+		{ID: webID, EnvID: envID, Kind: spec.KindApp, Spec: &spec.Service{Kind: spec.KindApp, Domains: []spec.Domain{{Host: "x.test", Port: 80}}}},
+		{ID: stackID, EnvID: envID, Kind: spec.KindCompose, Spec: &spec.Service{Kind: spec.KindCompose, Domains: []spec.Domain{{Host: "s.test", Port: 80, Target: "front"}}}},
 	})
+	in, err := e.docker.ContainerInspect(ctx, frontC, client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep := in.Container.NetworkSettings.Networks[envNet]; ep == nil ||
+		!slices.Contains(ep.Aliases, composeAlias(stackID, "front")) || !slices.Contains(ep.Aliases, "stack") {
+		t.Errorf("the compose target's environment network endpoint: %+v (want its old aliases and the proxy's)", ep)
+	}
+	if in.Container.NetworkSettings.Networks[EdgeNetwork] != nil {
+		t.Error("the compose target is still on the shared edge network")
+	}
 	onEdge := func(cid string) bool {
 		in, err := e.docker.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
 		if err != nil {
@@ -117,7 +143,7 @@ func TestE2EEdgeNetworkSync(t *testing.T) {
 	if onEdge(dbC) {
 		t.Error("the database is still on the edge network")
 	}
-	if !onEdge(webC) {
-		t.Error("the routed app was not put on the edge network")
+	if onEdge(webC) {
+		t.Error("the routed app is still on the shared edge network (the proxy reaches it on its environment network)")
 	}
 }

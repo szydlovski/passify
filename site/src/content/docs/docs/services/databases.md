@@ -29,8 +29,9 @@ A Postgres database can be **shared**: instead of a server of its own, it gets a
 
 Shared databases are light: ten small apps don't need ten Postgres servers. The trade-offs:
 
-- They share the server's CPU, memory and disk, so a busy one slows the others. `connections` caps how many connections each login may open (default 20).
+- They share the server's CPU, memory and disk, so a busy one slows the others. `connections` caps how many connections each login may open (default 20, at most 100 of the server's 400).
 - One version for all of them (Postgres 17), and restarts or upgrades of the server touch them all.
+- Every login can see the names of the other databases and logins on the server (Postgres shows those to everyone; hiding them breaks `pg_dump`), never their data. Use a dedicated database when even the names are private.
 - No extra databases, ports, limits, volumes or other servers: those belong to a dedicated database.
 - Shared or dedicated is fixed once created. To move, create the other kind and restore a backup into it.
 

@@ -198,6 +198,14 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) error {
 	}
 	used := false
 	defer func() { done(used) }()
+	// The environment may have started following a file since the URL
+	// was made: check again before reading the archive.
+	if v, err := s.st.Service(r.Context(), sl.ServiceID); err == nil {
+		if err := s.checkServiceLock(r.Context(), v, "change its source in the file (passify up sends a folder together with its passify.json)", false); err != nil {
+			used = true // this URL can't succeed any more
+			return err
+		}
+	}
 
 	id, size, warnings, err := s.eng.SaveUploadChecked(http.MaxBytesReader(w, r.Body, engine.MaxUpload+1))
 	if err != nil {
