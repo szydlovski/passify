@@ -22,7 +22,7 @@ const Version = "1.3.1"
 
 const instructions = `Passify deploys and runs apps (Git, image or an uploaded folder), static sites, databases (Postgres, MySQL, MariaDB, MongoDB, Redis; dedicated or shared Postgres), S3 buckets, workers, cron jobs and compose stacks on Docker.
 Start with overview: it shows the Passify version (don't rely on features newer than it), every project and service, and what needs attention.
-Read the guide tool before the first change of a kind you haven't made yet (topics: specs, addresses, databases, buckets, variables, uploads, changes, servers, operations); these lines are only the essentials.
+Before the first change of a kind you haven't made yet, read the guide: find_operations with topic (specs, addresses, databases, buckets, variables, uploads, changes, servers, operations); these lines are only the essentials.
 Address a service by id or as project.environment.name, e.g. acme.production.api.
 Secrets never go through the conversation: create_service and update_spec take generate ({SESSION_SECRET: "base64:32", SIGNING_KEY: "ed25519"}) and Passify makes them on the server; values a person must supply are required inputs (variables require), which they fill in on the project's Variables tab. Never ask anyone to paste a secret into the chat.
 Change a service with update_spec patch (only what changes) and look at the plan before apply=true. get_service lists the references a service provides, e.g. ${{db.url}}.
@@ -81,7 +81,7 @@ type createServiceIn struct {
 	Project     string            `json:"project" jsonschema:"project name or id"`
 	Environment string            `json:"environment,omitempty" jsonschema:"environment name, default production"`
 	Name        string            `json:"name" jsonschema:"service name: lowercase letters, digits and dashes"`
-	Spec        map[string]any    `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]}, a database (dedicated, its own server, any engine: {kind:database, database:{engine:postgres, version:17-alpine}}; or shared Postgres, a database and login on the instance's one shared Postgres server: {kind:database, database:{engine:postgres, shared:true}}; guide topic databases weighs them) or {kind:bucket}"`
+	Spec        map[string]any    `json:"spec" jsonschema:"the service spec, e.g. {kind:app, image:nginx:1, domains:[{host,port}]}, {kind:app, git:{repo:owner/name}, domains:[{host,port:8080}]}, {kind:static, git:{repo:owner/site}, domains:[{host}]}, a database (dedicated, its own server, any engine: {kind:database, database:{engine:postgres, version:17-alpine}}; or shared Postgres, a database and login on the instance's one shared Postgres server: {kind:database, database:{engine:postgres, shared:true}}; find_operations topic databases weighs them) or {kind:bucket}"`
 	Deploy      bool              `json:"deploy,omitempty" jsonschema:"deploy right after creating"`
 	Upload      bool              `json:"upload,omitempty" jsonschema:"for an app or static site whose files come from your shell: no git or image needed; the answer has a single-use upload URL and the tar|curl command that deploys it"`
 	Context     *string           `json:"context,omitempty" jsonschema:"with upload: the folder inside the archive to build (default: its top)"`
@@ -137,9 +137,6 @@ type deleteIn struct {
 // ---- registration ----
 
 func (t *tools) register(s *sdk.Server) {
-	sdk.AddTool(s, &sdk.Tool{Name: "guide", Title: "Guide",
-		Description: "How Passify works, by topic: specs (service kinds and spec fields), addresses (domains and automatic addresses), databases, buckets, variables (references, inputs, generated secrets), uploads, changes (plans, patches, operations), servers (multi-server), operations (everything else). Without a topic, lists them. Read a topic before your first change of that kind.",
-		Annotations: readOnly}, t.guide)
 	sdk.AddTool(s, &sdk.Tool{Name: "overview", Title: "Overview",
 		Description: "The Passify version this server runs (and the latest release), projects with their environments, services with live state, source and domains, the server's CPU, memory and disks, and what needs attention: services down or unhealthy, undeployed changes, missing inputs, databases and buckets without backups, operations that failed in the last day. Filter by project and environment.",
 		Annotations: readOnly}, t.overview)
@@ -179,7 +176,7 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "DESTRUCTIVE: removes a service, its containers and routes. purgeVolumes=true also deletes its volumes, which loses its data for good. Requires confirm to repeat project.environment.name. Ask the user first.",
 		Annotations: destructive}, t.deleteService)
 	sdk.AddTool(s, &sdk.Tool{Name: "find_operations", Title: "Find operations",
-		Description: "Search everything Passify can do (every API operation: name, parameters, description) for what the other tools don't cover: environments, DNS providers, the tunnel, alerts, GitHub, updates, volumes, restores… Then call_operation.",
+		Description: "Search everything Passify can do (every API operation: name, parameters, description) for what the other tools don't cover: environments, DNS providers, the tunnel, alerts, GitHub, updates, volumes, restores… Then call_operation. With topic instead of query it returns the guide on that topic (specs, addresses, databases, buckets, variables, uploads, changes, servers, operations); topic \"?\" lists them.",
 		Annotations: readOnly}, t.findOperations)
 	sdk.AddTool(s, &sdk.Tool{Name: "call_operation", Title: "Call an operation",
 		Description: "Run one operation by name (find it with find_operations) with args (path and query parameters) and a JSON body. Destructive operations need confirm=true, after asking the user. Secret values in answers are hidden; <hidden> in a spec body keeps the stored value.",

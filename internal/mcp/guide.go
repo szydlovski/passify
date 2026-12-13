@@ -10,7 +10,7 @@ import (
 )
 
 // The server instructions stay short (clients cut long ones off); the
-// details live here, one topic at a time.
+// details live here, one topic at a time, read with find_operations topic.
 
 type guideIn struct {
 	Topic string `json:"topic,omitempty" jsonschema:"specs, addresses, databases, buckets, variables, uploads, changes, servers or operations; omit to list them"`
@@ -72,8 +72,8 @@ func (t *tools) guide(_ context.Context, _ *sdk.CallToolRequest, in guideIn) (*s
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	if topic != "" {
+	if topic != "" && topic != "?" {
 		return nil, nil, fmt.Errorf("no topic %q; topics: %s", topic, strings.Join(names, ", "))
 	}
-	return text("Topics: " + strings.Join(names, ", ") + ". Call guide with one of them."), nil, nil
+	return text("Topics: " + strings.Join(names, ", ") + ". Call find_operations with topic set to one of them."), nil, nil
 }

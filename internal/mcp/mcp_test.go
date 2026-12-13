@@ -165,10 +165,10 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		byName[tl.Name] = tl
 	}
-	if len(res.Tools) > 16 {
-		t.Errorf("%d tools; the plan caps the MCP at 15 plus guide", len(res.Tools))
+	if len(res.Tools) > 15 {
+		t.Errorf("%d tools; the plan caps the MCP at 15", len(res.Tools))
 	}
-	for _, n := range []string{"guide", "overview", "get_service", "create_service", "update_spec", "deploy", "service_action",
+	for _, n := range []string{"overview", "get_service", "create_service", "update_spec", "deploy", "service_action",
 		"get_operation", "service_logs", "variables", "domains", "backups", "delete_service",
 		"find_operations", "call_operation", "run_script"} {
 		if byName[n] == nil {
@@ -471,11 +471,11 @@ func TestOverviewFlagsMissingBackups(t *testing.T) {
 
 func TestGuideTopics(t *testing.T) {
 	cs, _ := setup(t)
-	out, _ := call(t, cs, "guide", nil)
+	out, _ := call(t, cs, "find_operations", map[string]any{"topic": "?"})
 	if !strings.Contains(out, "variables") {
 		t.Fatal(out)
 	}
-	out, _ = call(t, cs, "guide", map[string]any{"topic": "buckets"})
+	out, _ = call(t, cs, "find_operations", map[string]any{"topic": "buckets"})
 	if !strings.Contains(out, "secretAccessKey") {
 		t.Fatal(out)
 	}

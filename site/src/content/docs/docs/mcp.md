@@ -23,7 +23,6 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 
 | Tool | |
 |---|---|
-| `guide` | How Passify works, one topic at a time (specs, databases, buckets, variables, uploads…), so the server instructions stay short |
 | `overview` | The Passify version (and latest release), what runs and what needs attention, including databases and buckets without backups |
 | `get_service` | A service's spec and state, the references it uses and the ones it provides (e.g. `${{files.accessKeyId}}`) |
 | `create_service` | A new service; reports references that don't resolve; `generate` makes secrets on the server |
@@ -36,7 +35,7 @@ Variables, build secrets, build args and passwords come back as `<hidden>`. Leav
 | `domains` | Domains and their status |
 | `backups` | Backups and restores |
 | `delete_service` | Remove a service |
-| `find_operations` | Search every API operation by name |
+| `find_operations` | Search every API operation by name; with `topic` (specs, databases, buckets, variables, uploads…) it returns the guide on that topic, so the server instructions stay short |
 | `call_operation` | Call any API operation |
 | `run_script` | A short JavaScript program that calls operations itself (`api.call(name, args, body)`, `api.wait(op)`), sandboxed with a time limit |
 

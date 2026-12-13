@@ -116,6 +116,7 @@ func (t *tools) invoke(ctx context.Context, name string, args map[string]any, bo
 
 type findIn struct {
 	Query string `json:"query,omitempty" jsonschema:"words to look for in names, paths and descriptions, e.g. 'volumes' or 'dns address'; empty lists every operation"`
+	Topic string `json:"topic,omitempty" jsonschema:"instead of query, read the guide on a topic: specs, addresses, databases, buckets, variables, uploads, changes, servers or operations"`
 }
 
 type callOpIn struct {
@@ -125,7 +126,10 @@ type callOpIn struct {
 	Confirm   bool           `json:"confirm,omitempty" jsonschema:"required for destructive operations, once the user agreed"`
 }
 
-func (t *tools) findOperations(_ context.Context, _ *sdk.CallToolRequest, in findIn) (*sdk.CallToolResult, any, error) {
+func (t *tools) findOperations(ctx context.Context, req *sdk.CallToolRequest, in findIn) (*sdk.CallToolResult, any, error) {
+	if in.Topic != "" {
+		return t.guide(ctx, req, guideIn{Topic: in.Topic})
+	}
 	rs := catalog.Search(in.Query)
 	if len(rs) == 0 {
 		return text("no operation matches; search with fewer words, or an empty query to list all"), nil, nil
