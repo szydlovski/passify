@@ -143,6 +143,7 @@ type Project struct {
 	ID           string        `json:"id"`
 	Name         string        `json:"name"`
 	CreatedAt    string        `json:"createdAt"`
+	UpdatedAt    string        `json:"updatedAt,omitempty"` // last change, in Projects lists
 	Environments []Environment `json:"environments,omitempty"`
 }
 
@@ -249,7 +250,12 @@ func (s *Store) CreateProject(ctx context.Context, name string) (Project, error)
 }
 
 func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,created_at FROM projects ORDER BY name`)
+	// Most recently changed first: a new project, a service created or
+	// edited, or an operation (deploy, restart…) on one of its services.
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id, p.name, p.created_at, MAX(p.created_at,
+	  COALESCE((SELECT MAX(sv.updated_at) FROM services sv JOIN environments e ON e.id=sv.env_id WHERE e.project_id=p.id), ''),
+	  COALESCE((SELECT MAX(o.created_at) FROM operations o JOIN services sv ON sv.id=o.service_id JOIN environments e ON e.id=sv.env_id WHERE e.project_id=p.id), '')) AS updated
+	  FROM projects p ORDER BY updated DESC, p.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +263,7 @@ func (s *Store) Projects(ctx context.Context) ([]Project, error) {
 	var out []Project
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

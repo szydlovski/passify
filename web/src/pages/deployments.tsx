@@ -71,14 +71,14 @@ export function Deployments() {
   );
 }
 
-// OpsTable lists operations; inside a project the project prefix is dropped.
+// OpsTable lists operations; outside a project it has a Project column.
 export function OpsTable({ ops, inProject, children }: { ops: Operation[]; inProject?: boolean; children?: ReactNode }) {
   const who = useWho();
   return (
     <div className="card">
       <div className="table-wrap">
       <table className="t">
-        <thead><tr><th>What</th><th>Service</th><th>Result</th><th>By</th><th>When</th></tr></thead>
+        <thead><tr><th>What</th>{!inProject && <th>Project</th>}<th>Service</th><th>Result</th><th>By</th><th>When</th></tr></thead>
         <tbody>
           {ops.map((o) => {
             const [p, e, s] = o.target.split(".");
@@ -87,7 +87,8 @@ export function OpsTable({ ops, inProject, children }: { ops: Operation[]; inPro
                 <td>
                   <Link to={`/p/${p}/${e}/${s}/deployments?op=${o.id}`} style={{ color: "var(--text-strong)", fontWeight: 500 }} title={o.id}>{opTitle(o)}</Link>
                 </td>
-                <td><Link to={`/p/${p}/${e}/${s}`} style={{ color: "var(--text-2)" }}>{!inProject && <span className="muted">{p} / {e} / </span>}{s}</Link></td>
+                {!inProject && <td><Link to={`/p/${p}`} style={{ color: "var(--text-2)" }}>{p}</Link></td>}
+                <td><Link to={`/p/${p}/${e}/${s}`} style={{ color: "var(--text-2)" }}>{!inProject && <span className="muted">{e} / </span>}{s}</Link></td>
                 <td><OpState op={o} />{o.error && o.state === "failed" && <div className="muted" style={{ fontSize: 12, maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={o.error}>{o.error}</div>}</td>
                 <td className="muted" style={{ fontSize: 13 }}>{who(o.actor)}</td>
                 <td className="muted" style={{ fontSize: 13 }} title={duration(o.startedAt, o.finishedAt) ? `took ${duration(o.startedAt, o.finishedAt)}` : undefined}>{ago(o.createdAt)}</td>

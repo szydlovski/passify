@@ -315,3 +315,35 @@ func TestNewID(t *testing.T) {
 		t.Fatalf("id %q", id)
 	}
 }
+
+func TestProjectsMostRecentFirst(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	a, _ := s.CreateProject(ctx, "alpha")
+	time.Sleep(2 * time.Millisecond)
+	if _, err := s.CreateProject(ctx, "beta"); err != nil {
+		t.Fatal(err)
+	}
+	names := func() string {
+		ps, err := s.Projects(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n []string
+		for _, p := range ps {
+			n = append(n, p.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	if got := names(); got != "beta,alpha" {
+		t.Fatalf("new project first: %s", got)
+	}
+	time.Sleep(2 * time.Millisecond)
+	a, _ = s.Project(ctx, a.ID)
+	if _, err := s.CreateService(ctx, a.Environments[0].ID, "web", "t", &spec.Service{Kind: spec.KindApp, Image: "nginx"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); got != "alpha,beta" {
+		t.Fatalf("changed project first: %s", got)
+	}
+}
