@@ -43,7 +43,7 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"volumes":[` + bind(filepath.Join(dir, "incheck")) + `,` + bind(filepath.Join(dir, "later")) + `,` + bind(filepath.Join(dir, "sub", "new")) + `]}`,
 	}
 	for _, svc := range safe {
-		got, err := composeHostAccess(cfg(svc), dir)
+		got, err := composeHostAccess(cfg(svc), dir, "pfy-test")
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: got %v %v, want nothing", svc, got, err)
 		}
@@ -67,7 +67,7 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"volumes":[{"type":"bind","source":"rel/path","target":"/x"}]}`: "bind mount rel/path",
 	}
 	for svc, want := range risky {
-		got, err := composeHostAccess(cfg(svc), dir)
+		got, err := composeHostAccess(cfg(svc), dir, "pfy-test")
 		if err != nil || len(got) != 1 || !strings.Contains(got[0], want) {
 			t.Errorf("%s: got %v %v, want %q", svc, got, err, want)
 		}

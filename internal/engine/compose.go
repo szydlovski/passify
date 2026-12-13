@@ -3,12 +3,14 @@ package engine
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -150,7 +152,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}
-	override, err := e.composeOverride(ctx, s, file, rev, x.extraHosts(ctx, s))
+	override, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env)
 	if err != nil {
 		return err
 	}
@@ -270,8 +272,9 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // composeOverride writes a second compose file that joins every service to
 // the edge network (with a stable alias the proxy can dial) and labels
 // containers so Passify can find them. The user's file is never modified.
-func (e *Engine) composeOverride(ctx context.Context, s store.Service, file string, rev int, hosts []string) (string, error) {
-	raw, err := output(ctx, filepath.Dir(file), nil, "docker", "compose", "-f", file, "config", "--format", "json", "--no-interpolate")
+func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (string, error) {
+	// Read as the deploy will run it: variables filled in from .env.
+	raw, err := output(ctx, dir, env, "docker", "compose", "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
 	if err != nil {
 		return "", fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
 	}
@@ -285,7 +288,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, file stri
 		return "", fmt.Errorf("compose config: %w", err)
 	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
-		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file))
+		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file), composeProject(s))
 		if err != nil {
 			return "", err
 		}
@@ -435,28 +438,95 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 	return out, nil
 }
 
+// checkComposeFile reads a compose file the way a deploy runs it (same
+// folder, project name and environment, variables filled in) and lists
+// what it asks for that reaches past its own containers. Reading it with
+// variables left unfilled would miss network_mode: ${X:-host} and the like.
+func checkComposeFile(ctx context.Context, dir, file, proj string, env []string) ([]string, error) {
+	raw, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution")
+	if err != nil {
+		return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+	}
+	return composeHostAccess([]byte(raw), filepath.Dir(file), proj)
+}
+
+// composeEnvKeep are the variables of passifyd's own environment that the
+// docker command line needs; nothing else (PASSIFY_TOKEN, …) reaches a
+// stack, whose ${…} come from its .env only.
+var composeEnvKeep = []string{"PATH", "HOME", "TMPDIR", "LANG", "USER", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+
+// composeEnv is the environment for docker compose: the command line's
+// own settings (DOCKER_*) from env or passifyd's environment, and nothing
+// a compose file could interpolate into a container.
+func composeEnv(env []string) []string {
+	keep := func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(composeEnvKeep, k) || strings.HasPrefix(k, "DOCKER_") || strings.HasPrefix(k, "BUILDKIT_")
+	}
+	out := []string{}
+	for _, kv := range append(os.Environ(), env...) {
+		if keep(kv) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // composeHostAccess lists what a compose file (docker compose config
-// output) asks for that reaches past its containers: root on the server for
-// anyone who can change the file. Bind mounts inside dir, the checkout, are
-// fine unless a link inside it leads out.
-func composeHostAccess(config []byte, dir string) ([]string, error) {
+// output, variables filled in) asks for that reaches past its containers:
+// root on the server, or another project's data or network, for anyone
+// who can change the file. Bind mounts and files inside dir, the
+// checkout, are fine unless a link inside it leads out. proj is the
+// compose project name: volumes and networks it names itself are
+// "<proj>_<key>"; any other name belongs to someone else.
+func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
+	type fileRef struct {
+		File     string `json:"file"`
+		External any    `json:"external"`
+	}
 	var doc struct {
 		Services map[string]struct {
-			Privileged  bool     `json:"privileged"`
-			CapAdd      []string `json:"cap_add"`
-			Devices     []any    `json:"devices"`
-			NetworkMode string   `json:"network_mode"`
-			Pid         string   `json:"pid"`
-			Ipc         string   `json:"ipc"`
-			Uts         string   `json:"uts"`
-			UsernsMode  string   `json:"userns_mode"`
-			Cgroup      string   `json:"cgroup"`
-			SecurityOpt []string `json:"security_opt"`
-			Volumes     []struct {
+			Privileged        bool     `json:"privileged"`
+			CapAdd            []string `json:"cap_add"`
+			Devices           []any    `json:"devices"`
+			DeviceCgroupRules []string `json:"device_cgroup_rules"`
+			NetworkMode       string   `json:"network_mode"`
+			Pid               string   `json:"pid"`
+			Ipc               string   `json:"ipc"`
+			Uts               string   `json:"uts"`
+			UsernsMode        string   `json:"userns_mode"`
+			Cgroup            string   `json:"cgroup"`
+			CgroupParent      string   `json:"cgroup_parent"`
+			SecurityOpt       []string `json:"security_opt"`
+			UseAPISocket      bool     `json:"use_api_socket"`
+			VolumesFrom       []string `json:"volumes_from"`
+			Volumes           []struct {
 				Type   string `json:"type"`
 				Source string `json:"source"`
 			} `json:"volumes"`
+			EnvFile []struct {
+				Path string `json:"path"`
+			} `json:"env_file"`
+			Build *struct {
+				Context            string            `json:"context"`
+				Dockerfile         string            `json:"dockerfile"`
+				AdditionalContexts map[string]string `json:"additional_contexts"`
+				Entitlements       []string          `json:"entitlements"`
+			} `json:"build"`
 		} `json:"services"`
+		Volumes map[string]struct {
+			Driver     string         `json:"driver"`
+			DriverOpts map[string]any `json:"driver_opts"`
+			External   any            `json:"external"`
+			Name       string         `json:"name"`
+		} `json:"volumes"`
+		Networks map[string]struct {
+			Driver   string `json:"driver"`
+			External any    `json:"external"`
+			Name     string `json:"name"`
+		} `json:"networks"`
+		Secrets map[string]fileRef `json:"secrets"`
+		Configs map[string]fileRef `json:"configs"`
 	}
 	if err := json.Unmarshal(config, &doc); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
@@ -480,6 +550,12 @@ func composeHostAccess(config []byte, dir string) ([]string, error) {
 		rel, err := filepath.Rel(root, p)
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
+	// A build context can also be a Git URL or another context's name.
+	localPath := func(p string) bool {
+		return p != "" && !strings.Contains(p, "://") && !strings.HasPrefix(p, "git@") && !strings.HasPrefix(p, "service:") && !strings.HasPrefix(p, "docker-image:")
+	}
+	external := func(v any) bool { b, ok := v.(bool); return v != nil && (!ok || b) }
+	own := func(key, name string) bool { return name == "" || name == proj+"_"+key }
 	// "service:x" stays inside the stack; "container:x" joins any
 	// container on the server, another project's included.
 	shared := func(mode string) bool { return mode == "host" || strings.HasPrefix(mode, "container:") }
@@ -496,19 +572,86 @@ func composeHostAccess(config []byte, dir string) ([]string, error) {
 		if len(sv.Devices) > 0 {
 			add("devices")
 		}
+		if len(sv.DeviceCgroupRules) > 0 {
+			add("device_cgroup_rules")
+		}
+		if sv.CgroupParent != "" {
+			add("cgroup_parent " + sv.CgroupParent)
+		}
+		if sv.UseAPISocket {
+			add("use_api_socket (the Docker API)")
+		}
 		for _, m := range []struct{ key, v string }{{"network_mode", sv.NetworkMode}, {"pid", sv.Pid}, {"ipc", sv.Ipc}, {"uts", sv.Uts}, {"userns_mode", sv.UsernsMode}, {"cgroup", sv.Cgroup}} {
 			if shared(m.v) {
 				add(m.key + " " + m.v)
 			}
 		}
 		for _, o := range sv.SecurityOpt {
-			if strings.Contains(o, "unconfined") {
+			if strings.Contains(o, "unconfined") || strings.Contains(strings.ReplaceAll(o, ":", "="), "label=disable") {
 				add("security_opt " + o)
+			}
+		}
+		for _, v := range sv.VolumesFrom {
+			if strings.HasPrefix(v, "container:") {
+				add("volumes_from " + v)
 			}
 		}
 		for _, v := range sv.Volumes {
 			if v.Type == "bind" && !inside(v.Source) {
 				add("bind mount " + v.Source)
+			}
+		}
+		for _, f := range sv.EnvFile {
+			if f.Path != "" && !inside(f.Path) {
+				add("env_file " + f.Path)
+			}
+		}
+		if b := sv.Build; b != nil {
+			if localPath(b.Context) && !inside(b.Context) {
+				add("build context " + b.Context)
+			}
+			for k, c := range b.AdditionalContexts {
+				if localPath(c) && !inside(c) {
+					add("build additional_contexts " + k + " " + c)
+				}
+			}
+			if len(b.Entitlements) > 0 {
+				add("build entitlements " + strings.Join(b.Entitlements, ","))
+			}
+		}
+	}
+	for _, k := range sortedKeys(doc.Volumes) {
+		v := doc.Volumes[k]
+		switch {
+		case external(v.External) || !own(k, v.Name):
+			out = append(out, "volume "+k+": "+cmp.Or(v.Name, k)+" belongs to someone else")
+		case v.Driver != "" && v.Driver != "local", len(v.DriverOpts) > 0:
+			out = append(out, "volume "+k+": driver options (can mount any host path)")
+		}
+	}
+	for _, k := range sortedKeys(doc.Networks) {
+		n := doc.Networks[k]
+		if k == "default" && own(k, n.Name) && !external(n.External) {
+			continue
+		}
+		switch {
+		case external(n.External) || !own(k, n.Name):
+			out = append(out, "network "+k+": "+cmp.Or(n.Name, k)+" belongs to someone else")
+		case n.Driver != "" && n.Driver != "bridge":
+			out = append(out, "network "+k+": driver "+n.Driver)
+		}
+	}
+	for _, kind := range []struct {
+		what string
+		m    map[string]fileRef
+	}{{"secret", doc.Secrets}, {"config", doc.Configs}} {
+		for _, k := range sortedKeys(kind.m) {
+			f := kind.m[k]
+			if f.File != "" && !inside(f.File) {
+				out = append(out, kind.what+" "+k+": reads "+f.File)
+			}
+			if external(f.External) {
+				out = append(out, kind.what+" "+k+": external")
 			}
 		}
 	}
