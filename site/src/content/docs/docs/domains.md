@@ -31,6 +31,8 @@ A domain works once its DNS points at the server. Caddy gets a Let's Encrypt cer
 
 Connect Cloudflare in **Settings → Network** with an API token, and Passify writes and removes `A`/`AAAA` records for your domains. See [GitHub and Cloudflare](/docs/integrations/#cloudflare).
 
+With the **Cloudflare Tunnel** on, domains get a proxied CNAME to the tunnel instead. Cloudflare routes a tunnel only to zones in the Cloudflare account it was made in. One API token can see zones from several accounts, but a domain from another account can't use the tunnel: a CNAME to it gives Cloudflare **error 1033**. Passify doesn't write that CNAME. It marks the domain **other account** and says so when you add it. Move the zone into the tunnel's account, use a domain from that account, or set the server's public IP so Passify can write `A` records instead.
+
 ## Platform domain
 
 Set one in **Settings → Domains**, say `apps.example.com`, and every routed service also answers at

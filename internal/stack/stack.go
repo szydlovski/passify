@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"passify/internal/secret"
 	"passify/internal/spec"
 )
 
@@ -48,7 +49,15 @@ type Input struct {
 	Description string `json:"description,omitempty"`
 	// Generate fills a random secret when no value is given.
 	Generate bool `json:"generate,omitempty"`
+	// Format of the generated value: token (default, URL-safe letters),
+	// hex, base64 or alphanumeric. Length in characters (bytes for
+	// base64), default 32.
+	Format string `json:"format,omitempty"`
+	Length int    `json:"length,omitempty"`
 }
+
+// Value generates the input's value.
+func (in Input) Value() (string, error) { return secret.Generate(in.Format, in.Length) }
 
 func (in *Input) UnmarshalJSON(b []byte) error {
 	var s string
@@ -110,6 +119,13 @@ func Parse(b []byte) (*File, error) {
 	for k := range f.Inputs {
 		if !varName.MatchString(k) {
 			errs = append(errs, fmt.Errorf("inputs: %q is not a variable name", k))
+		}
+		if in := f.Inputs[k]; in.Format != "" || in.Length != 0 {
+			if !in.Generate {
+				errs = append(errs, fmt.Errorf("inputs.%s: format and length need generate: true", k))
+			} else if _, err := in.Value(); err != nil {
+				errs = append(errs, fmt.Errorf("inputs.%s: %w", k, err))
+			}
 		}
 	}
 	for _, name := range f.Names() {
@@ -370,6 +386,9 @@ func keepValues(cur, sp *spec.Service) {
 		if sp.Bucket.SecretKey == "" {
 			sp.Bucket.SecretKey = cur.Bucket.SecretKey
 		}
+		if sp.Bucket.Region == "" {
+			sp.Bucket.Region = cur.Bucket.Region
+		}
 	}
 	// A port the file leaves to Passify keeps the number it was given.
 	for i := range sp.Ports {
@@ -519,6 +538,9 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 			}
 			if b.Version == spec.GarageVersion {
 				b.Version = ""
+			}
+			if b.Region == spec.BucketRegion {
+				b.Region = ""
 			}
 			if reflect.ValueOf(*b).IsZero() {
 				sp.Bucket = nil

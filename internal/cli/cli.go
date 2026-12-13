@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +50,9 @@ Sign in:
 Everyday:
   status [project]           services, their state, and what needs attention
   deploy <service>           deploy and follow it (--rebuild, --no-wait)
+  deploy <service> --dir <folder>
+                             upload a folder as its source and deploy it
+                             (--context sub/folder; static sites: --output)
   restart|stop|start <service>
   rollback <service>         redeploy the revision before (--to N); no rebuild
                              while its build is still on the server
@@ -74,6 +79,10 @@ Everyday:
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
   vars unset <project> <env> NAME…
+  vars generate <project> <env> NAME[=format[:length]]…
+                             random values Passify makes and never shows
+                             (format token, hex, base64, alphanumeric; e.g.
+                             IMGPROXY_KEY=hex:64); names with a value keep it
   vars require <project> NAME "where the value comes from"
 
 Folders and stack files:
@@ -558,6 +567,9 @@ func (a *app) cmdDeploy(ctx context.Context, c *mcp.Client, args []string) error
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	rebuild := fs.Bool("rebuild", false, "")
 	noWait := fs.Bool("no-wait", false, "")
+	dir := fs.String("dir", "", "")
+	ctxDir := fs.String("context", "", "")
+	output := fs.String("output", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -565,6 +577,9 @@ func (a *app) cmdDeploy(ctx context.Context, c *mcp.Client, args []string) error
 	svc, err := needService(pos, "deploy")
 	if err != nil {
 		return err
+	}
+	if *dir != "" {
+		return a.deployFolder(ctx, c, svc, *dir, *ctxDir, *output, !*noWait)
 	}
 	q := url.Values{}
 	if *rebuild {
@@ -743,10 +758,10 @@ func ago(iso string) string {
 
 func (a *app) cmdVars(ctx context.Context, c *mcp.Client, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: passify vars <project> | vars set|unset|require …")
+		return errors.New("usage: passify vars <project> | vars set|unset|generate|require …")
 	}
 	switch args[0] {
-	case "set", "unset":
+	case "set", "unset", "generate":
 		if len(args) < 4 {
 			return fmt.Errorf("usage: passify vars %s <project> <env> NAME…", args[0])
 		}
@@ -762,6 +777,13 @@ func (a *app) cmdVars(ctx context.Context, c *mcp.Client, args []string) error {
 				vals[k] = v
 			}
 			body["values"] = map[string]any{env: vals}
+		} else if args[0] == "generate" {
+			gen := map[string]string{}
+			for _, kv := range args[3:] {
+				k, recipe, _ := strings.Cut(kv, "=")
+				gen[k] = recipe
+			}
+			body["generate"] = map[string]any{env: gen}
 		} else {
 			body["unset"] = map[string]any{env: args[3:]}
 		}
@@ -1032,4 +1054,73 @@ func (a *app) cmdRun(ctx context.Context, c *mcp.Client, args []string) error {
 		return errors.New(res.Error)
 	}
 	return nil
+}
+
+// deployFolder uploads a folder as an app's or static site's source
+// through a single-use upload URL and follows the deploy it starts.
+func (a *app) deployFolder(ctx context.Context, c *mcp.Client, svc, dir, ctxDir, output string, wait bool) error {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	body := map[string]any{}
+	if ctxDir != "" {
+		body["context"] = ctxDir
+	}
+	if output != "" {
+		body["output"] = output
+	}
+	var slot struct {
+		URL string `json:"url"`
+	}
+	if err := c.JSON(ctx, "POST", "/services/"+svc+"/upload-url", nil, body, &slot); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.err, "Packing %s…\n", root)
+	data, n, err := packFolder(root)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.err, "Uploading %d files (%s)…\n", n, sizeText(len(data)))
+	req, err := http.NewRequestWithContext(ctx, "PUT", slot.URL, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/gzip")
+	resp, err := a.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Operation string `json:"operation"`
+		Error     struct {
+			Message string `json:"message"`
+			Hint    string `json:"hint"`
+		} `json:"error"`
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = json.Unmarshal(raw, &res)
+	if resp.StatusCode >= 300 || res.Operation == "" {
+		msg := res.Error.Message
+		if msg == "" {
+			msg = strings.TrimSpace(string(raw))
+		}
+		if res.Error.Hint != "" {
+			msg += " (" + res.Error.Hint + ")"
+		}
+		return fmt.Errorf("upload failed: %s %s", resp.Status, msg)
+	}
+	var op operation
+	if err := c.JSON(ctx, "GET", "/operations/"+res.Operation, nil, nil, &op); err != nil {
+		return err
+	}
+	if !wait {
+		fmt.Fprintf(a.out, "%s %s started: %s\n", op.Kind, op.Target, op.ID)
+		return nil
+	}
+	return a.follow(ctx, c, op)
 }

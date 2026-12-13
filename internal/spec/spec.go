@@ -91,6 +91,12 @@ type Service struct {
 	// StopGrace is how long, in seconds, a container gets to exit after
 	// SIGTERM before it is killed. Default 10 (30 for Postgres).
 	StopGrace int `json:"stopGrace,omitempty"`
+	// Init runs a tiny init (Docker's tini) as PID 1, which passes SIGTERM
+	// on and reaps zombies. Turn it on when the main process (often node,
+	// python or a shell script) ignores SIGTERM as PID 1 and is killed
+	// after StopGrace on every deploy. Not for images with their own init
+	// (s6-overlay).
+	Init bool `json:"init,omitempty"`
 
 	// AutoDeploy redeploys on a push to Git.Branch that touches WatchPaths.
 	AutoDeploy bool `json:"autoDeploy,omitempty"`
@@ -172,6 +178,18 @@ type Bucket struct {
 	SecretKey string `json:"secretKey,omitempty"`
 	// Quota in GiB; 0 is no quota.
 	Quota int `json:"quota,omitempty"`
+	// Region the S3 API answers as. New buckets get BucketRegion
+	// (us-east-1, what most S3 clients assume when none is set); buckets
+	// made before 1.2.1 keep "garage" until this is set.
+	Region string `json:"region,omitempty"`
+}
+
+// RegionName is the region clients must sign requests for.
+func (b *Bucket) RegionName() string {
+	if b == nil || b.Region == "" {
+		return LegacyBucketRegion
+	}
+	return b.Region
 }
 
 // Garage image and the ports its server listens on. A domain on
@@ -181,8 +199,10 @@ const (
 	GarageVersion = "v2.6.0"
 	BucketAPIPort = 3900
 	BucketWebPort = 3902
-	BucketRegion  = "garage"
-	BucketDataDir = "/var/lib/garage"
+	BucketRegion  = "us-east-1"
+	// LegacyBucketRegion is what buckets made before 1.2.1 answer as.
+	LegacyBucketRegion = "garage"
+	BucketDataDir      = "/var/lib/garage"
 )
 
 // Image is the Garage image.

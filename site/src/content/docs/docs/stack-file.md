@@ -10,7 +10,8 @@ A repository can describe its services in `passify.json` at its root. Each servi
   "name": "acme",
   "inputs": {
     "STRIPE_KEY": "Stripe dashboard → Developers → API keys",
-    "SESSION_KEY": { "description": "cookie signing key", "generate": true }
+    "SESSION_KEY": { "description": "cookie signing key", "generate": true },
+    "IMGPROXY_KEY": { "description": "imgproxy signing key", "generate": true, "format": "hex", "length": 64 }
   },
   "services": {
     "db":  { "database": { "engine": "postgres", "version": "17" } },
@@ -26,7 +27,7 @@ A repository can describe its services in `passify.json` at its root. Each servi
 
 - `kind` can be left out when it's obvious: `database` and `bucket` blocks say it, anything else is an `app`.
 - Services that build from source build from the repository the file is in (or the folder `passify up` sent).
-- **Secrets never go in the file.** Name them under `inputs` and reference them as `${{env.NAME}}`. Inputs with `generate` get a random value when left empty.
+- **Secrets never go in the file.** Name them under `inputs` and reference them as `${{env.NAME}}`. Inputs with `generate` get a random value when left empty: `format` is `token` (the default: letters, digits, `-` and `_`), `hex`, `base64` or `alphanumeric`, and `length` counts characters (bytes for `base64`), 32 by default.
 - `${{web.url}}` is a web service's public address, so services can point at each other in every environment and preview.
 
 ## Following a file

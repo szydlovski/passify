@@ -96,7 +96,8 @@ type HostStatus struct {
 	ServiceID  string `json:"serviceId"`
 	Zone       string `json:"zone,omitempty"`
 	Connection string `json:"connection,omitempty"`
-	// State: ok, created, updated, conflict, no_zone, local, no_address, error.
+	// State: ok, created, updated, conflict, no_zone, local, no_address,
+	// other_account (the tunnel can't serve the zone), error.
 	State   string `json:"state"`
 	Message string `json:"message"`
 	Proxied bool   `json:"proxied"`
@@ -541,16 +542,34 @@ func (m *Manager) Sync(ctx context.Context, wants []Want, force bool) ([]Change,
 				} else {
 					st.Message = "no connected DNS zone covers this domain"
 				}
+				if tun != nil && addr.IPv4 == "" && addr.IPv6 == "" {
+					st.Message += "; this server is reached only through its Cloudflare Tunnel, which serves zones in its own Cloudflare account (" + tun.AccountID +
+						"): move the domain's zone into that account and connect it here. A CNAME to " + tun.CNAME() +
+						" made in another account gives Cloudflare error 1033"
+				}
 				break
 			}
 			st.Zone, st.Connection = ref.zone.Name, ref.conn.Name
 			touched[ref.zone.ID] = ref
-			viaTunnel := tun != nil && tun.ConnectionID == ref.conn.ID
+			viaTunnel := tun.serves(ref)
+			p, _ := m.client(ref.conn)
 			if !viaTunnel && addr.IPv4 == "" && addr.IPv6 == "" {
+				if tun != nil {
+					// The tunnel can't serve this zone: Cloudflare routes a
+					// tunnel only to zones in its own account (error 1033).
+					if p != nil {
+						if msgs := dropTunnelCNAME(ctx, p, ref.zone.ID, h, tun.CNAME(), tag); len(msgs) > 0 {
+							for _, msg := range msgs {
+								changes = append(changes, Change{Host: h, ServiceID: w.ServiceID, Message: msg + " (" + ref.conn.Name + ")", Warning: true})
+							}
+						}
+					}
+					st.State, st.Message = "other_account", tun.elsewhere(ref)
+					break
+				}
 				st.State, st.Message = "no_address", "set this server's public IP in Settings, or turn on the Cloudflare Tunnel"
 				break
 			}
-			p, _ := m.client(ref.conn)
 			var msgs []string
 			var state string
 			if viaTunnel {

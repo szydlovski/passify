@@ -378,7 +378,7 @@ function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
       {plan && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 14 }}>{plan.summary}</div>
-          {plan.warnings?.map((w) => <div key={w} className="notice" style={{ fontSize: 13, display: "block", padding: "10px 14px" }}><b>Data stays behind.</b> {w}</div>)}
+          {plan.warnings?.map((w) => <div key={w} className="notice" style={{ fontSize: 13, display: "block", padding: "10px 14px" }}><b>{/Cloudflare|DNS zone/.test(w) ? "Domain won't reach this server." : "Data stays behind."}</b> {w}</div>)}
           {plan.changes.length > 0 && <ChangeList changes={plan.changes} />}
           <div className="muted" style={{ fontSize: 12 }}>
             {effect === "routes" ? (s.kind === "static" ? "Only routing changes: the same build keeps serving." : "Only routing changes: containers keep running.") :
@@ -1309,6 +1309,8 @@ function SettingsTab({ s, e }: { s: Service; e: Edit }) {
                 onChange={(ev) => e.set((x) => ({ ...x, stopGrace: Number(ev.target.value.replace(/\D/g, "")) || undefined }))} />
               <small>How long to wait for a clean exit before killing.</small></label>
           </div>
+          <label className="check"><input type="checkbox" checked={!!d.init} onChange={(ev) => e.set((x) => ({ ...x, init: ev.target.checked || undefined }))} /> Run with an init process</label>
+          <small className="muted">For apps killed after the grace period on every deploy: node, python and shell scripts running as PID 1 ignore SIGTERM unless they handle it. A tiny init passes the signal on. Leave it off for images with their own init.</small>
         </div>
       )}
 

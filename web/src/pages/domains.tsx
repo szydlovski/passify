@@ -13,6 +13,7 @@ function health(d: Domain): Health {
   const h = d.dns;
   if (h?.state === "error") return { tone: "bad", label: "DNS error", why: h.message };
   if (h?.state === "conflict") return { tone: "warn", label: "DNS conflict", why: h.message };
+  if (h?.state === "other_account") return { tone: "warn", label: "Other Cloudflare account", why: h.message };
   if (h?.state === "no_address") return { tone: "warn", label: "Needs server IP", why: h.message };
   if (d.routes.every((r) => r.stopped)) return { tone: "warn", label: "Stopped", why: "Every service on it is stopped, so it answers 503." };
   if (h?.state === "local") return { tone: "idle", label: "Local" };

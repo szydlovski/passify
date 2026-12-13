@@ -229,6 +229,22 @@ function VariableSheet({ project, vars, row, services, onClose }: { project: str
   };
 
   const linkable = services.filter((s) => !s.spec?.env?.[row.name]);
+  const [genFormat, setGenFormat] = useState("token");
+  const [genLength, setGenLength] = useState("");
+  const unsetEnvs = vars.environments.filter((e) => !live.cells[e]?.set);
+  const generate = async (envs: string[]) => {
+    setBusy(true);
+    try {
+      const recipe = genFormat + (genLength ? `:${genLength}` : "");
+      const res = await api.setProjectVars(project, {}, undefined, Object.fromEntries(envs.map((e) => [e, { [row.name]: recipe }])));
+      update(res.variables);
+      await redeployPrompt(res.redeploy, `${row.name} generated in ${envs.join(", ")}`);
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <Sheet title={<span className="mono">{row.name}</span>} onClose={onClose}
@@ -252,6 +268,26 @@ function VariableSheet({ project, vars, row, services, onClose }: { project: str
           );
         })}
       </div>
+
+      {unsetEnvs.length > 0 && (
+        <div className="sheet-section">
+          <div className="sub-title">Generate a random value</div>
+          <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "1 1 140px" }}><span>Format</span>
+              <select className="select" value={genFormat} onChange={(e) => setGenFormat(e.target.value)}>
+                <option value="token">Letters, digits, - and _</option>
+                <option value="alphanumeric">Letters and digits</option>
+                <option value="hex">Hex (0-9, a-f)</option>
+                <option value="base64">Base64</option>
+              </select></label>
+            <label className="field" style={{ flex: "0 1 110px" }}><span>{genFormat === "base64" ? "Bytes" : "Length"}</span>
+              <input className="input mono" value={genLength} placeholder="32" inputMode="numeric" onChange={(e) => setGenLength(e.target.value.replace(/\D/g, ""))} /></label>
+            <button type="button" className="btn" disabled={busy} onClick={() => generate(unsetEnvs)}>
+              Generate in {unsetEnvs.length === 1 ? unsetEnvs[0] : `${unsetEnvs.length} environments`}</button>
+          </div>
+          <small className="muted">Passify makes the value and never shows it; each environment gets its own.</small>
+        </div>
+      )}
 
       <div className="sheet-section">
         <label className="check"><input type="checkbox" checked={input} onChange={(e) => setInput(e.target.checked)} /> Required input</label>

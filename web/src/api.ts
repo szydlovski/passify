@@ -39,13 +39,14 @@ export interface Spec {
   health?: { path?: string; port?: number; timeout?: number; stableFor?: number };
   autoDeploy?: boolean;
   stopGrace?: number;
+  init?: boolean;
   preDeploy?: string;
   // server runs the service on another server (its name); unset: the main server.
   server?: string;
   cron?: CronJob[];
   ports?: PortSpec[];
   limits?: { cpus?: number; memory?: number };
-  bucket?: { version?: string; name?: string; accessKey?: string; secretKey?: string; quota?: number };
+  bucket?: { version?: string; name?: string; accessKey?: string; secretKey?: string; quota?: number; region?: string };
 }
 
 export interface CronJob { name: string; schedule: string; command: string; timeout?: number; paused?: boolean }
@@ -222,7 +223,7 @@ export interface Certificate { host: string; issuer: string; notBefore: string; 
 export interface DNSConnection { id: string; provider: string; name: string; zones: string[]; error?: string; createdAt: string }
 export interface DNSHost {
   host: string; serviceId: string; zone?: string; connection?: string;
-  state: "ok" | "created" | "updated" | "conflict" | "no_zone" | "local" | "no_address" | "error";
+  state: "ok" | "created" | "updated" | "conflict" | "no_zone" | "local" | "no_address" | "other_account" | "error";
   message: string; proxied: boolean; tunnel?: boolean; checkedAt: string;
 }
 export interface EnvVars { environmentId: string; revision: number; vars: Record<string, string>; actor?: string; updatedAt?: string; usedBy: Record<string, string[]> }
@@ -416,8 +417,8 @@ export const api = {
     call<{ variables: EnvVars; redeploy: string[] }>("PUT", `/projects/${project}/environments/${env}/variables`, { vars, revision }),
   references: (id: string) => call<VarRef[]>("GET", `/services/${id}/references`),
   projectVars: (project: string) => call<ProjectVars>("GET", `/projects/${project}/variables`),
-  setProjectVars: (project: string, values: Record<string, Record<string, string>>, unset?: Record<string, string[]>) =>
-    call<{ variables: ProjectVars; redeploy: string[] }>("PUT", `/projects/${project}/variables`, { values, unset }),
+  setProjectVars: (project: string, values: Record<string, Record<string, string>>, unset?: Record<string, string[]>, generate?: Record<string, Record<string, string>>) =>
+    call<{ variables: ProjectVars; redeploy: string[] }>("PUT", `/projects/${project}/variables`, { values, unset, generate }),
   transferVars: (project: string, body: TransferBody) =>
     call<{ result: TransferResult; variables: ProjectVars }>("POST", `/projects/${project}/variables/transfer`, body),
   putInput: (project: string, name: string, description: string) =>

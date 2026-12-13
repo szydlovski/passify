@@ -42,7 +42,11 @@ func (f *fakeCF) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case len(parts) == 1 && parts[0] == "zones":
-		reply(200, f.zones)
+		var zs []map[string]any
+		for _, z := range f.zones {
+			zs = append(zs, map[string]any{"id": z.ID, "name": z.Name, "status": z.Status, "account": map[string]string{"id": z.AccountID}})
+		}
+		reply(200, zs)
 	case len(parts) == 3 && parts[2] == "dns_records" && r.Method == "GET":
 		var out []Record
 		for _, rec := range f.records[parts[1]] {
@@ -309,5 +313,51 @@ func TestWildcardThroughTunnel(t *testing.T) {
 	}
 	if len(cf.find("z1", "*.pipeville.dev", "CNAME")) != 0 || len(cf.find("z1", "site.pipeville.dev", "CNAME")) != 0 {
 		t.Fatal("records nothing wants any more stay")
+	}
+}
+
+// One token can see zones of several Cloudflare accounts, but a tunnel only
+// serves its own account: other zones get an explanation, not a CNAME that
+// answers error 1033.
+func TestTunnelOtherAccount(t *testing.T) {
+	m, cf := newManager(t)
+	ctx := context.Background()
+	cf.zones = []Zone{{ID: "z1", Name: "pipeville.dev", Status: "active", AccountID: "acc1"},
+		{ID: "z3", Name: "opus.example", Status: "active", AccountID: "acc2"}}
+	// Made by an earlier Passify that didn't check accounts.
+	c, err := m.AddConnection(ctx, "cloudflare", "cf", "cf-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, _ := m.Tag(ctx)
+	cf.records["z3"] = []Record{{ID: "old", Type: "CNAME", Name: "cms.opus.example", Content: "tun1.cfargotunnel.com", Proxied: true, Comment: tag + " s2 · managed by Passify (tunnel)"}}
+	if err := m.putJSON(ctx, keyTunnel, Tunnel{ConnectionID: c.ID, AccountID: "acc1", ID: "tun1"}); err != nil {
+		t.Fatal(err)
+	}
+	wants := []Want{{Host: "site.pipeville.dev", ServiceID: "s1", Proxied: true}, {Host: "cms.opus.example", ServiceID: "s2", Proxied: true}}
+	if _, err := m.Sync(ctx, wants, true); err != nil {
+		t.Fatal(err)
+	}
+	if rs := cf.find("z1", "site.pipeville.dev", "CNAME"); len(rs) != 1 {
+		t.Fatalf("same account: %+v", rs)
+	}
+	if rs := cf.find("z3", "cms.opus.example", "CNAME"); len(rs) != 0 {
+		t.Fatalf("other account keeps a tunnel CNAME: %+v %+v", rs, status(m, "cms.opus.example"))
+	}
+	st := status(m, "cms.opus.example")
+	if st.State != "other_account" || !strings.Contains(st.Message, "1033") || st.Tunnel {
+		t.Fatalf("other account status: %+v", st)
+	}
+	if m.ThroughTunnel(ctx, "cms.opus.example") || !m.ThroughTunnel(ctx, "site.pipeville.dev") {
+		t.Fatal("ThroughTunnel ignores the account")
+	}
+	if w := m.HostWarning(ctx, "cms.opus.example"); !strings.Contains(w, "error 1033") {
+		t.Fatalf("warning: %q", w)
+	}
+	if w := m.HostWarning(ctx, "api.pipeville.dev"); w != "" {
+		t.Fatalf("same-account warning: %q", w)
+	}
+	if w := m.HostWarning(ctx, "nowhere.example.org"); !strings.Contains(w, "no connected DNS zone") {
+		t.Fatalf("no zone warning: %q", w)
 	}
 }

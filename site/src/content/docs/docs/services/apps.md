@@ -52,11 +52,21 @@ With `autoDeploy` on and the GitHub App installed, a push to the branch deploys.
 | `files` | Files written into the container, e.g. a config file. `secret` hides the content in the panel |
 | `health` | `path`, `port`, `timeout` and `stableFor` for the health check |
 | `stopGrace` | Seconds the old container gets to finish requests (default 10) |
+| `init` | Run a tiny init as PID 1 that passes SIGTERM on, see [Graceful shutdown](#graceful-shutdown) |
 | `preDeploy` | A command run once per deploy before traffic switches, see [Workers and cron](/docs/services/workers-cron/#pre-deploy) |
 | `limits` | `{"cpus": 0.5, "memory": 512}` (MiB) |
 | `server` | Which [server](/docs/multi-server/) runs it |
 
 An app with no domain is a **worker**: it runs, restarts on failure and has logs and metrics, but takes no HTTP traffic.
+
+## Graceful shutdown
+
+On every deploy, stop and restart, Passify sends the old container `SIGTERM` and waits `stopGrace` seconds (10 by default, 30 for databases) before killing it. The deploy log says how long the exit took, or that the container ignored the signal and was killed.
+
+A process running as PID 1 gets no default handling for `SIGTERM`: unless it handles the signal, it ignores it. That's common with `node server.js`, Python and shell scripts started straight from a Dockerfile's `CMD`, and it makes every deploy wait the whole grace period. Either:
+
+- handle the signal: close the server and exit, e.g. in Node `process.on("SIGTERM", () => server.close(() => process.exit(0)))`; or
+- turn on **Run with an init process** (Settings → Health and shutdown, or `"init": true`), which starts Docker's tiny init as PID 1 to pass the signal on. Leave it off for images that bring their own init, such as s6-overlay.
 
 ## Deployments and rollback
 

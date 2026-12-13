@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -203,9 +204,48 @@ func (s *Server) putProjectVars(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Values map[string]map[string]string `json:"values"`
 		Unset  map[string][]string          `json:"unset"`
+		// Generate fills random values Passify makes, never shown:
+		// {"production": {"KEY": "hex:64"}} (format token, hex, base64 or
+		// alphanumeric; length optional). Names that already have a value
+		// keep it.
+		Generate map[string]map[string]string `json:"generate"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
+	}
+	for e, names := range body.Generate {
+		var cur map[string]string
+		if env, ok := findEnv(p, e); ok {
+			ev, err := s.st.EnvVars(r.Context(), env.ID)
+			if err != nil {
+				return err
+			}
+			cur = ev.Vars
+		}
+		for k, recipe := range names {
+			if _, ok := cur[k]; ok {
+				continue
+			}
+			format, length, err := secret.ParseRecipe(recipe)
+			if err != nil {
+				return errf(422, "invalid_format", "use format token, hex, base64 or alphanumeric, optionally with :length (8-512), e.g. hex:64", "%s: %s", k, err)
+			}
+			v, _ := secret.Generate(format, length)
+			if body.Values == nil {
+				body.Values = map[string]map[string]string{}
+			}
+			if body.Values[e] == nil {
+				body.Values[e] = map[string]string{}
+			}
+			if _, given := body.Values[e][k]; !given {
+				body.Values[e][k] = v
+			}
+		}
+		if body.Values[e] == nil && len(names) > 0 {
+			if _, ok := findEnv(p, e); !ok {
+				return errf(404, "not_found", "", "environment %q not found in %s", e, p.Name)
+			}
+		}
 	}
 	envs := map[string]store.Environment{}
 	for _, e := range p.Environments {

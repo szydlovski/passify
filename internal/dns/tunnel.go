@@ -90,7 +90,47 @@ func (m *Manager) ThroughTunnel(ctx context.Context, host string) bool {
 			ref, ok = m.zoneFor(cs, host)
 		}
 	}
-	return ok && ref.conn.ID == t.ConnectionID
+	return ok && t.serves(ref)
+}
+
+// serves reports whether the tunnel can carry a zone's traffic. Cloudflare
+// sends a tunnel's CNAME only to zones in the tunnel's own account; one API
+// token can see zones of several accounts, and a proxied CNAME from any
+// other account answers error 1033.
+func (t *Tunnel) serves(ref zoneRef) bool {
+	if t == nil || ref.conn.ID != t.ConnectionID {
+		return false
+	}
+	return ref.zone.AccountID == "" || t.AccountID == "" || ref.zone.AccountID == t.AccountID
+}
+
+// elsewhere explains why a zone the tunnel can't serve gets no records.
+func (t *Tunnel) elsewhere(ref zoneRef) string {
+	where := "another DNS connection (" + ref.conn.Name + ")"
+	if ref.conn.ID == t.ConnectionID {
+		where = "another Cloudflare account (" + ref.zone.AccountID + ")"
+	}
+	return fmt.Sprintf("%s is in %s, and the Cloudflare Tunnel lives in account %s: Cloudflare routes a tunnel only to zones in its own account (a CNAME to it from elsewhere gives error 1033). "+
+		"Move %s into the tunnel's account, use a domain from it, or set this server's public IP in Settings so Passify can write A records instead",
+		ref.zone.Name, where, t.AccountID, ref.zone.Name)
+}
+
+// dropTunnelCNAME removes the tunnel CNAMEs Passify made for host in a zone
+// the tunnel can't serve (written before Passify checked accounts).
+func dropTunnelCNAME(ctx context.Context, p provider, zoneID, host, target, tag string) []string {
+	recs, err := p.RecordsNamed(ctx, zoneID, host)
+	if err != nil {
+		return nil
+	}
+	var msgs []string
+	for _, r := range recs {
+		if r.Type == "CNAME" && strings.Contains(r.Comment, tag) && strings.EqualFold(r.Content, target) {
+			if p.Delete(ctx, zoneID, r.ID) == nil {
+				msgs = append(msgs, fmt.Sprintf("removed tunnel CNAME %s: the tunnel can't serve this zone", host))
+			}
+		}
+	}
+	return msgs
 }
 
 func (m *Manager) cloudflareConn(ctx context.Context, id string) (Connection, *cloudflare, error) {
@@ -296,4 +336,35 @@ func reconcileTunnelHost(ctx context.Context, p provider, zoneID, host string, w
 		}
 	}
 	return msgs, state, nil
+}
+
+// HostWarning says why a custom domain won't reach this server, when the
+// server is reached only through a Cloudflare Tunnel that can't serve the
+// domain's zone. "" when it can (or Passify can't tell).
+func (m *Manager) HostWarning(ctx context.Context, host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || isLocal(host) {
+		return ""
+	}
+	t, err := m.tunnel(ctx)
+	if err != nil || t == nil {
+		return ""
+	}
+	if a, err := m.Address(ctx); err != nil || a.IPv4 != "" || a.IPv6 != "" {
+		return ""
+	}
+	cs, err := m.connections(ctx)
+	if err != nil {
+		return ""
+	}
+	m.refreshZones(ctx, cs, false)
+	ref, ok := m.zoneFor(cs, host)
+	if !ok {
+		return host + ": no connected DNS zone covers it, and this server is reached only through its Cloudflare Tunnel, which serves zones in its own Cloudflare account (" +
+			t.AccountID + "). A CNAME to " + t.CNAME() + " from another account gives Cloudflare error 1033: move the zone into that account and connect it, or use a domain from it"
+	}
+	if t.serves(ref) {
+		return ""
+	}
+	return host + ": " + t.elsewhere(ref)
 }

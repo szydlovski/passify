@@ -13,7 +13,7 @@ import { ago, describeError, Dialog, Icon, Sheet, useToast } from "./ui";
 const FIELD_LABEL: Record<string, string> = {
   image: "image", git: "source", build: "build", env: "variables", domains: "domains", volumes: "volumes",
   files: "files", health: "health check", database: "database", compose: "compose", static: "site", command: "command",
-  stopGrace: "stop grace", autoDeploy: "auto-deploy", kind: "kind",
+  stopGrace: "stop grace", init: "init", autoDeploy: "auto-deploy", kind: "kind",
 };
 
 export function fieldList(fields?: string[]) {

@@ -36,7 +36,7 @@ root_domain = ".s3.passify.internal"
 bind_addr = "0.0.0.0:%[5]d"
 root_domain = ".web.passify.internal"
 index = "index.html"
-`, spec.BucketDataDir, hex.EncodeToString(sum[:]), spec.BucketRegion, spec.BucketAPIPort, spec.BucketWebPort)
+`, spec.BucketDataDir, hex.EncodeToString(sum[:]), b.RegionName(), spec.BucketAPIPort, spec.BucketWebPort)
 }
 
 // garage runs the Garage CLI in the server's container.
@@ -205,7 +205,7 @@ func (e *Engine) bucketRef(ctx context.Context, s store.Service, sp *spec.Servic
 	case "secretAccessKey", "AWS_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY":
 		return b.SecretKey, nil
 	case "region", "AWS_REGION", "AWS_DEFAULT_REGION", "S3_REGION":
-		return spec.BucketRegion, nil
+		return b.RegionName(), nil
 	case "port":
 		return fmt.Sprint(spec.BucketAPIPort), nil
 	case "publicEndpoint":

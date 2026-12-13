@@ -155,17 +155,48 @@ func (s *Server) serverCheck(ctx context.Context, sp *spec.Service) error {
 // moveWarnings: a deployed service that changes server starts fresh on
 // the new one; say what it leaves behind.
 func (s *Server) moveWarnings(ctx context.Context, v store.Service, sp *spec.Service) []string {
-	if v.DeployedRevision == 0 {
+	out := s.domainWarnings(ctx, v.Spec, sp)
+	if w := s.serverMoveWarning(ctx, v, sp); w != "" {
+		out = append(out, w)
+	}
+	return out
+}
+
+// domainWarnings: new custom domains that won't reach this server (a
+// Cloudflare Tunnel can't serve zones in another account).
+func (s *Server) domainWarnings(ctx context.Context, old, sp *spec.Service) []string {
+	if s.dns == nil || sp == nil {
 		return nil
+	}
+	had := map[string]bool{}
+	if old != nil {
+		for _, d := range old.Domains {
+			had[strings.ToLower(d.Host)] = true
+		}
+	}
+	var out []string
+	for _, d := range sp.Domains {
+		h := strings.ToLower(d.Host)
+		if h == "" || had[h] {
+			continue
+		}
+		had[h] = true
+		if w := s.dns.HostWarning(ctx, h); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (s *Server) serverMoveWarning(ctx context.Context, v store.Service, sp *spec.Service) string {
+	if v.DeployedRevision == 0 {
+		return ""
 	}
 	old, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
 	if err != nil {
-		return nil
+		return ""
 	}
-	if w := s.eng.MoveWarning(ctx, v, old, sp); w != "" {
-		return []string{w}
-	}
-	return nil
+	return s.eng.MoveWarning(ctx, v, old, sp)
 }
 
 // mainServerNameKey holds the main server's name, when it was renamed.

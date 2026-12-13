@@ -26,10 +26,11 @@ type actionIn struct {
 }
 
 type variablesIn struct {
-	Project string                       `json:"project" jsonschema:"project name or id"`
-	Set     map[string]map[string]string `json:"set,omitempty" jsonschema:"values to set per environment: {production: {STRIPE_KEY: '…'}}. Never put a value the user would have to paste here: use require"`
-	Unset   map[string][]string          `json:"unset,omitempty" jsonschema:"variables to remove per environment: {dev: [OLD_NAME]}"`
-	Require map[string]string            `json:"require,omitempty" jsonschema:"declare required inputs a person fills in on the project's Variables tab: {STRIPE_KEY: 'Secret key from the Stripe dashboard'}"`
+	Project  string                       `json:"project" jsonschema:"project name or id"`
+	Set      map[string]map[string]string `json:"set,omitempty" jsonschema:"values to set per environment: {production: {STRIPE_KEY: '…'}}. Never put a value the user would have to paste here: use require"`
+	Unset    map[string][]string          `json:"unset,omitempty" jsonschema:"variables to remove per environment: {dev: [OLD_NAME]}"`
+	Require  map[string]string            `json:"require,omitempty" jsonschema:"declare required inputs a person fills in on the project's Variables tab: {STRIPE_KEY: 'Secret key from the Stripe dashboard'}"`
+	Generate map[string]map[string]string `json:"generate,omitempty" jsonschema:"have Passify generate random secrets per environment, never shown: {production: {CMS_SECRET: '', IMGPROXY_KEY: 'hex:64'}}. Format token (default), hex, base64 or alphanumeric, optional :length (8-512, default 32; bytes for base64). Names that already have a value keep it"`
 	// Transfer covers copy, move, promote and link without seeing values.
 	Transfer map[string]any `json:"transfer,omitempty" jsonschema:"copy, move, promote or link values without revealing them: {mode: copy|move|promote|link, from: {environment, service?}, to: {environment, service?}, names?: [...], rename?, overwrite?, namesOnly?}"`
 }
@@ -182,7 +183,7 @@ func (t *tools) variables(ctx context.Context, _ *sdk.CallToolRequest, in variab
 			return nil, nil, fmt.Errorf("require %s: %w", name, err)
 		}
 	}
-	if len(in.Set) > 0 || len(in.Unset) > 0 {
+	if len(in.Set) > 0 || len(in.Unset) > 0 || len(in.Generate) > 0 {
 		set := map[string]map[string]string{}
 		for env, vs := range in.Set {
 			for k, v := range vs {
@@ -196,7 +197,7 @@ func (t *tools) variables(ctx context.Context, _ *sdk.CallToolRequest, in variab
 			}
 		}
 		var resp map[string]any
-		if err := t.c.JSON(ctx, "PUT", base+"/variables", nil, map[string]any{"values": set, "unset": in.Unset}, &resp); err != nil {
+		if err := t.c.JSON(ctx, "PUT", base+"/variables", nil, map[string]any{"values": set, "unset": in.Unset, "generate": in.Generate}, &resp); err != nil {
 			return nil, nil, err
 		}
 		if r, ok := resp["redeploy"]; ok {

@@ -368,7 +368,9 @@ func (e *Engine) containerConfig(s store.Service, sp *spec.Service, rev int, ima
 	for k, v := range sp.Env {
 		env[k] = v
 	}
-	cfg := &container.Config{Image: image, Labels: containerLabels(s, rev), Cmd: sp.Command}
+	grace := sp.Grace()
+	// Docker's own stops (restart, daemon shutdown) wait as long as ours.
+	cfg := &container.Config{Image: image, Labels: containerLabels(s, rev), Cmd: sp.Command, StopTimeout: &grace}
 	if sp.Kind == spec.KindDatabase && sp.Database != nil {
 		dbContainer(sp.Database, env, cfg)
 	}
@@ -393,7 +395,12 @@ func (e *Engine) containerConfig(s store.Service, sp *spec.Service, rev int, ima
 			mounts = append(mounts, bindMount(v.Source, v.Target, v.ReadOnly))
 		}
 	}
-	return cfg, &container.HostConfig{Mounts: mounts, LogConfig: logConfig(), Resources: resources(sp.Limits)}, nil
+	hc := &container.HostConfig{Mounts: mounts, LogConfig: logConfig(), Resources: resources(sp.Limits)}
+	if sp.Init {
+		init := true
+		hc.Init = &init
+	}
+	return cfg, hc, nil
 }
 
 // resources turns limits into Docker's. Swap is capped at the memory
@@ -549,7 +556,8 @@ func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace
 	took := time.Since(start).Round(100 * time.Millisecond)
 	if in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{}); err == nil &&
 		in.Container.State != nil && in.Container.State.ExitCode == 137 && took >= time.Duration(grace)*time.Second {
-		rep.Logf("%s ignored SIGTERM and was killed after %s; set stopGrace to change the wait", name, took)
+		rep.Logf("%s ignored SIGTERM and was killed after %s. A main process running as PID 1 (node, python, a shell script) ignores SIGTERM unless it handles it: "+
+			"handle SIGTERM in the app, or turn on init (Settings → Health and shutdown, spec init: true) so a tiny init passes it on; stopGrace changes the wait", name, took)
 	} else {
 		rep.Logf("%s exited in %s", name, took)
 	}

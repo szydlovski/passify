@@ -39,6 +39,10 @@ A reference that doesn't resolve is shown on the service with the reason, and th
 
 Mark a shared variable as a **required input** with a description ("Stripe dashboard → Developers → API keys"). Until it has a value in an environment, services that reference it **won't deploy** there, and the panel says what's missing. Stack files and templates declare inputs the same way, and `.env.example` files in a repository are offered as inputs too.
 
+## Generated secrets
+
+Secrets nobody has to know, such as session keys and signing salts, can be made by Passify, so no one copies them around. In a variable's sheet, pick a format and length and press **Generate**; from the CLI, `passify vars generate acme production SESSION_KEY IMGPROXY_KEY=hex:64`; through MCP, the `variables` tool's `generate`. Formats: `token` (default: letters, digits, `-` and `_`), `hex` (for tools such as imgproxy that want hex keys), `base64` and `alphanumeric`. A name that already has a value keeps it.
+
 ## Copy, move, promote, link
 
 Values move around without leaving the server:

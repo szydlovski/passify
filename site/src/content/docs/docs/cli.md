@@ -28,6 +28,7 @@ passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wa
 passify logs acme.production.api -f
 passify vars acme                   # set or missing per environment, never values
 passify vars set acme production MODE=live
+passify vars generate acme production SESSION_KEY IMGPROXY_KEY=hex:64   # random, never shown
 passify domains acme.production.web   # its domains and addresses
 passify domains add acme.production.web www.acme.com   # --port, --path, --no-https
 passify domains remove acme.production.web www.acme.com

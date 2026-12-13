@@ -13,7 +13,6 @@ import (
 
 	"passify/internal/engine"
 	"passify/internal/github"
-	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/stack"
 	"passify/internal/store"
@@ -43,6 +42,7 @@ type stackInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Generate    bool   `json:"generate,omitempty"`
+	Format      string `json:"format,omitempty"` // of the generated value
 	Set         bool   `json:"set"`
 }
 
@@ -183,7 +183,7 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 	for _, k := range slices.Sorted(mapsKeys(f.Inputs)) {
 		in := f.Inputs[k]
 		_, set := ev.Vars[k]
-		plan.Inputs = append(plan.Inputs, stackInput{Name: k, Description: in.Description, Generate: in.Generate, Set: set})
+		plan.Inputs = append(plan.Inputs, stackInput{Name: k, Description: in.Description, Generate: in.Generate, Format: in.Format, Set: set})
 	}
 	return plan, nil
 }
@@ -240,7 +240,11 @@ func (s *Server) applyStack(ctx context.Context, p store.Project, env store.Envi
 		if v := values[in.Name]; v != "" {
 			set[in.Name] = v
 		} else if in.Generate && !in.Set {
-			set[in.Name] = secret.Token(32)
+			v, err := plan.file.Inputs[in.Name].Value()
+			if err != nil {
+				return nil, errf(422, "invalid_stack", "use format token, hex, base64 or alphanumeric and a length from 8 to 512", "inputs.%s: %s", in.Name, err)
+			}
+			set[in.Name] = v
 		}
 	}
 	for k, v := range values {

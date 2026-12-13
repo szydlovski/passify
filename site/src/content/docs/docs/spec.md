@@ -16,7 +16,7 @@ A service spec is the JSON document behind every service. The panel edits it, th
 | `static` | object | `output`, `spa`, `headers`. See [Static sites](/docs/services/static-sites/) |
 | `database` | object | See [database](#database) |
 | `compose` | object | `path` (in Git) or `inline` |
-| `bucket` | object | `version`, `name`, `quota` (GiB) |
+| `bucket` | object | `version`, `name`, `quota` (GiB), `region` (default `us-east-1`) |
 | `env` | map | Variables; may use [references](/docs/variables/#references) |
 | `command` | string[] | Overrides the image's command |
 | `preDeploy` | string | Runs once per deploy before traffic switches |
@@ -28,6 +28,7 @@ A service spec is the JSON document behind every service. The panel edits it, th
 | `domains` | object[] | `host`, `paths`, `port`, `target`, `https`, `proxied`. See [Domains](/docs/domains/) |
 | `health` | object | `path`, `port`, `timeout` (default 90 s), `stableFor` (default 5 s) |
 | `stopGrace` | int | Seconds for the old container to finish (default 10) |
+| `init` | bool | Run a tiny init as PID 1 that passes `SIGTERM` on (for apps that ignore it) |
 | `autoDeploy` | bool | Deploy on push |
 | `server` | string | Which [server](/docs/multi-server/) runs it |
 

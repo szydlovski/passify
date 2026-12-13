@@ -20,11 +20,11 @@ export function managedZone(dns: DNSOverview | undefined, host: string) {
 }
 
 const tone: Record<DNSHost["state"], string> = {
-  ok: "ok", created: "ok", updated: "ok", conflict: "warn", no_zone: "idle", local: "idle", no_address: "warn", error: "bad",
+  ok: "ok", created: "ok", updated: "ok", conflict: "warn", no_zone: "idle", local: "idle", no_address: "warn", other_account: "warn", error: "bad",
 };
 const label: Record<DNSHost["state"], string> = {
   ok: "DNS set", created: "DNS set", updated: "DNS set", conflict: "Conflict", no_zone: "Not managed",
-  local: "Local", no_address: "Needs server IP", error: "DNS error",
+  local: "Local", no_address: "Needs server IP", other_account: "Other Cloudflare account", error: "DNS error",
 };
 
 export function DNSPill({ h }: { h?: DNSHost }) {

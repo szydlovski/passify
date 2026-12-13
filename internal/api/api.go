@@ -691,6 +691,9 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
+	if ws := s.domainWarnings(r.Context(), nil, body.Spec); len(ws) > 0 {
+		resp["warnings"] = ws
+	}
 	if upload != nil {
 		slot, err := s.newUploadSlot(r, v, upload.Context, upload.Output)
 		if err != nil {
@@ -760,6 +763,11 @@ func keepSecrets(old, new *spec.Service) {
 			if b.SecretKey == "" {
 				b.SecretKey = old.Bucket.SecretKey
 			}
+			if b.Region == "" {
+				b.Region = old.Bucket.Region // "" stays the legacy region
+			}
+		} else if b.Region == "" {
+			b.Region = spec.BucketRegion
 		}
 		if b.AccessKey == "" {
 			b.AccessKey = "GK" + randHex(12)
