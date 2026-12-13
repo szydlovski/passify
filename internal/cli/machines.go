@@ -24,6 +24,7 @@ type machine struct {
 		Address   string `json:"address"`
 		Endpoint4 string `json:"endpoint4"`
 		Endpoint6 string `json:"endpoint6"`
+		Mode      string `json:"mode,omitempty"` // kernel or userspace WireGuard
 		Handshake *int64 `json:"handshake"`
 		Joined    bool   `json:"joined"`
 		Error     string `json:"error"`

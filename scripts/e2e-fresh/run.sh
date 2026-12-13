@@ -278,6 +278,9 @@ connected() {
 }
 retry 120 connected || { p machines || true; fail "node2 didn't come online with a WireGuard handshake"; }
 p machines
+# The agent reports its WireGuard mode with its next report (every 15 s).
+modes() { [ "$(p --json machines | json "sum(1 for m in j if (m.get('mesh') or {}).get('mode'))")" -ge 2 ]; }
+retry 45 modes || true
 MODE="$(node | json "(j.get('mesh') or {}).get('mode','')")"
 MAIN_MODE="$(p --json machines | json "(j[0].get('mesh') or {}).get('mode','')")"
 if [ "$WG_MODE" != any ]; then
