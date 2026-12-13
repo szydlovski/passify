@@ -1239,6 +1239,17 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 	if !s.reusable(r.Context(), v, image) {
 		image = ""
 	}
+	if env, err := s.st.Environment(r.Context(), v.EnvID); err == nil {
+		if st := lockedEnv(env); st != nil {
+			// The file manages these settings: go back to the earlier
+			// build, not to settings the file has since replaced.
+			if fields, named := st.Managed[v.Name]; named {
+				if old, err = keepFields(old, v.Spec, fields); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
 		label += " @ " + c
