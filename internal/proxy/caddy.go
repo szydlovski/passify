@@ -206,8 +206,12 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		}
 	}
 	// Without a fallback Caddy answers unmatched requests with an empty 200,
-	// which looks like success.
-	fallback := map[string]any{"handle": []any{staticResponse(404, "No service is routed here.\n")}}
+	// which looks like success. The 404 is bare (no body, no Server header)
+	// so probing random hosts doesn't reveal what runs here.
+	fallback := map[string]any{"handle": []any{
+		map[string]any{"handler": "headers", "response": map[string]any{"delete": []string{"Server"}}},
+		map[string]any{"handler": "static_response", "status_code": 404},
+	}}
 	plain := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)}
 	c.mu.Lock()
 	certs := append([]PEMCert(nil), c.certs...)

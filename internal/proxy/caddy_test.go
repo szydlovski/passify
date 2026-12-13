@@ -30,6 +30,9 @@ func TestRenderPathPriority(t *testing.T) {
 	if len(servers["https"].(map[string]any)["routes"].([]any)) != 3 {
 		t.Fatal("tls routes must be on the https server")
 	}
+	if strings.Contains(s, "routed here") || !strings.Contains(s, `{"handler":"static_response","status_code":404}`) {
+		t.Fatalf("unrouted hosts must get a bare 404: %s", s)
+	}
 }
 
 func TestRenderEmpty(t *testing.T) {
