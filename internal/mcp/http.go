@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,7 +18,8 @@ func HTTPHandler(api http.Handler) http.Handler {
 	hc := &http.Client{Transport: handlerTransport{api}}
 	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		return newServer(&Client{BaseURL: "http://passify.internal", Token: strings.TrimSpace(tok), HTTP: hc}, RemoteMaxWait)
+		c := &Client{BaseURL: "http://passify.internal", Token: strings.TrimSpace(tok), HTTP: hc}
+		return newServerWith(&tools{c: c, poll: time.Second, maxWait: RemoteMaxWait, isolate: true})
 	}, &sdk.StreamableHTTPOptions{
 		// No session state to keep: every request carries its token.
 		Stateless: true,

@@ -48,6 +48,11 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == mcp.ScriptChildArg {
+		// A run_script child (see mcp.ServeScriptChild): no daemon here.
+		mcp.ServeScriptChild()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		if err := agentCLI(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "passifyd agent:", err)
