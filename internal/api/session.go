@@ -380,11 +380,6 @@ func (s *Server) revokeSessions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Server) bearerOK(r *http.Request) bool {
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
-}
-
 // spa serves the built panel and falls back to index.html so client-side
 // routes like /p/acme load on refresh. Hashed assets are cached for good.
 func spa(panel fs.FS, index http.HandlerFunc) http.Handler {

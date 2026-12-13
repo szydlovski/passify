@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -138,12 +140,19 @@ func TestE2ECrossServerNames(t *testing.T) {
 	}
 
 	// A relay with no ports named still carries what its container
-	// listens on (nginx: 80).
+	// listens on (nginx: 80). Port 80 needs root (or a low
+	// ip_unprivileged_port_start); CI runners without it skip this part.
 	relays := mesh.NewRelays(e.docker, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer relays.Close()
-	relays.Set([]mesh.Relay{{Addr: "127.0.0.77", Container: e.Live(app.ID), Label: app.ID}})
 	var last error
-	for i := 0; i < 60; i++ {
+	if ln, err := net.Listen("tcp4", "127.0.0.77:80"); err != nil {
+		t.Logf("skipping the listening-port relay check: %v", err)
+	} else {
+		ln.Close()
+		relays.Set([]mesh.Relay{{Addr: "127.0.0.77", Container: e.Live(app.ID), Label: app.ID}})
+		last = errors.New("not tried")
+	}
+	for i := 0; last != nil && i < 60; i++ {
 		res, err := http.Get("http://127.0.0.77:80/")
 		if err == nil {
 			res.Body.Close()
