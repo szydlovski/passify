@@ -114,9 +114,11 @@ fetch() {
   fi
   local api="https://api.github.com/repos/$REPO/releases" rel url
   if [ "$VERSION" = latest ]; then rel="$api/latest"; else rel="$api/tags/v$VERSION"; fi
-  # The asset's API url is the nearest "url" line above its "name".
+  # The asset's API url is the nearest "url" line above its "name". awk
+  # reads to the end: exiting early would cut curl off mid-answer, and
+  # pipefail would then end the install (curl: (23)).
   url="$(curl -fsSL -H "Authorization: Bearer $PASSIFY_GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "$rel" |
-    awk -v want="\"name\": \"$1\"," '/"url": ".*\/releases\/assets\//{u=$2} index($0, want){gsub(/[",]/, "", u); print u; exit}')"
+    awk -v want="\"name\": \"$1\"," '/"url": ".*\/releases\/assets\//{u=$2} !found && index($0, want){gsub(/[",]/, "", u); print u; found=1}')"
   [ -n "$url" ] || { echo "Release $VERSION of $REPO has no $1." >&2; exit 1; }
   curl -fsSL -H "Authorization: Bearer $PASSIFY_GITHUB_TOKEN" -H "Accept: application/octet-stream" "$url" -o "$2"
 }

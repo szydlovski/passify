@@ -72,6 +72,14 @@ jobs:
           for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
           ./dist/passifyd-linux-amd64 --version
 
+      # Release gate: on clean Ubuntu machines (Incus on balto), the latest
+      # release installs with this install.sh, deploys, updates to this
+      # build and keeps running, and a second server joins over WireGuard.
+      - name: Fresh machines (install, deploy, update, second server)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64
+
       # The self-hosted runner has no gh CLI, so publish through the action.
       - name: Publish
         uses: softprops/action-gh-release@v2

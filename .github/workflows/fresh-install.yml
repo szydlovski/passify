@@ -1,0 +1,64 @@
+# Fresh-machine end-to-end test (scripts/e2e-fresh/run.sh): install the
+# latest release on a clean Ubuntu machine, deploy, update to this build,
+# join a second server over WireGuard and move a service there. Runs on
+# demand (Actions → fresh-install → Run workflow), when the installer or
+# the test changes, and as a gate in release.yml.
+# balto needs scripts/e2e-fresh/setup-host.sh once (Incus).
+name: fresh-install
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: 'Release to install first ("" = latest; "none" = install this build directly)'
+        required: false
+        default: ""
+  push:
+    branches: [dev]
+    paths:
+      - scripts/install.sh
+      - scripts/e2e-fresh/**
+      - .github/workflows/fresh-install.yml
+
+concurrency:
+  group: fresh-install
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fresh:
+    runs-on: [self-hosted, balto]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build passifyd (panel inside) and the CLI
+        run: |
+          (cd web && pnpm install --frozen-lockfile && pnpm run build)
+          mkdir -p dist
+          VERSION="0.0.0-e2e.${GITHUB_SHA::7}"
+          CGO_ENABLED=0 go build -trimpath -tags embedpanel -ldflags "-s -w -X main.version=$VERSION" \
+            -o dist/passifyd-linux-amd64 ./cmd/passifyd
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/passify-linux-amd64 ./cmd/passify
+
+      - name: Fresh machines (install, deploy, update, second server)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FROM_VERSION: ${{ inputs.from_version }}
+        run: scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64

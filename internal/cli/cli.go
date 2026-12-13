@@ -106,6 +106,9 @@ Folders and stack files:
                              start a project from a template
 
 Everything else:
+  update [version]           update Passify on the server (the latest release by
+                             default; --file <passifyd> uploads a build) and wait
+                             until it runs again
   op --list [words]          find an operation in the API catalog
   op <name> [key=value…]     run one (--body JSON or @file, --yes if destructive)
   run <script.js|->          run a script: api.call(name, args, body), api.wait(op), console.log
@@ -244,6 +247,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdRun(ctx, c, rest)
 	case "api":
 		return a.cmdAPI(ctx, c, rest)
+	case "update":
+		return a.cmdUpdate(ctx, c, rest)
 	}
 	return fmt.Errorf("unknown command %q; see passify help", cmd)
 }
