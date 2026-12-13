@@ -55,6 +55,8 @@ INCUS="$(command -v incus || command -v lxc || true)"
 [ -n "$INCUS" ] || { echo "Incus isn't installed: run scripts/e2e-fresh/setup-host.sh once (sudo)." >&2; exit 2; }
 WORK="$(mktemp -d)"
 export PASSIFY_CONFIG="$WORK/cli.json"
+echo N > "$WORK/apparmor-off"
+chmod 755 "$WORK"
 START=$SECONDS
 
 step() { printf '\n\033[1m▸ %s\033[0m  (%ds)\n' "$*" "$((SECONDS - START))"; }
@@ -106,9 +108,13 @@ launch() {
     -c security.syscalls.intercept.mknod=true \
     -c security.syscalls.intercept.setxattr=true \
     -c raw.lxc=lxc.apparmor.profile=unconfined
-  # (Unconfined AppArmor: current runc can't set a container's
-  # net.ipv4.ip_unprivileged_port_start under the host's LXC profile,
-  # "open sysctl …: permission denied"; a VM has no such layer.)
+  # Unconfined AppArmor: under the host's LXC profile current runc can't
+  # set a container's net.ipv4.ip_unprivileged_port_start ("open sysctl
+  # …: permission denied"). Docker inside then must not try AppArmor
+  # either (it can't read the profiles), so it is told AppArmor is off.
+  # A VM has neither layer; this is only how the test machines work.
+  "$INCUS" config device add "$m" apparmor-off disk source="$WORK/apparmor-off" \
+    path=/sys/module/apparmor/parameters/enabled readonly=true -q >/dev/null
   # /dev/net/tun, as on any VPS: WireGuard falls back to it (userspace)
   # where the kernel module is missing.
   "$INCUS" config device add "$m" tun unix-char path=/dev/net/tun -q >/dev/null
