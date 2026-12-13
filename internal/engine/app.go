@@ -300,7 +300,11 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	} else {
 		rep.Step("Retire old container")
 		if old != "" || from != nil {
-			time.Sleep(2 * time.Second) // let in-flight requests drain
+			drain := e.cfg.Drain
+			if drain <= 0 {
+				drain = 2 * time.Second
+			}
+			time.Sleep(drain) // let in-flight requests drain
 		}
 	}
 	if from != nil {

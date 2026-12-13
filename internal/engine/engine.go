@@ -64,6 +64,9 @@ type Config struct {
 	// checks. True when the daemon runs inside Docker (production); on
 	// Docker Desktop the host cannot reach container IPs.
 	ProbeDirect bool
+	// Drain is how long the old container keeps its in-flight requests
+	// after traffic moves to the new one (0: 2 s).
+	Drain time.Duration
 	// Listen is passifyd's own address (PASSIFY_LISTEN), for the panel's
 	// optional domain.
 	Listen string

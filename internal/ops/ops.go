@@ -151,7 +151,11 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 	r.cancels[op.ID] = cancel
 	r.publishOp(op)
 
-	rep := &Reporter{r: r, op: op}
+	// The job updates its own copy of the steps; op goes back to the
+	// caller, who may encode it while the job runs.
+	mine := op
+	mine.Steps = append([]store.Step(nil), op.Steps...)
+	rep := &Reporter{r: r, op: mine}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -167,7 +171,7 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 		rep.finish(err)
 		if fn != nil {
 			rep.mu.Lock()
-			final := rep.op
+			final := rep.snapshot()
 			rep.mu.Unlock()
 			fn(final)
 		}
@@ -242,7 +246,7 @@ func (p *Reporter) Step(name string) {
 	if !found {
 		p.op.Steps = append(p.op.Steps, store.Step{Name: name, State: "running", Started: ts})
 	}
-	op := p.op
+	op := p.snapshot()
 	p.mu.Unlock()
 	p.save(op)
 	p.Logf("▸ %s", name)
@@ -264,6 +268,14 @@ func (p *Reporter) Logf(format string, a ...any) {
 
 // Writer returns an io.Writer that logs each line written to it.
 func (p *Reporter) Writer() *LineWriter { return &LineWriter{p: p} }
+
+// snapshot copies the operation with steps of its own, so it can be saved
+// and published while the job goes on. The caller holds p.mu.
+func (p *Reporter) snapshot() store.Operation {
+	op := p.op
+	op.Steps = append([]store.Step(nil), p.op.Steps...)
+	return op
+}
 
 func (p *Reporter) save(op store.Operation) {
 	if err := p.r.st.SaveOp(context.Background(), op); err != nil {
@@ -299,7 +311,7 @@ func (p *Reporter) finish(err error) {
 			}
 		}
 	}
-	op := p.op
+	op := p.snapshot()
 	p.mu.Unlock()
 	if err != nil {
 		p.Logf("✗ %s", op.Error)

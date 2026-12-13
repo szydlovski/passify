@@ -229,6 +229,9 @@ func mainURL(svcs []store.Service, hosts map[string]string, env, project, platfo
 	return fallback
 }
 
+// opPoll is how often waitOp looks at an operation (tests shorten it).
+var opPoll = 1500 * time.Millisecond
+
 // waitOp waits for an operation to finish.
 func (s *Server) waitOp(ctx context.Context, id string) (store.Operation, error) {
 	for {
@@ -242,7 +245,7 @@ func (s *Server) waitOp(ctx context.Context, id string) (store.Operation, error)
 		select {
 		case <-ctx.Done():
 			return op, ctx.Err()
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(opPoll):
 		}
 	}
 }

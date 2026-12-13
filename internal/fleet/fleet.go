@@ -33,6 +33,25 @@ import (
 	"passify/internal/store"
 )
 
+// Link is the main server's WireGuard interface (mesh.Link).
+type Link interface {
+	Mode() string
+	Handshakes() map[string]int64
+	Apply(mesh.Node) error
+	Close()
+	Remove()
+}
+
+// Up brings the interface up: mesh.Up, or a stand-in in tests of code
+// that runs a fleet without root.
+var Up = func(key wgtypes.Key, log *slog.Logger) (Link, error) {
+	l, err := mesh.Up(key, log)
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
 // OfflineAfter is how long without a report before a server is offline.
 const OfflineAfter = time.Minute
 
@@ -49,7 +68,7 @@ type Fleet struct {
 	mu       sync.Mutex
 	key      wgtypes.Key
 	keyErr   error
-	link     *mesh.Link
+	link     Link
 	linkErr  error
 	relays   *mesh.Relays // the main server's
 	front    *http.Server // registry for agents
@@ -142,7 +161,7 @@ func (f *Fleet) Ensure(ctx context.Context) error {
 		return f.keyErr
 	}
 	if f.link == nil {
-		f.link, f.linkErr = mesh.Up(f.key, f.log)
+		f.link, f.linkErr = Up(f.key, f.log)
 		if f.linkErr != nil {
 			f.link = nil
 			return f.linkErr

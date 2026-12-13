@@ -1082,6 +1082,9 @@ func (s *Server) composeFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if v.Spec.Kind != spec.KindCompose {
+		return errf(400, "not_compose", "only compose stacks have a compose file", "%s is not a compose stack", v.Name)
+	}
 	f, err := s.eng.ComposeFile(r.Context(), v)
 	if err != nil {
 		return err
