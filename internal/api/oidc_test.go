@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"passify/internal/store"
 )
 
 // TestOIDCFlow runs start → provider → callback against a fake provider and
@@ -111,5 +114,50 @@ func TestOIDCFlow(t *testing.T) {
 	r.AddCookie(sess)
 	if who, ok := s.session(r); !ok || who != "kamil@example.com" {
 		t.Fatalf("session %q %v", who, ok)
+	}
+}
+
+// TestOIDCSessionFollowsGroups: a role comes from the provider's groups at
+// sign-in. Someone taken out of the admin group (or moved to read-only)
+// must not keep that role for the 30 days a session lasts: provider
+// sessions end after oidcSessionTTL, and saving the provider's groups
+// signs every provider session out.
+func TestOIDCSessionFollowsGroups(t *testing.T) {
+	s := testServer(t)
+	mk := func(method string, age time.Duration) *http.Cookie {
+		secret := "pfs_" + randomString(32)
+		now := time.Now()
+		if _, err := s.sessions.CreateSession(context.Background(), hashSecret(secret), store.Session{Who: "kamil@example.com",
+			Method: method, Role: store.RoleAdmin, TokenFP: s.tokenFP(), CreatedAt: now.Add(-age), LastSeen: now,
+			ExpiresAt: now.Add(sessionTTL - age)}); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Cookie{Name: sessionCookie, Value: secret}
+	}
+	valid := func(c *http.Cookie) bool {
+		r := httptest.NewRequest("GET", "/x", nil)
+		r.AddCookie(c)
+		_, ok := s.current(r)
+		return ok
+	}
+	if old := mk("oidc", 2*24*time.Hour); valid(old) {
+		t.Error("a provider session from two days ago still carries the role its groups gave then")
+	}
+	if fresh := mk("oidc", time.Hour); !valid(fresh) {
+		t.Error("a fresh provider session was refused")
+	}
+	if tok := mk("token", 2*24*time.Hour); !valid(tok) {
+		t.Error("a session signed in with the API token should last its 30 days")
+	}
+
+	// Changing who the provider lets in signs provider sessions out.
+	fresh := mk("oidc", time.Hour)
+	tok := mk("token", time.Hour)
+	s.endProviderSessions(context.Background(), "groups changed")
+	if valid(fresh) {
+		t.Error("a provider session outlived a change of the provider's groups")
+	}
+	if !valid(tok) {
+		t.Error("a token session was signed out with the provider's")
 	}
 }
