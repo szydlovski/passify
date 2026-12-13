@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -22,7 +23,7 @@ type meshState struct {
 	mu         sync.Mutex
 	key        wgtypes.Key
 	keyErr     error
-	link       *mesh.Link
+	link       meshLink
 	linkErr    error
 	node       *mesh.Node
 	ctlKey     string
@@ -35,6 +36,30 @@ type meshState struct {
 	lastPush   time.Time
 	serverAddr string
 }
+
+// meshLink is the WireGuard interface (mesh.Link); tests use a fake.
+type meshLink interface {
+	Mode() string
+	Handshakes() map[string]int64
+	Apply(mesh.Node) error
+	Close()
+}
+
+// upLink brings the interface up, and listenControl opens the control
+// API's port on the server's mesh address: variables so tests can run
+// the agent's mesh side without root.
+var (
+	upLink = func(key wgtypes.Key, log *slog.Logger) (meshLink, error) {
+		l, err := mesh.Up(key, log)
+		if err != nil {
+			return nil, err
+		}
+		return l, nil
+	}
+	listenControl = func(addr string) (net.Listener, error) {
+		return net.Listen("tcp4", net.JoinHostPort(addr, strconv.Itoa(mesh.ControlPort)))
+	}
+)
 
 func (a *Agent) statePath() string { return filepath.Join(a.DataDir, "mesh.json") }
 
@@ -124,7 +149,7 @@ func (a *Agent) meshApply(cfg mesh.AgentConfig, save bool) {
 	}
 	a.m.ctlKey, a.m.registry = cfg.ControlKey, cfg.Registry
 	if a.m.link == nil {
-		a.m.link, a.m.linkErr = mesh.Up(a.m.key, a.Log)
+		a.m.link, a.m.linkErr = upLink(a.m.key, a.Log)
 		if a.m.linkErr != nil {
 			a.Log.Warn("mesh: can't bring up WireGuard", "err", a.m.linkErr)
 			a.m.link = nil
@@ -199,7 +224,7 @@ func (a *Agent) serveControl(addr string) {
 		},
 	}
 	srv := &http.Server{Handler: ctl, ReadHeaderTimeout: 10 * time.Second}
-	ln, err := net.Listen("tcp4", net.JoinHostPort(addr, strconv.Itoa(mesh.ControlPort)))
+	ln, err := listenControl(addr)
 	if err != nil {
 		a.Log.Warn("mesh: control API", "err", err)
 		return

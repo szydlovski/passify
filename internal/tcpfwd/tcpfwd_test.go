@@ -81,3 +81,14 @@ func TestForwardAndSwitch(t *testing.T) {
 		t.Fatal("port still open after removal")
 	}
 }
+
+// Closing right after opening (relays replaced in quick succession) must
+// not crash the goroutine that accepts connections.
+func TestCloseRightAfterSync(t *testing.T) {
+	for range 200 {
+		f := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+		f.Sync([]Rule{{Network: "tcp4", Host: "127.0.0.1", Port: 0, Upstream: func(context.Context) (string, error) { return "", nil }}})
+		f.Close()
+	}
+	time.Sleep(50 * time.Millisecond) // a panicking goroutine would take the test down
+}

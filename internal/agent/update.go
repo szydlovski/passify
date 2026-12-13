@@ -41,8 +41,15 @@ func isRelease(v string) bool {
 	return true
 }
 
+// executable and exit are the running binary and how it ends: variables,
+// so a test can update a stand-in instead of itself.
+var (
+	executable = os.Executable
+	exit       = os.Exit
+)
+
 func (a *Agent) selfUpdate(ctx context.Context, version string) error {
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		return err
 	}
@@ -91,7 +98,7 @@ func (a *Agent) selfUpdate(ctx context.Context, version string) error {
 	a.Log.Info("updated; restarting", "from", a.Version, "to", version)
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		os.Exit(0)
+		exit(0)
 	}()
 	return nil
 }

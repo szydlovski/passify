@@ -94,7 +94,13 @@ func (d *daemon) wait(op store.Operation, want string) store.Operation {
 // proxyGet asks the proxy for host and returns the status and body.
 func proxyGet(t *testing.T, host string) (int, string) {
 	t.Helper()
-	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", httpPort), nil)
+	return proxyGetPath(t, host, "/")
+}
+
+// proxyGetPath asks the proxy for path on host.
+func proxyGetPath(t *testing.T, host, path string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d%s", httpPort, path), nil)
 	req.Host = host
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -119,6 +125,8 @@ func eventually(t *testing.T, host string, want int, contains string) {
 	}
 	t.Fatalf("%s through the proxy: %d %q, want %d containing %q", host, code, body, want, contains)
 }
+
+func sleepQuarter() { time.Sleep(250 * time.Millisecond) }
 
 func docker(t *testing.T, args ...string) string {
 	t.Helper()

@@ -172,7 +172,12 @@ func TestDrillMongo(t *testing.T) {
 	e := dockerEngine(t)
 	d := &spec.DB{Engine: spec.EngineMongo, Version: "7", Database: "app", User: "admin", Password: "pw"}
 	auth := `-u admin -p pw --authenticationDatabase admin --host 127.0.0.1`
-	dump := seed(t, d, `mongosh --quiet `+auth+` --eval 'db.runCommand({ping:1}).ok' | grep -q 1`, `exec mongosh --quiet `+auth+` app`, `
+	// The image's entrypoint first runs a temporary mongod to create the
+	// root user, then stops it and starts the real one: a ping that
+	// lands on the temporary server (it already knows the user) let the
+	// seed run into that restart now and then. Wait for the real one,
+	// as the server's own health check does.
+	dump := seed(t, d, `[ ! -e /tmp/docker-entrypoint-temp-mongod.pid ] && mongosh --quiet `+auth+` --eval 'db.runCommand({ping:1}).ok' | grep -q 1`, `exec mongosh --quiet `+auth+` app`, `
 db.users.insertMany([{n:1},{n:2},{n:3},{n:4}]);
 db.posts.insertOne({t:"x"});
 `, `exec mongodump --quiet `+auth+` --db app --archive --gzip`)

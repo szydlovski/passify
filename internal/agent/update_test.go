@@ -1,6 +1,18 @@
 package agent
 
-import "testing"
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 func TestShouldUpdate(t *testing.T) {
 	for _, c := range []struct {
@@ -18,5 +30,107 @@ func TestShouldUpdate(t *testing.T) {
 		if got := ShouldUpdate(c.ours, c.main); got != c.want {
 			t.Errorf("%s → %s: %v, want %v", c.ours, c.main, got, c.want)
 		}
+	}
+}
+
+// selfUpdate downloads the main server's binary, checks its version,
+// swaps it in keeping .prev, and exits for systemd to restart it; a
+// binary that says the wrong version is thrown away.
+func TestSelfUpdate(t *testing.T) {
+	bin := map[string]string{
+		"1.2.3": "#!/bin/sh\necho 1.2.3\n",
+		"1.2.4": "#!/bin/sh\necho 9.9.9\n",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agent/binary" || r.Header.Get("Authorization") != "Bearer "+TokenPrefix+"abc" || r.URL.Query().Get("arch") != runtime.GOARCH {
+			http.Error(w, "nope", http.StatusForbidden)
+			return
+		}
+		b, ok := bin[r.URL.Query().Get("version")]
+		if !ok {
+			http.Error(w, "no such version", 404)
+			return
+		}
+		_, _ = io.WriteString(w, b)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "passifyd")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan int, 1)
+	oldExe, oldExit := executable, exit
+	executable = func() (string, error) { return exe, nil }
+	exit = func(code int) { exited <- code }
+	defer func() { executable, exit = oldExe, oldExit }()
+
+	a := testAgent(srv.URL)
+	ctx := context.Background()
+	if err := a.selfUpdate(ctx, "1.2.4"); err == nil || !strings.Contains(err.Error(), "9.9.9") {
+		t.Fatalf("wrong version: %v", err)
+	}
+	if err := a.selfUpdate(ctx, "7.0.0"); err == nil || !strings.Contains(err.Error(), "no such version") {
+		t.Fatalf("missing version: %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "old" {
+		t.Fatal("a failed update touched the binary")
+	}
+	if _, err := os.Stat(exe + ".new"); err == nil {
+		t.Fatal(".new left behind")
+	}
+
+	if err := a.selfUpdate(ctx, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != bin["1.2.3"] {
+		t.Errorf("binary now %q", b)
+	}
+	if b, _ := os.ReadFile(exe + ".prev"); string(b) != "old" {
+		t.Errorf(".prev %q", b)
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Errorf("exit %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("didn't exit for the restart")
+	}
+
+	a.Server = "http://127.0.0.1:1"
+	if err := a.selfUpdate(ctx, "1.2.3"); err == nil {
+		t.Error("an unreachable server updated")
+	}
+}
+
+// Agents only update themselves under systemd, at most once an hour.
+func TestFlushUpdatesUnderSystemdOnly(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/binary" {
+			asked.Add(1)
+			http.Error(w, "not built", 404)
+			return
+		}
+		w.Header().Set(VersionHeader, "2.0.0")
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	oldExe := executable
+	executable = func() (string, error) { return filepath.Join(t.TempDir(), "passifyd"), nil }
+	defer func() { executable = oldExe }()
+	a := testAgent(srv.URL)
+	t.Setenv("INVOCATION_ID", "")
+	a.flush(context.Background())
+	if asked.Load() != 0 {
+		t.Fatal("updated outside systemd")
+	}
+	t.Setenv("INVOCATION_ID", "x")
+	a.flush(context.Background())
+	a.flush(context.Background())
+	if asked.Load() != 1 {
+		t.Fatalf("asked for the binary %d times, want once an hour", asked.Load())
 	}
 }

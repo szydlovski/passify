@@ -470,6 +470,12 @@ func composeHostAccess(config []byte, dir string) ([]string, error) {
 			p = real
 		} else if !filepath.IsAbs(p) {
 			return false
+		} else if real, ok := resolveLinks(p); ok {
+			// A link whose target doesn't exist (yet): Docker follows
+			// it at mount time, so judge where it points.
+			p = real
+		} else {
+			return false
 		}
 		rel, err := filepath.Rel(root, p)
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
@@ -507,6 +513,45 @@ func composeHostAccess(config []byte, dir string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// resolveLinks follows the symbolic links along an absolute path whose
+// end may not exist, as the kernel would when the path gets created. It
+// gives up (false) on a loop or anything it can't read.
+func resolveLinks(p string) (string, bool) {
+	p = filepath.Clean(p)
+	for hops := 0; hops < 40; hops++ {
+		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		cur := "/"
+		linked := false
+		for i, part := range parts {
+			next := filepath.Join(cur, part)
+			fi, err := os.Lstat(next)
+			if os.IsNotExist(err) {
+				return filepath.Join(append([]string{next}, parts[i+1:]...)...), true
+			}
+			if err != nil {
+				return "", false
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(next)
+				if err != nil {
+					return "", false
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(cur, target)
+				}
+				p = filepath.Clean(filepath.Join(append([]string{target}, parts[i+1:]...)...))
+				linked = true
+				break
+			}
+			cur = next
+		}
+		if !linked {
+			return p, true
+		}
+	}
+	return "", false
 }
 
 // composeDataDirs lists the folders a stack bind-mounts (relative to its

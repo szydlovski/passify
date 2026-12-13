@@ -119,7 +119,9 @@ func (f *Forwarder) Sync(rules []Rule) {
 			continue
 		}
 		l.ln = ln
-		go l.serve(f.log)
+		// The listener goes along: a Sync or Close right after this one
+		// can clear l.ln before the goroutine starts.
+		go l.serve(ln, f.log)
 	}
 }
 
@@ -162,10 +164,7 @@ func (l *listener) close() {
 	}
 }
 
-func (l *listener) serve(log *slog.Logger) {
-	l.mu.Lock()
-	ln := l.ln
-	l.mu.Unlock()
+func (l *listener) serve(ln net.Listener, log *slog.Logger) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
