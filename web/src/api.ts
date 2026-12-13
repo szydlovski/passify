@@ -240,23 +240,26 @@ export interface SystemInfo {
 }
 export interface DNSOverview { connections: DNSConnection[]; address: { ipv4: string; ipv6: string }; hosts: DNSHost[] }
 
-export interface Session { signedIn: boolean; methods: string[]; user?: string; provider?: { name: string; issuer: string } }
+export type Role = "admin" | "viewer";
+export interface Session { signedIn: boolean; methods: string[]; user?: string; role?: Role; provider?: { name: string; issuer: string } }
 export interface OIDCInfo {
-  configured: boolean; name?: string; issuer?: string; clientId?: string; hasSecret: boolean; groups: string[];
+  configured: boolean; name?: string; issuer?: string; clientId?: string; hasSecret: boolean; groups: string[]; readOnlyGroups: string[];
   allowAnyone: boolean; redirectUri: string; signedInAs?: string; warning?: string;
 }
 export interface ConnectedApp {
-  id: string; name: string; who: string; audience: "mcp" | "api"; createdAt: string; lastUsed: string; expiresAt: string; current: boolean;
+  id: string; name: string; who: string; audience: "mcp" | "api"; role?: Role; createdAt: string; lastUsed: string; expiresAt: string; current: boolean;
 }
 
-export interface AuthorizeInfo { name: string; redirectHost: string; redirectScheme: string; who: string; audience: "mcp" | "api" }
+export interface AuthorizeInfo { name: string; redirectHost: string; redirectScheme: string; who: string; audience: "mcp" | "api"; readOnly?: boolean }
 
 export interface AuthorizeRequest {
-  clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; resource: string; approve: boolean;
+  clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; resource: string; approve: boolean; readOnly?: boolean;
 }
 
+export interface ViewerToken { exists: boolean; createdAt?: string }
+
 export interface PanelSession {
-  id: string; who: string; method: "token" | "oidc"; ip: string; userAgent: string;
+  id: string; who: string; method: "token" | "oidc" | "viewer-token"; role?: Role; ip: string; userAgent: string;
   createdAt: string; lastSeen: string; expiresAt: string; current: boolean;
 }
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
@@ -358,8 +361,11 @@ export const api = {
   setIcon: (body: { png: string; kind: "letter" | "image"; letter?: string; color?: string }) => call<Appearance>("PUT", "/appearance/icon", body),
   clearIcon: () => call<Appearance>("DELETE", "/appearance/icon"),
   oidc: () => call<OIDCInfo>("GET", "/auth/oidc"),
-  setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[]; allowAnyone: boolean }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
+  setOIDC: (body: { name: string; issuer: string; clientId: string; clientSecret: string; groups: string[]; readOnlyGroups: string[]; allowAnyone: boolean }) => call<OIDCInfo>("PUT", "/auth/oidc", body),
   sessions: () => call<PanelSession[]>("GET", "/auth/sessions"),
+  viewerToken: () => call<ViewerToken>("GET", "/auth/viewer-token"),
+  createViewerToken: () => call<ViewerToken & { token: string }>("POST", "/auth/viewer-token"),
+  removeViewerToken: () => call<ViewerToken>("DELETE", "/auth/viewer-token"),
   revokeSession: (id: string) => call<void>("DELETE", `/auth/sessions/${id}`),
   revokeSessions: (keepCurrent: boolean) => call<{ revoked: number }>("POST", "/auth/sessions/revoke", { keepCurrent }),
   apps: () => call<{ apps: ConnectedApp[]; mcpUrl: string }>("GET", "/auth/apps"),

@@ -46,6 +46,8 @@ type OAuthGrant struct {
 	// Audience is what the tokens open: "mcp" (only /mcp, secrets hidden) or
 	// "api" (the whole API, like the panel: the CLI).
 	Audience string `json:"audience"`
+	// Role is what the app may do: "admin" or "viewer" (read-only).
+	Role string `json:"role"`
 	// AccessExpires is when the current access token stops working.
 	AccessExpires time.Time `json:"-"`
 }
@@ -98,18 +100,21 @@ func (s *Store) CreateOAuthGrant(ctx context.Context, g OAuthGrant, accessHash, 
 	if g.Audience == "" {
 		g.Audience = "mcp"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,who,token_fp,access_hash,access_expires,refresh_hash,expires_at,created_at,last_used,audience)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, g.ID, g.ClientID, g.Who, g.TokenFP, accessHash, ts(g.AccessExpires), refreshHash,
-		ts(g.ExpiresAt), ts(g.CreatedAt), ts(g.LastUsed), g.Audience)
+	if g.Role == "" {
+		g.Role = RoleAdmin
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO oauth_grants(id,client_id,who,token_fp,access_hash,access_expires,refresh_hash,expires_at,created_at,last_used,audience,role)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, g.ID, g.ClientID, g.Who, g.TokenFP, accessHash, ts(g.AccessExpires), refreshHash,
+		ts(g.ExpiresAt), ts(g.CreatedAt), ts(g.LastUsed), g.Audience, g.Role)
 	return g, err
 }
 
-const grantCols = `g.id,g.client_id,c.name,g.who,g.token_fp,g.created_at,g.last_used,g.expires_at,g.access_expires,g.audience`
+const grantCols = `g.id,g.client_id,c.name,g.who,g.token_fp,g.created_at,g.last_used,g.expires_at,g.access_expires,g.audience,g.role`
 
 func scanGrant(r interface{ Scan(...any) error }) (OAuthGrant, error) {
 	var g OAuthGrant
 	var c, l, e, a string
-	err := r.Scan(&g.ID, &g.ClientID, &g.ClientName, &g.Who, &g.TokenFP, &c, &l, &e, &a, &g.Audience)
+	err := r.Scan(&g.ID, &g.ClientID, &g.ClientName, &g.Who, &g.TokenFP, &c, &l, &e, &a, &g.Audience, &g.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrNotFound
 	}
@@ -184,5 +189,12 @@ func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
 // DeleteOAuthGrantByToken revokes the grant either token belongs to (RFC 7009).
 func (s *Store) DeleteOAuthGrantByToken(ctx context.Context, hash string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM oauth_grants WHERE access_hash=? OR refresh_hash=?`, hash, hash)
+	return err
+}
+
+// DeleteOAuthGrantsByWho disconnects every app one sign-in approved (e.g.
+// the read-only token's, when it is rotated).
+func (s *Store) DeleteOAuthGrantsByWho(ctx context.Context, who string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM oauth_grants WHERE who=?`, who)
 	return err
 }

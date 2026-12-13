@@ -11,6 +11,16 @@ There's one secret: the API token in `data/api-token`. Keep it in your password 
 
 **Settings → Access** adds sign-in through any OpenID Connect provider. Passify runs the authorization code flow with PKCE as a confidential client. Pick the groups that may use the panel, or explicitly allow anyone the provider lets in.
 
+## Read-only access
+
+Every sign-in has a role: full access, or read-only. Read-only sign-ins see everything except secret values (they show as `<hidden>`) and can't change anything: deploys, edits, deletes, restarts, terminals, backup keys and downloads are refused with `403 read_only`. The check is in the API, so the panel, the CLI and the MCP all follow it.
+
+You get read-only access by:
+
+- **Read-only token.** Settings → Access → Read-only token makes a second token (`pfv_…`). Paste it on the sign-in screen, use it with `passify login <server> --token`, or as a Bearer for an agent. Replacing or turning it off signs out everyone who used it.
+- **Read-only groups.** In the OpenID Connect settings, members of a read-only group sign in read-only. Someone in both an admin and a read-only group gets full access.
+- **Read-only apps.** The consent page has a "Read-only" box (`passify login --read-only` ticks it). Anyone signed in read-only can only connect read-only apps.
+
 ## Sessions
 
 Sessions are stored server-side. **Settings → Access → Signed-in browsers** signs out one browser, the others, or everyone. Sign-in attempts back off per real client address, so someone else's wrong tokens don't lock you out.

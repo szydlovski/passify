@@ -240,7 +240,7 @@ function ExportSheet({ project, env, onClose }: { project: string; env: string; 
     <Sheet wide title="passify.json" onClose={onClose}
       footer={<>
         <button type="button" className="btn" disabled={!text} onClick={() => { navigator.clipboard.writeText(text); toast({ title: "Copied" }); }}>Copy</button>
-        <button type="button" className="btn primary" disabled={!text} onClick={() => download("passify.json", text)}>Download</button>
+        <button type="button" className="btn primary ro-keep" disabled={!text} onClick={() => download("passify.json", text)}>Download</button>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div className="muted" style={{ fontSize: 13 }}>

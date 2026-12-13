@@ -69,6 +69,7 @@ type Server struct {
 	slots         slotStore
 	registrations regLimit
 	deliveries    deliverySeen
+	viewer        viewerCache
 }
 
 // Options are the panel-facing settings of the API server.
@@ -157,6 +158,9 @@ func (s *Server) Handler() http.Handler {
 		"/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke"} {
 		m.Handle("OPTIONS "+p, cors(http.NotFoundHandler()))
 	}
+	h("GET /api/v1/auth/viewer-token", s.getViewerToken)
+	h("POST /api/v1/auth/viewer-token", s.createViewerToken)
+	h("DELETE /api/v1/auth/viewer-token", s.deleteViewerToken)
 	h("GET /api/v1/auth/oidc", s.getOIDC)
 	h("PUT /api/v1/auth/oidc", s.putOIDC)
 	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
@@ -381,7 +385,18 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := s.identify(r, r.Context().Value(internalKey{}) != nil); ok {
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+			r = r.WithContext(context.WithValue(r.Context(), identityKey{}, id))
+			if !id.ReadOnly {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !viewerAllowed(r) {
+				writeJSON(w, 403, map[string]any{"error": readOnlyError()})
+				return
+			}
+			rw := &redactWriter{ResponseWriter: w}
+			next.ServeHTTP(rw, r)
+			rw.finish()
 			return
 		}
 		writeJSON(w, 401, map[string]any{"error": errf(401, "unauthorized", "sign in to the panel, or send Authorization: Bearer <token>", "not signed in")})

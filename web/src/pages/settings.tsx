@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type GitHubInfo, type OIDCInfo, type PanelSession, type ZoneRecord } from "../api";
-import { Crumbs, describeError, Dialog, Help, Icon, SectionLayout, useConfirm, useToast } from "../ui";
+import { ago as agoTime, Crumbs, describeError, Dialog, Help, Icon, SectionLayout, useConfirm, useReadOnly, useToast } from "../ui";
 import { useDNS } from "../dns";
 import { NotificationsSection } from "../notifications";
 import { BackupSettings } from "./backups";
@@ -36,6 +36,7 @@ export function Settings() {
   const qc = useQueryClient();
   const toast = useToast();
   const gh = useQuery({ queryKey: ["github"], queryFn: api.github });
+  const readOnly = useReadOnly();
 
   // GitHub sends people back here after they install or change the App.
   useEffect(() => {
@@ -57,6 +58,7 @@ export function Settings() {
     general: <AppearanceSection />,
     access: <>
       <SignInCard />
+      <ReadOnlyTokenCard />
       <SessionsCard />
       <Agents embedded />
     </>,
@@ -90,7 +92,7 @@ export function Settings() {
       <div className="topbar"><Crumbs items={[{ label: "Settings", to: "/settings" }, { label: active.label }]} /></div>
       <div className="page-head"><h1>Settings</h1></div>
       <SectionLayout active={active.id} sections={sections.map((x) => ({ ...x, to: `/settings/${x.id}` }))}>
-        <div className="settings-body">{body[active.id]}</div>
+        <fieldset className="lock-set" disabled={readOnly}><div className="settings-body">{body[active.id]}</div></fieldset>
       </SectionLayout>
     </>
   );
@@ -442,6 +444,10 @@ function CopyField({ label, value, hint }: { label: string; value: string; hint?
   );
 }
 
+function groupNames(gs: string[]) {
+  return gs.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>);
+}
+
 function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -464,8 +470,9 @@ function OIDCSummary({ info, onEdit }: { info: OIDCInfo; onEdit: () => void }) {
         <div><dt>Issuer</dt><dd className="mono">{info.issuer}</dd></div>
         <div><dt>Client ID</dt><dd className="mono">{info.clientId}</dd></div>
         <div><dt>Who may sign in</dt>
-          <dd>{info.groups.length ? <>Members of {info.groups.map((g, i) => <span key={g}>{i ? ", " : ""}<span className="mono">{g}</span></span>)}</>
-            : info.allowAnyone ? <>Anyone {info.name} lets into this app</> : <>Nobody: no groups are set</>}</dd></div>
+          <dd>{info.groups.length ? <>Members of {groupNames(info.groups)}</>
+            : info.allowAnyone ? <>Anyone {info.name} lets into this app</> : info.readOnlyGroups.length ? <>Nobody with full access</> : <>Nobody: no groups are set</>}</dd></div>
+        {info.readOnlyGroups.length > 0 && <div><dt>Read-only</dt><dd>Members of {groupNames(info.readOnlyGroups)}</dd></div>}
         <div><dt>You</dt>
           <dd>{viaProvider ? <>Signed in as <b>{info.signedInAs}</b></> : <>Signed in with the API token · <a href="/api/v1/auth/oidc/start">try {info.name}</a></>}</dd></div>
       </dl>
@@ -487,12 +494,15 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
   const [clientId, setClientId] = useState(info.clientId ?? "");
   const [secret, setSecret] = useState("");
   const [groups, setGroups] = useState(info.groups.join(", "));
+  const [roGroups, setROGroups] = useState((info.readOnlyGroups ?? []).join(", "));
   const [anyone, setAnyone] = useState(info.allowAnyone);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ title: string; body?: string } | null>(null);
   const keepSecret = info.hasSecret && clientId === info.clientId && issuer === info.issuer;
   const groupList = groups.split(",").map((g) => g.trim()).filter(Boolean);
-  const ready = issuer.trim() && clientId.trim() && (secret.trim() || keepSecret) && (groupList.length > 0 || anyone);
+  const roList = roGroups.split(",").map((g) => g.trim()).filter(Boolean);
+  const noGroups = groupList.length === 0 && roList.length === 0;
+  const ready = issuer.trim() && clientId.trim() && (secret.trim() || keepSecret) && (!noGroups || anyone);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -500,7 +510,7 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
     setSaving(true);
     setError(null);
     try {
-      const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groupList, allowAnyone: groupList.length === 0 && anyone });
+      const out = await api.setOIDC({ name, issuer, clientId, clientSecret: secret, groups: groupList, readOnlyGroups: roList, allowAnyone: noGroups && anyone });
       qc.setQueryData(["oidc"], out);
       qc.invalidateQueries({ queryKey: ["session"] });
       toast({ title: `Sign-in with ${out.name} saved`, body: "Sign out to try it; the API token still works." });
@@ -531,8 +541,11 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
       </div>
       <label className="field"><span>Groups that may sign in</span>
         <input className="input mono" value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="admin" />
-        <small>Comma-separated. Whoever signs in controls this server.</small></label>
-      {groupList.length === 0 && (
+        <small>Comma-separated. Members control this server.</small></label>
+      <label className="field"><span>Read-only groups</span>
+        <input className="input mono" value={roGroups} onChange={(e) => setROGroups(e.target.value)} placeholder="staff" />
+        <small>Members can look at everything (secret values hidden) but change nothing. Someone in both lists gets full access.</small></label>
+      {noGroups && (
         <label className="check"><input type="checkbox" checked={anyone} onChange={(e) => setAnyone(e.target.checked)} />
           Let in anyone {name || "the provider"} lets in, without a group</label>
       )}
@@ -544,6 +557,68 @@ function OIDCForm({ info, onDone, canCancel }: { info: OIDCInfo; onDone: () => v
         {canCancel && <button type="button" className="btn" onClick={onDone} disabled={saving}>Cancel</button>}
       </div>
     </form>
+  );
+}
+
+// ---------- read-only token ----------
+
+// ReadOnlyTokenCard makes a second token that signs in read-only: for a
+// teammate who should see but not touch, a status screen, or a CLI or
+// agent that only reads.
+function ReadOnlyTokenCard() {
+  const q = useQuery({ queryKey: ["viewer-token"], queryFn: api.viewerToken });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const ask = useConfirm();
+  const [shown, setShown] = useState<string | null>(null);
+  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  const d = q.data;
+  const make = async () => {
+    const run = async () => {
+      const r = await api.createViewerToken();
+      setShown(r.token);
+      qc.setQueryData(["viewer-token"], { exists: true, createdAt: r.createdAt });
+      qc.invalidateQueries({ queryKey: ["sessions"] });
+    };
+    if (!d.exists) {
+      await run().catch((e) => toast({ ...describeError(e), bad: true }));
+      return;
+    }
+    await ask({
+      title: "Replace the read-only token?", confirmLabel: "Replace", busyLabel: "Replacing", danger: true,
+      body: <>The old token stops working, and everyone signed in with it is signed out.</>, run,
+    });
+  };
+  const remove = async () => {
+    const ok = await ask({
+      title: "Turn off the read-only token?", confirmLabel: "Turn off", busyLabel: "Turning off", danger: true,
+      body: <>It stops working, and everyone signed in with it is signed out.</>,
+      run: async () => {
+        qc.setQueryData(["viewer-token"], await api.removeViewerToken());
+        qc.invalidateQueries({ queryKey: ["sessions"] });
+        setShown(null);
+      },
+    });
+    if (ok) toast({ title: "Read-only token turned off" });
+  };
+  return (
+    <div className="card card-pad">
+      <div className="card-head">
+        <div>
+          <div className="card-title">Read-only token</div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Signs in to the panel, the CLI or an agent with read-only access: everything is visible except secret values, and nothing can be changed.
+          </div>
+        </div>
+        {d.exists && <span className="pill ok">on</span>}
+      </div>
+      {shown && <CopyField label="New read-only token" value={shown} hint="Shown once. Paste it on the sign-in screen, or use passify login --token." />}
+      {d.exists && !shown && d.createdAt && <div className="muted" style={{ fontSize: 13 }}>Made {agoTime(d.createdAt)}.</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn" onClick={make}>{d.exists ? "Replace…" : "Create a read-only token"}</button>
+        {d.exists && <button type="button" className="btn danger" onClick={remove}>Turn off…</button>}
+      </div>
+    </div>
   );
 }
 
@@ -597,7 +672,8 @@ function SessionsCard() {
           <tbody>
             {q.data.map((x) => (
               <tr key={x.id}>
-                <td>{x.method === "oidc" ? x.who : x.method === "token" ? "API token" : "Password"}</td>
+                <td>{x.method === "oidc" ? x.who : x.method === "token" ? "API token" : x.method === "viewer-token" ? "Read-only token" : "Password"}
+                  {x.role === "viewer" && <> <span className="pill">read-only</span></>}</td>
                 <td className="muted" title={x.userAgent}>{device(x.userAgent)}</td>
                 <td className="mono muted" style={{ fontSize: 12 }}>{x.ip}</td>
                 <td className="muted" title={x.lastSeen}>{x.current ? "this browser" : ago(x.lastSeen)}</td>

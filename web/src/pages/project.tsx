@@ -6,7 +6,7 @@ import { PreviewPill, ProjectPreviews } from "../previews";
 import { NewServiceDialog } from "../newService";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Help, Icon, kindBadge, Menu,
-  sourceLine, StatusDot, useConfirm, useTick, useToast, useWho,
+  sourceLine, StatusDot, useConfirm, useReadOnly, useTick, useToast, useWho,
 } from "../ui";
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
@@ -60,6 +60,7 @@ export function ProjectPage() {
   const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" && feed === "changes" });
   const removeEnv = useDeleteEnvironment();
   const who = useWho();
+  const readOnly = useReadOnly();
 
   if (data.error) return <Empty title="Project not found" action={<Link to="/projects">Back to projects</Link>} />;
   if (!data.data) return null;
@@ -218,7 +219,7 @@ export function ProjectPage() {
       )}
 
       {tab === "observe" && <ProjectObserve project={p.name} env={envName} services={data.data.services} />}
-      {tab === "variables" && <ProjectVariables project={p.name} env={envName} services={data.data.services} startFill={params.get("fill") === "1"} />}
+      {tab === "variables" && <fieldset className="lock-set" disabled={readOnly}><ProjectVariables project={p.name} env={envName} services={data.data.services} startFill={params.get("fill") === "1"} /></fieldset>}
 
       {tab === "activity" && (
         <section aria-label="Activity" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -254,6 +255,7 @@ export function ProjectPage() {
       )}
 
       {tab === "settings" && (
+        <fieldset className="lock-set" disabled={readOnly}>
         <section aria-label="Project settings" style={{ display: "flex", flexDirection: "column", gap: 24 }}>
           {current && !current.preview && (
             <div>
@@ -285,6 +287,7 @@ export function ProjectPage() {
             </div>
           )}
         </section>
+        </fieldset>
       )}
 
       {creating && (

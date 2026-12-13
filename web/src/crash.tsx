@@ -16,7 +16,7 @@ export function Crash() {
           Reloading usually helps; if it keeps happening, the details below say what broke.
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn primary" onClick={() => location.reload()}>Reload</button>
+          <button type="button" className="btn primary ro-keep" onClick={() => location.reload()}>Reload</button>
           <Link to="/" className="btn">Go to overview</Link>
         </div>
         <details>

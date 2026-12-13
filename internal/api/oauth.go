@@ -41,6 +41,8 @@ type identity struct {
 	Who     string // session or grant owner: provider email, or "token"
 	Actor   string // what the activity feed shows
 	GrantID string
+	// ReadOnly identities may look but not change (role "viewer").
+	ReadOnly bool
 }
 
 type identityKey struct{}
@@ -72,6 +74,15 @@ func (s *Server) identify(r *http.Request, allowApp bool) (identity, bool) {
 			}
 			return identity{Kind: "token", Who: "token", Actor: a}, true
 		}
+		if s.isViewerToken(r.Context(), t) {
+			a := strings.TrimSpace(r.Header.Get("X-Passify-Actor"))
+			if a == "" || len(a) >= 80 {
+				a = "read-only token"
+			} else {
+				a += " (read-only)"
+			}
+			return identity{Kind: "token", Who: viewerTokenWho, Actor: a, ReadOnly: true}, true
+		}
 		if strings.HasPrefix(t, "pfa_") {
 			return s.appIdentity(r.Context(), t, allowApp)
 		}
@@ -85,7 +96,10 @@ func (s *Server) identify(r *http.Request, allowApp bool) (identity, bool) {
 	if se.Method == "oidc" {
 		a = se.Who
 	}
-	return identity{Kind: "session", Who: se.Who, Actor: a}, true
+	if se.Method == viewerMethod {
+		a = viewerTokenWho
+	}
+	return identity{Kind: "session", Who: se.Who, Actor: a, ReadOnly: se.Role == store.RoleViewer}, true
 }
 
 func (s *Server) appIdentity(ctx context.Context, token string, mcp bool) (identity, bool) {
@@ -100,7 +114,7 @@ func (s *Server) appIdentity(ctx context.Context, token string, mcp bool) (ident
 	if now.Sub(g.LastUsed) > 5*time.Minute {
 		_ = s.st.TouchOAuthGrant(ctx, g.ID, now)
 	}
-	return identity{Kind: "app", Who: g.Who, Actor: appActor(g), GrantID: g.ID}, true
+	return identity{Kind: "app", Who: g.Who, Actor: appActor(g), GrantID: g.ID, ReadOnly: g.Role == store.RoleViewer}, true
 }
 
 // appActor names an app and whoever approved it: "Claude for ana@example.com".
@@ -265,6 +279,7 @@ type authCode struct {
 	Redirect  string
 	Challenge string
 	Who       string
+	Role      string
 	Exp       time.Time
 }
 
@@ -305,6 +320,9 @@ type authorizeReq struct {
 	CodeChallengeMethod string `json:"codeChallengeMethod"`
 	Resource            string `json:"resource"`
 	Approve             bool   `json:"approve"`
+	// ReadOnly approves the app as a viewer: it can look, not change.
+	// Someone signed in read-only can only approve apps this way.
+	ReadOnly bool `json:"readOnly"`
 }
 
 // audience reads the resource an app asks for (RFC 8707): …/api is the
@@ -351,7 +369,7 @@ func (s *Server) authorizeInfo(w http.ResponseWriter, r *http.Request) error {
 	u, _ := url.Parse(q.Get("redirect_uri"))
 	id, _ := identityOf(r.Context())
 	writeJSON(w, 200, map[string]any{"name": c.Name, "redirectHost": u.Host, "redirectScheme": u.Scheme, "who": id.Who,
-		"audience": audience(q.Get("resource"))})
+		"audience": audience(q.Get("resource")), "readOnly": id.ReadOnly})
 	return nil
 }
 
@@ -381,10 +399,11 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) error {
 		v.Set("error_description", "the request was denied in the Passify panel")
 	} else {
 		code := "pfc_" + randomString(32)
+		role := roleOf(q.ReadOnly || id.ReadOnly)
 		s.codes.put(hashSecret(code), authCode{Audience: audience(q.Resource), ClientID: c.ID, Redirect: q.RedirectURI, Challenge: q.CodeChallenge,
-			Who: id.Who, Exp: time.Now().Add(codeTTL)})
+			Who: id.Who, Role: role, Exp: time.Now().Add(codeTTL)})
 		v.Set("code", code)
-		s.log.Info("oauth app approved", "app", c.ID, "name", c.Name, "audience", audience(q.Resource), "by", id.Actor, "ip", s.clientIP(r))
+		s.log.Info("oauth app approved", "app", c.ID, "name", c.Name, "audience", audience(q.Resource), "role", role, "by", id.Actor, "ip", s.clientIP(r))
 	}
 	u.RawQuery = v.Encode()
 	writeJSON(w, 200, map[string]string{"redirect": u.String()})
@@ -424,7 +443,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		var err error
-		g, err = s.st.CreateOAuthGrant(r.Context(), store.OAuthGrant{ClientID: a.ClientID, Who: a.Who, TokenFP: s.tokenFP(), Audience: a.Audience,
+		g, err = s.st.CreateOAuthGrant(r.Context(), store.OAuthGrant{ClientID: a.ClientID, Who: a.Who, Role: a.Role, TokenFP: s.tokenFP(), Audience: a.Audience,
 			CreatedAt: now, LastUsed: now, ExpiresAt: now.Add(refreshTTL), AccessExpires: now.Add(accessTTL)},
 			hashSecret(access), hashSecret(refresh))
 		if err != nil {
@@ -485,7 +504,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {
 		if g.TokenFP != fp {
 			continue
 		}
-		out = append(out, map[string]any{"id": g.ID, "name": g.ClientName, "who": g.Who, "audience": g.Audience, "createdAt": g.CreatedAt,
+		out = append(out, map[string]any{"id": g.ID, "name": g.ClientName, "who": g.Who, "audience": g.Audience, "role": g.Role, "createdAt": g.CreatedAt,
 			"lastUsed": g.LastUsed, "expiresAt": g.ExpiresAt, "current": g.ID == id.GrantID})
 	}
 	writeJSON(w, 200, map[string]any{"apps": out, "mcpUrl": s.publicOrigin(r) + mcpPath})

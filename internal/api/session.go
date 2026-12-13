@@ -211,7 +211,7 @@ func (s *Server) session(r *http.Request) (string, bool) {
 
 // setSession signs the browser in for sessionTTL. who is a label for
 // people (the provider's email, or the method), never trusted for more.
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who string) error {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who, role string) error {
 	if s.sessions == nil {
 		return errors.New("sessions are not available")
 	}
@@ -221,7 +221,7 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, method, who 
 	if len(ua) > 200 {
 		ua = ua[:200]
 	}
-	se := store.Session{Who: who, Method: method, IP: s.clientIP(r), UserAgent: ua, TokenFP: s.tokenFP(),
+	se := store.Session{Who: who, Method: method, Role: role, IP: s.clientIP(r), UserAgent: ua, TokenFP: s.tokenFP(),
 		CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(sessionTTL)}
 	if _, err := s.sessions.CreateSession(r.Context(), hashSecret(secret), se); err != nil {
 		return err
@@ -249,12 +249,17 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && u.Host == r.Host
 }
 
-func (s *Server) checkSecret(got string) (string, bool) {
+// checkSecret says how a typed secret signs in: "token" (the API token,
+// admin) or viewerMethod (the read-only token).
+func (s *Server) checkSecret(ctx context.Context, got string) (string, bool) {
 	if got == "" {
 		return "", false
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1 {
 		return "token", true
+	}
+	if s.isViewerToken(ctx, got) {
+		return viewerMethod, true
 	}
 	return "", false
 }
@@ -262,13 +267,11 @@ func (s *Server) checkSecret(got string) (string, bool) {
 func (s *Server) methods() []string { return []string{"token"} }
 
 func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
-	who, ok := s.session(r)
-	if !ok && s.bearerOK(r) {
-		who, ok = "token", true
-	}
+	id, ok := s.identify(r, r.Context().Value(internalKey{}) != nil)
 	out := map[string]any{"signedIn": ok, "methods": s.methods()}
 	if ok {
-		out["user"] = who
+		out["user"] = id.Who
+		out["role"] = roleOf(id.ReadOnly)
 	}
 	if c, err := s.oidcConfig(r.Context()); err == nil && c != nil {
 		out["provider"] = map[string]string{"name": c.Name, "issuer": c.Issuer}
@@ -289,16 +292,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	method, ok := s.checkSecret(strings.TrimSpace(req.Secret))
+	method, ok := s.checkSecret(r.Context(), strings.TrimSpace(req.Secret))
 	s.limit.record(ip, ok)
 	if !ok {
-		return errf(401, "wrong_secret", "the API token is in data/api-token on the server", "wrong API token")
+		return errf(401, "wrong_secret", "the API token is in data/api-token on the server; a read-only token comes from Settings → Access", "wrong token")
 	}
-	if err := s.setSession(w, r, method, method); err != nil {
+	who, role := "token", store.RoleAdmin
+	if method == viewerMethod {
+		who, role = viewerTokenWho, store.RoleViewer
+	}
+	if err := s.setSession(w, r, method, who, role); err != nil {
 		return err
 	}
-	s.log.Info("panel sign-in", "method", method, "ip", ip)
-	writeJSON(w, 200, map[string]any{"signedIn": true})
+	s.log.Info("panel sign-in", "method", method, "role", role, "ip", ip)
+	writeJSON(w, 200, map[string]any{"signedIn": true, "role": role})
 	return nil
 }
 

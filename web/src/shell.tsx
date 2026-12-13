@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLiveEvents } from "./live";
-import { Icon, useTableLabels } from "./ui";
+import { Icon, useReadOnly, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 import { SearchPalette, useSearchShortcut } from "./search";
 
@@ -53,6 +53,15 @@ export function Shell() {
   useSearchShortcut(openSearch);
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
+  // Read-only sign-ins: the body class hides buttons that change things
+  // (styles.css), everywhere including dialogs; the API refuses them anyway.
+  const readOnly = useReadOnly();
+  useEffect(() => {
+    document.body.classList.toggle("read-only", readOnly);
+    return () => document.body.classList.remove("read-only");
+  }, [readOnly]);
+  const shownViews = readOnly ? views.filter((v) => v.to !== "/drop") : views;
+
   const mainRef = useRef<HTMLElement>(null);
   useTableLabels(mainRef);
 
@@ -89,7 +98,7 @@ export function Shell() {
         </button>
 
         <nav className="nav" aria-label="Views">
-          {views.map((v) => {
+          {shownViews.map((v) => {
             const c = counts[v.to];
             return (
               <NavLink
@@ -125,7 +134,7 @@ export function Shell() {
         </nav>
 
         <nav className="nav" style={{ marginTop: "auto" }} aria-label="Settings">
-          {release.data?.available && (
+          {release.data?.available && !readOnly && (
             <NavLink to="/update" className="nav-item update-item" title={`Passify ${release.data.latest} is available`}>
               <Icon name="download" />
               <span>Update to {release.data.latest}</span>
@@ -151,6 +160,11 @@ export function Shell() {
         </div>
       </aside>
       <main className="main" ref={mainRef}>
+        {readOnly && (
+          <div className="ro-banner" role="status">
+            <Icon name="lock" size={14} /> Read-only access: you can look around, but changes are turned off.
+          </div>
+        )}
         <Outlet />
         {searching && <SearchPalette onClose={() => setSearching(false)} />}
       </main>

@@ -972,3 +972,14 @@ img.brand-mark { object-fit: cover; }
 /* A fieldset that only disables what's inside (settings managed by passify.json). */
 .lock-set { border: 0; padding: 0; margin: 0; min-width: 0; }
 .lock-set:disabled :is(.input, .textarea, select) { opacity: 0.7; cursor: not-allowed; }
+
+/* Read-only sign-ins (role viewer): buttons that change things go away,
+   in pages and dialogs alike. The API refuses the changes regardless. */
+.ro-banner {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 16px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius, 8px); background: var(--surface-2, var(--surface));
+  color: var(--muted); font-size: 13px;
+}
+body.read-only :is(button.btn.primary, button.btn.danger, button.btn.danger-solid):not(.ro-keep),
+body.read-only .save-bar,
+body.read-only .ro-hide { display: none !important; }

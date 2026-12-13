@@ -75,7 +75,8 @@ export function Agents({ embedded }: { embedded?: boolean } = {}) {
                 <tbody>
                   {q.data.apps.map((a) => (
                     <tr key={a.id}>
-                      <td>{a.name}{a.audience === "api" && <span className="pill warn" style={{ marginLeft: 8 }}>Full API</span>}</td>
+                      <td>{a.name}{a.role === "viewer" ? <span className="pill" style={{ marginLeft: 8 }}>read-only</span>
+                        : a.audience === "api" && <span className="pill warn" style={{ marginLeft: 8 }}>Full API</span>}</td>
                       <td className="muted">{a.who === "token" ? "API token" : a.who}</td>
                       <td className="muted" title={a.createdAt}>{ago(a.createdAt)}</td>
                       <td className="muted" title={a.lastUsed}>{ago(a.lastUsed)}</td>

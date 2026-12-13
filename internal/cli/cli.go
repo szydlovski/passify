@@ -42,7 +42,9 @@ const usage = `passify: deploy and run services on a Passify server.
 
 Sign in:
   login <server>             sign in through the browser (OAuth); saves a token
-  login <server> --token     use the server's API token instead (read from stdin)
+  login <server> --token     use the server's API token instead (read from stdin;
+                             a read-only token from Settings → Access works too)
+  login <server> --read-only ask the browser approval for read-only access
   logout [server]            forget a server's token
   servers                    servers you signed in to; * is the default
   use <server>               make a server the default
@@ -279,6 +281,7 @@ func (a *app) table() *tabwriter.Writer { return tabwriter.NewWriter(a.out, 0, 4
 func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	useToken := fs.Bool("token", false, "")
+	readOnly := fs.Bool("read-only", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -288,13 +291,13 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 		return errors.New("usage: passify login <server>")
 	}
 	if !*useToken {
-		if err := a.login(ctx, base); err != nil {
+		if err := a.login(ctx, base, *readOnly); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.out, "Signed in to", base)
+		fmt.Fprintln(a.out, "Signed in to", base+a.roleNote(ctx, base))
 		return nil
 	}
-	fmt.Fprint(a.err, "API token (data/api-token on the server): ")
+	fmt.Fprint(a.err, "API token (data/api-token on the server, or a read-only token): ")
 	b, err := io.ReadAll(io.LimitReader(a.in, 4096))
 	if err != nil {
 		return err
@@ -312,8 +315,24 @@ func (a *app) cmdLogin(ctx context.Context, args []string) error {
 	if err := a.cfg.save(); err != nil {
 		return err
 	}
-	fmt.Fprintln(a.out, "\nSigned in to", base, "with the API token")
+	fmt.Fprintln(a.out, "\nSigned in to", base+a.roleNote(ctx, base), "with the token")
 	return nil
+}
+
+// roleNote says " (read-only)" when the saved sign-in for base can only look.
+func (a *app) roleNote(ctx context.Context, base string) string {
+	srv := a.cfg.Servers[base]
+	if srv == nil {
+		return ""
+	}
+	c := &mcp.Client{BaseURL: base, Token: firstOf(srv.Access, srv.Token), Actor: actor, HTTP: a.hc}
+	var who struct {
+		Role string `json:"role"`
+	}
+	if err := c.JSON(ctx, "GET", "/auth/session", nil, nil, &who); err == nil && who.Role == "viewer" {
+		return " (read-only)"
+	}
+	return ""
 }
 
 func (a *app) cmdLogout(args []string) error {

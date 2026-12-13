@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"passify/internal/store"
 )
 
 // Sign-in with an OpenID Connect provider (any, e.g. Pipeville ID). The panel runs the
@@ -43,14 +45,17 @@ type oidcSettings struct {
 	ClientID     string   `json:"clientId"`
 	ClientSecret string   `json:"clientSecret"`
 	Groups       []string `json:"groups,omitempty"`
+	// ReadOnlyGroups may sign in read-only (role viewer). Someone in both
+	// lists is an admin.
+	ReadOnlyGroups []string `json:"readOnlyGroups,omitempty"`
 	// AllowAnyone lets in everyone the provider lets through when Groups
 	// is empty. It must be chosen on purpose: without it and without
 	// groups, nobody signs in through the provider.
 	AllowAnyone bool `json:"allowAnyone,omitempty"`
 }
 
-// errNoGroups is why a provider with neither groups nor allowAnyone signs
-// nobody in.
+// errNoGroups is why a provider with no groups (admin or read-only) and
+// without allowAnyone signs nobody in.
 const errNoGroups = "nobody can sign in with %s: no groups are set"
 
 type oidcDiscovery struct {
@@ -264,7 +269,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		MaxAge: int(oidcFlowTTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.isHTTPS(r)})
 
 	scope := []string{"openid", "email", "profile"}
-	if len(c.Groups) > 0 || slices.Contains(d.Scopes, "groups") {
+	if len(c.Groups) > 0 || len(c.ReadOnlyGroups) > 0 || slices.Contains(d.Scopes, "groups") {
 		scope = append(scope, "groups")
 	}
 	q := url.Values{
@@ -309,7 +314,42 @@ func (c idClaims) audiences() []string {
 
 // checkIDToken reads the ID token's claims and checks they are meant for
 // this client and this sign-in.
-func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idClaims, error) {
+func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idClaims, string, error) {
+	cl, err := checkIDClaims(raw, c, nonce, now)
+	if err != nil {
+		return cl, "", err
+	}
+	role, err := c.roleFor(cl)
+	return cl, role, err
+}
+
+// roleFor decides what someone the provider let in may do here: admin when
+// in an admin group (or anyone is let in), viewer when only in a read-only
+// group, nothing otherwise.
+func (c *oidcSettings) roleFor(cl idClaims) (string, error) {
+	in := func(groups []string) bool {
+		return slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(groups, g) })
+	}
+	switch {
+	case len(c.Groups) == 0 && len(c.ReadOnlyGroups) == 0 && !c.AllowAnyone:
+		return "", fmt.Errorf(errNoGroups, c.Name)
+	case len(c.Groups) == 0 && len(c.ReadOnlyGroups) == 0:
+		return store.RoleAdmin, nil // allowAnyone
+	case in(c.Groups):
+		return store.RoleAdmin, nil
+	case in(c.ReadOnlyGroups):
+		return store.RoleViewer, nil
+	}
+	who := cl.Email
+	if who == "" {
+		who = cl.Sub
+	}
+	return "", fmt.Errorf("%s is not in %s, which may use this panel", who, strings.Join(append(slices.Clone(c.Groups), c.ReadOnlyGroups...), " or "))
+}
+
+// checkIDClaims reads the ID token's claims and checks they are meant for
+// this client and this sign-in.
+func checkIDClaims(raw string, c *oidcSettings, nonce string, now time.Time) (idClaims, error) {
 	var cl idClaims
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -333,16 +373,6 @@ func checkIDToken(raw string, c *oidcSettings, nonce string, now time.Time) (idC
 		return cl, errors.New("the ID token belongs to another sign-in; try again")
 	case cl.Sub == "":
 		return cl, errors.New("the ID token names nobody")
-	}
-	if len(c.Groups) == 0 && !c.AllowAnyone {
-		return cl, fmt.Errorf(errNoGroups, c.Name)
-	}
-	if len(c.Groups) > 0 && !slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(c.Groups, g) }) {
-		who := cl.Email
-		if who == "" {
-			who = cl.Sub
-		}
-		return cl, fmt.Errorf("%s is not in %s, which may use this panel", who, strings.Join(c.Groups, " or "))
 	}
 	return cl, nil
 }
@@ -388,7 +418,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		s.signinFailed(w, r, err.Error())
 		return nil
 	}
-	cl, err := checkIDToken(idToken, c, f.Nonce, time.Now())
+	cl, role, err := checkIDToken(idToken, c, f.Nonce, time.Now())
 	if err != nil {
 		s.signinFailed(w, r, err.Error())
 		return nil
@@ -401,11 +431,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		who = cl.Sub
 	}
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: oidcPath, MaxAge: -1, HttpOnly: true})
-	if err := s.setSession(w, r, "oidc", who); err != nil {
+	if err := s.setSession(w, r, "oidc", who, role); err != nil {
 		s.signinFailed(w, r, "can't save the session: "+err.Error())
 		return nil
 	}
-	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "ip", s.clientIP(r))
+	s.log.Info("panel sign-in", "method", "oidc", "issuer", c.Issuer, "user", who, "role", role, "ip", s.clientIP(r))
 	next := "/"
 	if localPath(f.Next) {
 		next = f.Next
@@ -471,30 +501,35 @@ func exchangeCode(ctx context.Context, d *oidcDiscovery, c *oidcSettings, code s
 // ---------- settings ----------
 
 type oidcView struct {
-	Configured  bool     `json:"configured"`
-	Name        string   `json:"name,omitempty"`
-	Issuer      string   `json:"issuer,omitempty"`
-	ClientID    string   `json:"clientId,omitempty"`
-	HasSecret   bool     `json:"hasSecret"`
-	Groups      []string `json:"groups"`
-	AllowAnyone bool     `json:"allowAnyone"`
-	RedirectURI string   `json:"redirectUri"`
-	SignedInAs  string   `json:"signedInAs,omitempty"`
+	Configured     bool     `json:"configured"`
+	Name           string   `json:"name,omitempty"`
+	Issuer         string   `json:"issuer,omitempty"`
+	ClientID       string   `json:"clientId,omitempty"`
+	HasSecret      bool     `json:"hasSecret"`
+	Groups         []string `json:"groups"`
+	ReadOnlyGroups []string `json:"readOnlyGroups"`
+	AllowAnyone    bool     `json:"allowAnyone"`
+	RedirectURI    string   `json:"redirectUri"`
+	SignedInAs     string   `json:"signedInAs,omitempty"`
 	// Warning says why the setup is risky or doesn't work as it stands.
 	Warning string `json:"warning,omitempty"`
 }
 
 func (s *Server) oidcView(r *http.Request, c *oidcSettings) oidcView {
-	v := oidcView{RedirectURI: s.redirectURI(r), Groups: []string{}}
+	v := oidcView{RedirectURI: s.redirectURI(r), Groups: []string{}, ReadOnlyGroups: []string{}}
 	v.SignedInAs, _ = s.session(r)
 	if c != nil {
 		v.Configured, v.Name, v.Issuer, v.ClientID, v.HasSecret = true, c.Name, c.Issuer, c.ClientID, c.ClientSecret != ""
 		if c.Groups != nil {
 			v.Groups = c.Groups
 		}
-		v.AllowAnyone = c.AllowAnyone && len(c.Groups) == 0
+		if c.ReadOnlyGroups != nil {
+			v.ReadOnlyGroups = c.ReadOnlyGroups
+		}
+		noGroups := len(c.Groups) == 0 && len(c.ReadOnlyGroups) == 0
+		v.AllowAnyone = c.AllowAnyone && noGroups
 		switch {
-		case len(c.Groups) == 0 && !c.AllowAnyone:
+		case noGroups && !c.AllowAnyone:
 			v.Warning = fmt.Sprintf(errNoGroups, c.Name)
 		case v.AllowAnyone:
 			v.Warning = "anyone " + c.Name + " lets in can control this server; limit it to a group"
@@ -529,17 +564,21 @@ func (s *Server) putOIDC(w http.ResponseWriter, r *http.Request) error {
 			req.Name = "your identity provider"
 		}
 	}
-	var groups []string
-	for _, g := range req.Groups {
-		if g = strings.TrimSpace(g); g != "" && !slices.Contains(groups, g) {
-			groups = append(groups, g)
+	clean := func(in []string, skip []string) []string {
+		var out []string
+		for _, g := range in {
+			if g = strings.TrimSpace(g); g != "" && !slices.Contains(out, g) && !slices.Contains(skip, g) {
+				out = append(out, g)
+			}
 		}
+		return out
 	}
-	req.Groups = groups
-	if len(groups) > 0 {
+	req.Groups = clean(req.Groups, nil)
+	req.ReadOnlyGroups = clean(req.ReadOnlyGroups, req.Groups) // in both: admin
+	if len(req.Groups) > 0 || len(req.ReadOnlyGroups) > 0 {
 		req.AllowAnyone = false
 	} else if !req.AllowAnyone {
-		return errf(400, "groups_required", "name the groups that may use this panel (e.g. admin), or set allowAnyone to let in everyone the provider lets through",
+		return errf(400, "groups_required", "name the groups that may use this panel (e.g. admin) or see it read-only, or set allowAnyone to let in everyone the provider lets through",
 			"choose who may sign in with %s", req.Name)
 	}
 	if err := validIssuer(req.Issuer); err != nil {

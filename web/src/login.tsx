@@ -88,7 +88,7 @@ function Login({ session }: { session: Session }) {
         {error && <div className="error-box"><b>{error.title}</b>{error.body && <div>{error.body}</div>}</div>}
         {provider && !showSecret && (
           <button type="button" className="link-btn login-alt" onClick={() => setShowSecret(true)}>
-            Sign in with the API token
+            Sign in with a token
           </button>
         )}
         {showSecret && (
@@ -98,6 +98,7 @@ function Login({ session }: { session: Session }) {
               <span>API token</span>
               <input className="input" type="password" autoFocus autoComplete="current-password" value={secret}
                 onChange={(e) => setSecret(e.target.value)} />
+              <small>Or a read-only token from Settings → Access.</small>
             </label>
             <button type="submit" className={"btn" + (provider ? "" : " primary")} disabled={!secret || sending}>
               {sending ? <><span className="spinner" /> Signing in…</> : "Sign in"}

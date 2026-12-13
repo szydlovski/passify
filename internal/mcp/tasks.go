@@ -161,6 +161,14 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 		}
 		out["server"] = srv
 	}
+	var who struct {
+		Role string `json:"role"`
+	}
+	if err := t.c.JSON(ctx, "GET", "/auth/session", nil, nil, &who); err == nil && who.Role == "viewer" {
+		// This connection may look, not change: say so before an agent
+		// plans a deploy it can't make.
+		out["access"] = "read-only: deploys, edits and other changes are refused (403 read_only); ask the person to make them or to connect with full access"
+	}
 	if len(problems) > 0 {
 		out["problems"] = problems
 	}

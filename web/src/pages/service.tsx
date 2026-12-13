@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, streamLogs, tailLogs, type Builder, type Domain, type PgDatabase, type Plan, type Service, type Spec, type SpecFile, type Volume } from "../api";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Icon, isLocalHost, LogView, OpCard, OpState, opTitle,
-  repoName, sourceLine, StatusPill, Steps, useConfirm, Menu, type MenuItem, BusyPill, useServiceAction, Help, useWho, useDomainHref, useOperation, useTick, useToast,
+  repoName, sourceLine, StatusPill, Steps, useConfirm, Menu, type MenuItem, BusyPill, useServiceAction, Help, useWho, useReadOnly, useDomainHref, useOperation, useTick, useToast,
   ENGINE, ENGINE_PORT,
 } from "../ui";
 import { versionOf } from "./project";
@@ -152,7 +152,9 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   // An environment managed by its passify.json changes in the file: the
   // settings show read-only (the server refuses edits anyway).
   const lock = useFileLock(s);
-  const locked = !!lock;
+  // Read-only sign-ins see the same settings, greyed out.
+  const readOnly = useReadOnly();
+  const locked = !!lock || readOnly;
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
@@ -288,8 +290,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 {section === "compose" && <ComposeTab s={s} e={edit} />}
               </fieldset>
               {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
-              {section === "backups" && <ServiceBackups s={s} />}
-              {section === "advanced" && <AdvancedTab s={s} e={edit} lock={lock} />}
+              <fieldset className="lock-set" disabled={readOnly}>
+                {section === "backups" && <ServiceBackups s={s} />}
+                {section === "advanced" && <AdvancedTab s={s} e={edit} lock={lock} />}
+              </fieldset>
             </div>
           </div>
         )}

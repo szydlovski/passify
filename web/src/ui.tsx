@@ -316,6 +316,13 @@ export function OpProgress({ op }: { op: Operation }) {
   );
 }
 
+// useReadOnly says whether this sign-in can only look (role viewer). The
+// server refuses every change anyway; the panel hides the buttons for them.
+export function useReadOnly() {
+  const s = useQuery({ queryKey: ["session"], queryFn: api.session, staleTime: 60_000 }).data;
+  return s?.role === "viewer";
+}
+
 // useWho shows the signed-in person as "you" in lists of who did what.
 export function useWho() {
   const s = useQuery({ queryKey: ["session"], queryFn: api.session, staleTime: 60_000 }).data;
@@ -416,6 +423,7 @@ export function ActionButton({
 }) {
   const toast = useToast();
   const ask = useConfirm();
+  const readOnly = useReadOnly();
   const [sending, setSending] = useState(false);
   const active = useOperation(service.activeOperationId).data;
   const mine = active && active.state === "running" && active.kind.startsWith(kind);
@@ -435,6 +443,7 @@ export function ActionButton({
     }
   };
 
+  if (readOnly && !mine) return null;
   if (sending || mine) {
     return (
       <button type="button" className={"btn busy"} disabled aria-busy="true">
@@ -454,9 +463,13 @@ export function ActionButton({
 // ---------- menus and help ----------
 // Menu is the "⋯" button: secondary actions live here instead of a row of
 // equal buttons. Closes on outside click, Escape and after a choice.
-export type MenuItem = { label: ReactNode; onSelect: () => void; danger?: boolean; disabled?: boolean; title?: string } | "sep";
+// readSafe items only look (copy, open, download) and stay for read-only
+// sign-ins; the rest are hidden for them.
+export type MenuItem = { label: ReactNode; onSelect: () => void; danger?: boolean; disabled?: boolean; title?: string; readSafe?: boolean } | "sep";
 
-export function Menu({ items, label = "More actions", align = "right" }: { items: MenuItem[]; label?: string; align?: "left" | "right" }) {
+export function Menu({ items: all, label = "More actions", align = "right" }: { items: MenuItem[]; label?: string; align?: "left" | "right" }) {
+  const readOnly = useReadOnly();
+  const items = readOnly ? all.filter((it) => it !== "sep" && it.readSafe) : all;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -467,6 +480,7 @@ export function Menu({ items, label = "More actions", align = "right" }: { items
     window.addEventListener("keydown", key);
     return () => { document.removeEventListener("mousedown", click); window.removeEventListener("keydown", key); };
   }, [open]);
+  if (!items.length) return null;
   return (
     <div className="menu-wrap" ref={ref}>
       <button type="button" className="btn icon-only" aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((o) => !o)}>

@@ -28,6 +28,9 @@ type Session struct {
 	CreatedAt time.Time `json:"createdAt"`
 	LastSeen  time.Time `json:"lastSeen"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Role is what the session may do: "admin" (everything) or "viewer"
+	// (read-only: looks, never changes).
+	Role string `json:"role"`
 	// TokenFP ties the session to the API token it was made under: rotating
 	// the token still signs everyone out.
 	TokenFP string `json:"-"`
@@ -45,23 +48,43 @@ func (s *Store) CreateSession(ctx context.Context, secretHash string, se Session
 	if se.ID == "" {
 		se.ID = NewID("ses")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(id,secret_hash,token_fp,who,method,ip,user_agent,created_at,last_seen,expires_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, se.ID, secretHash, se.TokenFP, se.Who, se.Method, se.IP, se.UserAgent,
-		ts(se.CreatedAt), ts(se.LastSeen), ts(se.ExpiresAt))
+	if se.Role == "" {
+		se.Role = RoleAdmin
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(id,secret_hash,token_fp,who,method,ip,user_agent,created_at,last_seen,expires_at,role)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, se.ID, secretHash, se.TokenFP, se.Who, se.Method, se.IP, se.UserAgent,
+		ts(se.CreatedAt), ts(se.LastSeen), ts(se.ExpiresAt), se.Role)
 	return se, err
 }
 
-const sessionCols = `id,token_fp,who,method,ip,user_agent,created_at,last_seen,expires_at`
+const sessionCols = `id,token_fp,who,method,ip,user_agent,created_at,last_seen,expires_at,role`
 
 func scanSession(r interface{ Scan(...any) error }) (Session, error) {
 	var se Session
 	var c, l, e string
-	err := r.Scan(&se.ID, &se.TokenFP, &se.Who, &se.Method, &se.IP, &se.UserAgent, &c, &l, &e)
+	err := r.Scan(&se.ID, &se.TokenFP, &se.Who, &se.Method, &se.IP, &se.UserAgent, &c, &l, &e, &se.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return se, ErrNotFound
 	}
 	se.CreatedAt, se.LastSeen, se.ExpiresAt = parseTS(c), parseTS(l), parseTS(e)
 	return se, err
+}
+
+// Roles for sessions and app grants.
+const (
+	RoleAdmin  = "admin"
+	RoleViewer = "viewer"
+)
+
+// DeleteSessionsByMethod signs out every session made one way (e.g. with
+// the read-only token when it is rotated) and says how many it removed.
+func (s *Store) DeleteSessionsByMethod(ctx context.Context, method string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE method=?`, method)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // SessionByHash finds an unexpired session by its cookie secret's hash.

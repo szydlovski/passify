@@ -306,7 +306,7 @@ func TestCheckIDToken(t *testing.T) {
 	c := &oidcSettings{Name: "Pipeville ID", Issuer: "https://id.example", ClientID: "passify", AllowAnyone: true}
 	now := time.Unix(1000, 0)
 	good := `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":2000,"nonce":"n1","email":"a@b.c","groups":["admin"]}`
-	if cl, err := checkIDToken(idToken(good), c, "n1", now); err != nil || cl.Email != "a@b.c" {
+	if cl, _, err := checkIDToken(idToken(good), c, "n1", now); err != nil || cl.Email != "a@b.c" {
 		t.Fatalf("good token refused: %v", err)
 	}
 	bad := map[string]string{
@@ -317,17 +317,17 @@ func TestCheckIDToken(t *testing.T) {
 		"nonce":    `{"iss":"https://id.example","sub":"u1","aud":"passify","exp":2000,"nonce":"n2"}`,
 	}
 	for name, claims := range bad {
-		if _, err := checkIDToken(idToken(claims), c, "n1", now); err == nil {
+		if _, _, err := checkIDToken(idToken(claims), c, "n1", now); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	c.Groups = []string{"ops"}
-	if _, err := checkIDToken(idToken(good), c, "n1", now); err == nil {
+	if _, _, err := checkIDToken(idToken(good), c, "n1", now); err == nil {
 		t.Error("user outside the allowed groups accepted")
 	}
 	// Neither groups nor an explicit "anyone": nobody gets in.
 	c.Groups, c.AllowAnyone = nil, false
-	if _, err := checkIDToken(idToken(good), c, "n1", now); err == nil || !strings.Contains(err.Error(), "no groups") {
+	if _, _, err := checkIDToken(idToken(good), c, "n1", now); err == nil || !strings.Contains(err.Error(), "no groups") {
 		t.Errorf("provider without groups let someone in: %v", err)
 	}
 }
@@ -351,7 +351,7 @@ func TestSessionCarriesWho(t *testing.T) {
 	s := testServer(t)
 	req := httptest.NewRequest("GET", "/x", nil)
 	rec := httptest.NewRecorder()
-	if err := s.setSession(rec, req, "oidc", "kamil@example.com"); err != nil {
+	if err := s.setSession(rec, req, "oidc", "kamil@example.com", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	req.AddCookie(sessionOf(t, rec))

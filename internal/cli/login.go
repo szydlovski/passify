@@ -20,7 +20,7 @@ import (
 // login signs in to a server through its OAuth flow: the CLI registers as
 // an app, opens the panel's consent page in a browser, and receives the
 // code on a one-off listener on 127.0.0.1.
-func (a *app) login(ctx context.Context, base string) error {
+func (a *app) login(ctx context.Context, base string, readOnly bool) error {
 	var meta struct {
 		Authorize string `json:"authorization_endpoint"`
 		Token     string `json:"token_endpoint"`
@@ -63,6 +63,9 @@ func (a *app) login(ctx context.Context, base string) error {
 		"code_challenge_method": {"S256"},
 		"state":                 {state},
 		"resource":              {base + "/api"},
+	}
+	if readOnly {
+		q.Set("read_only", "1") // the consent page starts with read-only ticked
 	}
 	link := meta.Authorize + "?" + q.Encode()
 	fmt.Fprintf(a.err, "Opening the browser to approve the CLI. If it doesn't open, visit:\n\n  %s\n\n", link)
