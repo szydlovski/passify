@@ -113,6 +113,7 @@ type updateSpecIn struct {
 type deployIn struct {
 	serviceRef
 	Rebuild bool    `json:"rebuild,omitempty" jsonschema:"rebuild the image without the Docker build cache"`
+	Image   string  `json:"image,omitempty" jsonschema:"image services: deploy this tag or digest, saved as a new revision (e.g. ghcr.io/acme/api:sha-1a2b3c4); fails if it can't be pulled"`
 	Upload  bool    `json:"upload,omitempty" jsonschema:"deploy a folder from your shell instead: returns a single-use upload URL (15 min) and the tar|curl command to send it; nothing is deployed until the upload arrives"`
 	Context *string `json:"context,omitempty" jsonschema:"with upload: the folder inside the archive to build (default: its top)"`
 	Output  *string `json:"output,omitempty" jsonschema:"with upload, static sites: the folder inside the build context that holds the site; '.' when you upload finished files (e.g. a built dist/)"`
@@ -555,6 +556,9 @@ func (t *tools) deploy(ctx context.Context, _ *sdk.CallToolRequest, in deployIn)
 		return nil, nil, err
 	}
 	if in.Upload {
+		if in.Image != "" {
+			return nil, nil, fmt.Errorf("use either upload or image")
+		}
 		body := map[string]any{}
 		if in.Context != nil {
 			body["context"] = *in.Context
@@ -575,7 +579,11 @@ func (t *tools) deploy(ctx context.Context, _ *sdk.CallToolRequest, in deployIn)
 	if in.Rebuild {
 		q.Set("rebuild", "1")
 	}
-	return t.startOp(ctx, "/services/"+esc(in.Service)+"/deploy", q, nil, in.waitOpts)
+	var body any
+	if in.Image != "" {
+		body = map[string]any{"image": in.Image}
+	}
+	return t.startOp(ctx, "/services/"+esc(in.Service)+"/deploy", q, body, in.waitOpts)
 }
 
 func (t *tools) getOperation(ctx context.Context, _ *sdk.CallToolRequest, in operationIn) (*sdk.CallToolResult, any, error) {

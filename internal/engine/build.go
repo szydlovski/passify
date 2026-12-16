@@ -120,7 +120,7 @@ func (e *Engine) buildImage(ctx context.Context, rep *ops.Reporter, dir, tag str
 	args = append(args, filepath.Join(dir, filepath.FromSlash(b.Context)))
 	w := rep.Writer()
 	defer w.Flush()
-	return run(ctx, w, dir, env, "docker", args...)
+	return e.runDocker(ctx, w, dir, env, args...)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -266,6 +266,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/v1/operations/{id}/cancel", s.cancelOp)
 
 	h("GET /api/v1/routes", s.routes)
+	h("GET /api/v1/registries", s.listRegistries)
+	h("PUT /api/v1/registries/{host}", s.putRegistry)
+	h("DELETE /api/v1/registries/{host}", s.deleteRegistry)
+	h("GET /api/v1/deploy-tokens", s.listDeployTokens)
+	h("POST /api/v1/deploy-tokens", s.createDeployToken)
+	h("DELETE /api/v1/deploy-tokens/{id}", s.deleteDeployToken)
 	h("GET /api/v1/certificates", s.certificates)
 	h("POST /api/v1/certificates", s.issueCertificate)
 	h("DELETE /api/v1/certificates/{host}", s.removeCertificate)
@@ -387,6 +393,18 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Deploy tokens are known here only: never to the panel's sign-in,
+		// the MCP server or previews, which go by identify.
+		if id, ok := s.deployTokenIdentity(r.Context(), bearer(r)); ok {
+			if err := s.deployTokenAllowed(r, id); err != nil {
+				writeJSON(w, err.Status, map[string]any{"error": err})
+				return
+			}
+			rw := &redactWriter{ResponseWriter: w}
+			next.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+			rw.finish()
+			return
+		}
 		if id, ok := s.identify(r, r.Context().Value(internalKey{}) != nil); ok {
 			r = r.WithContext(context.WithValue(r.Context(), identityKey{}, id))
 			if !id.ReadOnly {
@@ -421,6 +439,16 @@ func readJSON(r *http.Request, v any) error {
 		return errf(400, "bad_request", "check the field names against the API docs", "invalid JSON body: %v", err)
 	}
 	return nil
+}
+
+// readOptionalJSON is readJSON for requests that may come without a body.
+func readOptionalJSON(r *http.Request, v any) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil || len(bytes.TrimSpace(b)) == 0 {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	return readJSON(r, v)
 }
 
 // actor says who did something: the signed-in person (their provider
@@ -1167,6 +1195,7 @@ func (s *Server) startDeployReuse(r *http.Request, v store.Service, rev int, kin
 	if image != "" {
 		steps = engine.ReuseSteps(sp)
 	}
+	must, _ := r.Context().Value(mustPull{}).(bool)
 	return s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: actor(r), Revision: rev,
 		Steps: steps, IdemKey: r.Header.Get("Idempotency-Key"),
@@ -1176,6 +1205,9 @@ func (s *Server) startDeployReuse(r *http.Request, v store.Service, rev int, kin
 		}
 		if image != "" {
 			ctx = engine.WithReuse(ctx, image)
+		}
+		if must {
+			ctx = engine.WithMustPull(ctx)
 		}
 		return s.eng.Deploy(ctx, rep, v, sp, rev)
 	})
@@ -1205,12 +1237,67 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Query().Get("rebuild") == "1" {
 		kind = "rebuild"
 	}
-	op, err := s.startDeploy(r, v, v.Revision, kind)
+	var body struct {
+		// Image deploys this image: another tag or digest of the one the
+		// service runs, saved as a new revision.
+		Image string `json:"image"`
+	}
+	if err := readOptionalJSON(r, &body); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	if body.Image = strings.TrimSpace(body.Image); body.Image != "" {
+		if v, err = s.setImage(r, v, body.Image); err != nil {
+			return err
+		}
+		kind = "deploy " + imageTag(body.Image)
+		ctx = context.WithValue(ctx, mustPull{}, true)
+	}
+	op, err := s.startDeploy(r.WithContext(ctx), v, v.Revision, kind)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 202, op)
 	return nil
+}
+
+// mustPull marks a request whose deploy fails when its image can't be
+// pulled, whatever copy the server has.
+type mustPull struct{}
+
+// setImage points an image service at another tag or digest of its image.
+func (s *Server) setImage(r *http.Request, v store.Service, image string) (store.Service, error) {
+	sp := copySpec(v.Spec)
+	if sp.Kind != spec.KindApp || sp.Image == "" {
+		return v, errf(422, "not_an_image", "deploy it without image to build its source again", "%s doesn't run an image: image can't be set", target(v))
+	}
+	if sp.Image == image {
+		return v, nil
+	}
+	if id, ok := identityOf(r.Context()); ok && id.Services != nil && engine.ImageRepository(image) != engine.ImageRepository(sp.Image) {
+		return v, errf(403, "other_image", "a deploy token picks the tag or digest; change the image itself in the panel",
+			"%s runs %s, and a deploy token can't switch it to another image", target(v), engine.ImageRepository(sp.Image))
+	}
+	if err := s.checkServiceLock(r.Context(), v, "change its image in the file", false); err != nil {
+		return v, err
+	}
+	sp.Image = image
+	if err := validSpec(sp, v.Name); err != nil {
+		return v, err
+	}
+	return s.st.UpdateSpec(r.Context(), v.ID, v.Revision, actor(r), sp)
+}
+
+// imageTag is the short name of an image's version: its tag, or the start
+// of its digest.
+func imageTag(image string) string {
+	if _, d, ok := strings.Cut(image, "@sha256:"); ok {
+		return d[:min(len(d), 12)]
+	}
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		return image[i+1:]
+	}
+	return "latest"
 }
 
 // rollback re-applies an earlier revision as a new one, so history only

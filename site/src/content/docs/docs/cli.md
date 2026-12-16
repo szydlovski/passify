@@ -17,7 +17,7 @@ passify login https://passify.example.com
 
 This opens the same OAuth consent page assistants use, with a one-off listener on `127.0.0.1` to catch the answer. The CLI's token opens the whole API, like the panel, and the consent page says so.
 
-In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token) instead of signing in. Add `--json` to any command for machine-readable output.
+In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (a [deploy token](/docs/security/#deploy-tokens), or the API token) instead of signing in. Add `--json` to any command for machine-readable output.
 
 ## Everyday commands
 
@@ -25,6 +25,7 @@ In CI, set `PASSIFY_SERVER` and `PASSIFY_TOKEN` (the API token) instead of signi
 passify status                      # the server's Passify version, services, what needs attention
 passify version                     # the CLI's version and the server's
 passify deploy acme.production.api  # follows the deploy log; --rebuild, --no-wait
+passify deploy acme.production.api --image ghcr.io/acme/api:1.5   # another tag of its image
 passify logs acme.production.api -f
 passify vars acme                   # set or missing per environment, never values
 passify vars set acme production MODE=live
@@ -35,6 +36,8 @@ passify domains remove acme.production.web www.acme.com
 passify traffic acme.production.web
 passify jobs acme.production.api    # cron jobs; jobs run <service> <job>
 passify drill run                   # a restore drill now
+passify registries add ghcr.io --username you < token.txt   # a private registry's login
+passify tokens create "GitHub Actions" acme.production.api   # a token that can only deploy this
 passify machines                    # servers
 passify move acme.production.api eu-2
 ```

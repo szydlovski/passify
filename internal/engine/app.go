@@ -169,7 +169,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		err := x.pull(ctx, image, out)
 		w.Flush()
 		if err != nil {
-			if !x.imageExists(ctx, image) {
+			if !x.imageExists(ctx, image) || !x.keepLocal(ctx, image, err) {
 				return err
 			}
 			rep.Logf("pull failed, using the local copy: %v", err)

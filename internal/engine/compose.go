@@ -179,6 +179,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		}
 	}
 	proj := composeProject(s)
+	env, loggedOut, err := e.withRegistries(ctx, env, e.composeImages(ctx, dir, file, proj, env)...)
+	if err != nil {
+		return err
+	}
+	defer loggedOut()
 	w := rep.Writer()
 	if NoCache(ctx) {
 		rep.Logf("rebuilding without cache and pulling fresh images")
@@ -240,6 +245,15 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	}
 	e.pruneFiles(s.ID, rev)
 	return nil
+}
+
+// composeImages lists the images a compose file names (best effort).
+func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env []string) []string {
+	out, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--images")
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(out)
 }
 
 // retireStack takes a stack down on the server it moved away from. Its

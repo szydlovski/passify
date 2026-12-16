@@ -21,6 +21,21 @@ You get read-only access by:
 - **Read-only groups.** In the OpenID Connect settings, members of a read-only group sign in read-only. Someone in both an admin and a read-only group gets full access.
 - **Read-only apps.** The consent page has a "Read-only" box (`passify login --read-only` ticks it). Anyone signed in read-only can only connect read-only apps.
 
+## Deploy tokens
+
+A deploy token (`pfd_…`) lets CI deploy the services you pick and follow those deploys. It can't read settings, variables or running services' logs, change anything else, or sign in to the panel or the MCP. For an image service it may choose the tag or digest, not a different image. Make one under **Settings → Access → Deploy tokens** or with `passify tokens create`; it's shown once, and removing it stops it at once.
+
+In GitHub Actions, after the job that pushes the image:
+
+```yaml
+- run: passify deploy acme.production.api --image ghcr.io/acme/api:sha-${{ github.sha }}
+  env:
+    PASSIFY_SERVER: https://passify.example.com
+    PASSIFY_TOKEN: ${{ secrets.PASSIFY_TOKEN }}
+```
+
+The step follows the deploy and fails when it fails. An image that can't be pulled always fails it, even when the server has an older copy.
+
 ## Sessions
 
 Sessions are stored server-side. **Settings → Access → Signed-in browsers** signs out one browser, the others, or everyone. Sign-in attempts back off per real client address, so someone else's wrong tokens don't lock you out.

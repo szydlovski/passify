@@ -43,6 +43,8 @@ type identity struct {
 	GrantID string
 	// ReadOnly identities may look but not change (role "viewer").
 	ReadOnly bool
+	// Services, when set, is all a deploy token may deploy (service ids).
+	Services []string
 }
 
 type identityKey struct{}

@@ -186,7 +186,7 @@ func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, w
 	args = append(args, appDir)
 	w := rep.Writer()
 	defer w.Flush()
-	if err := run(ctx, w, appDir, penv, "docker", args...); err != nil {
+	if err := e.runDocker(ctx, w, appDir, penv, args...); err != nil {
 		return err
 	}
 	// Railpack's frontend ignores --label: stamp them in a one-line build.

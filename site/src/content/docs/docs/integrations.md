@@ -17,6 +17,14 @@ Webhooks need Passify to be reachable from GitHub: set the panel domain first, o
 
 `PASSIFY_GITHUB_TOKEN` (a personal token) still works as a fallback for private repositories and ghcr.io.
 
+## Image registries
+
+**Settings → Integrations → Image registries** saves logins for private images: ghcr.io, Docker Hub or your own registry. Passify tries a login before saving it, stores it encrypted, and uses it for every pull: image services, base images of builds and compose stacks, on every server. From the CLI: `passify registries add ghcr.io --username you`, with the token on stdin.
+
+For ghcr.io, use a personal access token (classic) with only `read:packages`. Without a saved login, Passify tries the GitHub connection.
+
+When a registry refuses a login Passify has, the deploy fails. When the registry can't be reached, a deploy goes on with the copy the server already has.
+
 ## Cloudflare
 
 **Settings → Network → DNS.** Add a Cloudflare API token with **Zone · Read** and **DNS · Edit** (and **Cloudflare Tunnel · Edit** for the tunnel). The panel links to a token form with those already filled in. You can add several connections for several accounts.

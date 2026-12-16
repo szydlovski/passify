@@ -256,6 +256,8 @@ export interface AuthorizeRequest {
   clientId: string; redirectUri: string; state: string; codeChallenge: string; codeChallengeMethod: string; resource: string; approve: boolean; readOnly?: boolean;
 }
 
+export interface DeployToken { id: string; name: string; services: string[]; names: string[]; createdAt: string; createdBy?: string; lastUsed?: string }
+export interface Registry { host: string; username: string; createdAt: string }
 export interface ViewerToken { exists: boolean; createdAt?: string }
 
 export interface PanelSession {
@@ -366,6 +368,12 @@ export const api = {
   viewerToken: () => call<ViewerToken>("GET", "/auth/viewer-token"),
   createViewerToken: () => call<ViewerToken & { token: string }>("POST", "/auth/viewer-token"),
   removeViewerToken: () => call<ViewerToken>("DELETE", "/auth/viewer-token"),
+  deployTokens: () => call<DeployToken[]>("GET", "/deploy-tokens"),
+  createDeployToken: (body: { name: string; services: string[] }) => call<DeployToken & { token: string }>("POST", "/deploy-tokens", body),
+  removeDeployToken: (id: string) => call<void>("DELETE", `/deploy-tokens/${id}`),
+  registries: () => call<Registry[]>("GET", "/registries"),
+  setRegistry: (host: string, body: { username: string; password: string }) => call<Registry[]>("PUT", `/registries/${encodeURIComponent(host)}`, body),
+  removeRegistry: (host: string) => call<void>("DELETE", `/registries/${encodeURIComponent(host)}`),
   revokeSession: (id: string) => call<void>("DELETE", `/auth/sessions/${id}`),
   revokeSessions: (keepCurrent: boolean) => call<{ revoked: number }>("POST", "/auth/sessions/revoke", { keepCurrent }),
   apps: () => call<{ apps: ConnectedApp[]; mcpUrl: string }>("GET", "/auth/apps"),

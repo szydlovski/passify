@@ -10,6 +10,8 @@ import { ServersSettings } from "./server";
 import { Domains } from "./domains";
 import { Agents } from "./agents";
 import { LogHistoryCard } from "../logHistory";
+import { RegistriesCard } from "../registries";
+import { DeployTokensCard } from "../deployTokens";
 import { PlatformDomainCard } from "../platform";
 import { AppearanceSection } from "../appearanceSettings";
 import { bytes } from "../metrics";
@@ -59,6 +61,7 @@ export function Settings() {
     access: <>
       <SignInCard />
       <ReadOnlyTokenCard />
+      <DeployTokensCard CopyField={CopyField} />
       <SessionsCard />
       <Agents embedded />
     </>,
@@ -78,6 +81,7 @@ export function Settings() {
     integrations: <>
       {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
       {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
+      <RegistriesCard />
       <LogHistoryCard />
     </>,
     alerts: <NotificationsSection />,

@@ -252,7 +252,7 @@ func (e *Engine) siteImage(ctx context.Context, rep *ops.Reporter, s store.Servi
 		args = append(args, "--label", k+"="+lbls[k])
 	}
 	w := rep.Writer()
-	err = run(ctx, w, dir, []string{"DOCKER_BUILDKIT=1"}, "docker", append(args, dir)...)
+	err = e.runDocker(ctx, w, dir, []string{"DOCKER_BUILDKIT=1"}, append(args, dir)...)
 	w.Flush()
 	if err != nil {
 		return "", fmt.Errorf("package the site: %w", err)

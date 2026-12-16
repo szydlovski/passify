@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"strings"
 
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -31,12 +30,9 @@ func jsonMarshal(v any) ([]byte, error) { return json.MarshalIndent(v, "", "  ")
 // pull fetches an image, writing one line per layer status change.
 func (e *Engine) pull(ctx context.Context, ref string, w io.Writer) error {
 	opts := client.ImagePullOptions{}
-	if rest, ok := strings.CutPrefix(ref, "ghcr.io/"); ok {
-		owner, _, _ := strings.Cut(rest, "/")
-		if tok := e.githubToken(ctx, owner); tok != "" {
-			auth, _ := json.Marshal(map[string]string{"username": "x-access-token", "password": tok})
-			opts.RegistryAuth = base64.URLEncoding.EncodeToString(auth)
-		}
+	if user, password, ok := e.registryAuth(ctx, ref); ok {
+		auth, _ := json.Marshal(map[string]string{"username": user, "password": password})
+		opts.RegistryAuth = base64.URLEncoding.EncodeToString(auth)
 	}
 	resp, err := e.docker.ImagePull(ctx, ref, opts)
 	if err != nil {

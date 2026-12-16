@@ -55,6 +55,8 @@ Everyday:
   deploy <service> --dir <folder>
                              upload a folder as its source and deploy it
                              (--context sub/folder; static sites: --output)
+  deploy <service> --image <ref>
+                             deploy another tag or digest of its image
   restart|stop|start <service>
   rollback <service>         redeploy the revision before (--to N); no rebuild
                              while its build is still on the server
@@ -80,6 +82,14 @@ Everyday:
   domains remove <service> <host> [--path /api]
   domains cert <host>        get its certificate through the connected DNS zone
                              now, before the domain points at the server
+  registries                 logins for private image registries
+  registries add <host> --username <name>
+                             save one (password or token on stdin)
+  registries remove <host>
+  tokens                     deploy tokens for CI
+  tokens create <name> <service>…
+                             a token that can only deploy these services
+  tokens remove <name or id>
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
   vars unset <project> <env> NAME…
@@ -118,7 +128,7 @@ Everything else:
 
 A service is project.environment.name, e.g. acme.production.api.
 Flags before the command: --server <url>, --json. PASSIFY_SERVER and
-PASSIFY_TOKEN (an API token) work without login, e.g. in CI.
+PASSIFY_TOKEN (an API or deploy token) work without login, e.g. in CI.
 `
 
 // serverVersion says which Passify the server runs, and whether a newer
@@ -229,6 +239,10 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdDrill(ctx, c, rest)
 	case "domains":
 		return a.cmdDomains(ctx, c, rest)
+	case "registries":
+		return a.cmdRegistries(ctx, c, rest)
+	case "tokens":
+		return a.cmdTokens(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
 	case "link":
@@ -599,6 +613,7 @@ func (a *app) cmdDeploy(ctx context.Context, c *mcp.Client, args []string) error
 	rebuild := fs.Bool("rebuild", false, "")
 	noWait := fs.Bool("no-wait", false, "")
 	dir := fs.String("dir", "", "")
+	image := fs.String("image", "", "")
 	ctxDir := fs.String("context", "", "")
 	output := fs.String("output", "", "")
 	pos, err := parse(fs, args)
@@ -610,13 +625,20 @@ func (a *app) cmdDeploy(ctx context.Context, c *mcp.Client, args []string) error
 		return err
 	}
 	if *dir != "" {
+		if *image != "" {
+			return errors.New("use either --dir or --image")
+		}
 		return a.deployFolder(ctx, c, svc, *dir, *ctxDir, *output, !*noWait)
 	}
 	q := url.Values{}
 	if *rebuild {
 		q.Set("rebuild", "1")
 	}
-	return a.startOp(ctx, c, "/services/"+svc+"/deploy", q, nil, !*noWait)
+	var body any
+	if *image != "" {
+		body = map[string]any{"image": *image}
+	}
+	return a.startOp(ctx, c, "/services/"+svc+"/deploy", q, body, !*noWait)
 }
 
 func (a *app) cmdLifecycle(ctx context.Context, c *mcp.Client, cmd string, args []string) error {
