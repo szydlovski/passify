@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"passify/internal/engine"
 )
 
 func (s *Server) serviceStats(w http.ResponseWriter, r *http.Request) error {
@@ -42,6 +45,55 @@ func (s *Server) certificates(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	writeJSON(w, 200, cs)
+	return nil
+}
+
+// issueCertificate gets a host's certificate through its DNS zone, before
+// the host's DNS points here: POST {"host": "shop.example.com"}. It runs in
+// the background; the certificate list says how it went.
+func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Host string `json:"host"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Host), "."))
+	if !engine.ValidPlatformDomain(host) {
+		return errf(400, "invalid", "a host like shop.example.com", "%q isn't a host name", req.Host)
+	}
+	if s.wildcard == nil || s.dns == nil {
+		return errf(409, "unavailable", "", "certificates are not managed here")
+	}
+	if !s.dns.Covers(r.Context(), host) {
+		return errf(409, "no_zone", "connect the DNS provider that holds the domain under Settings → Network; without one the proxy gets the certificate itself once the domain points here",
+			"no connected DNS zone covers %s", host)
+	}
+	s.wildcard.StartHost(host)
+	s.log.Info("certificate through DNS requested", "host", host, "by", actor(r))
+	cs, err := s.eng.Certificates(r.Context())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, cs[host])
+	return nil
+}
+
+// removeCertificate forgets a certificate Passify got through DNS.
+func (s *Server) removeCertificate(w http.ResponseWriter, r *http.Request) error {
+	host := strings.ToLower(r.PathValue("host"))
+	own, err := s.eng.HostCerts(r.Context())
+	if err != nil {
+		return err
+	}
+	if _, ok := own[host]; !ok {
+		return errf(404, "not_found", "only certificates with dns: true in GET /certificates can be removed", "Passify got no certificate for %s through DNS", host)
+	}
+	if err := s.eng.RemoveHostCertificate(r.Context(), host); err != nil {
+		return err
+	}
+	s.log.Info("certificate removed", "host", host, "by", actor(r))
+	w.WriteHeader(204)
 	return nil
 }
 

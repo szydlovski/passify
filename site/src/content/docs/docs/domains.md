@@ -23,6 +23,16 @@ description: Hosts, path routing, automatic certificates, Cloudflare DNS and the
 
 A domain works once its DNS points at the server. Caddy gets a Let's Encrypt certificate on its own and renews it.
 
+### Moving a live domain here
+
+Caddy can only get a certificate once the domain points at the server, so a domain that is live elsewhere would have a short HTTPS gap when it moves. When the domain's zone is [connected](#cloudflare-dns), get the certificate first: **Get certificate now** on the service's Domains tab, or
+
+```sh
+passify domains cert shop.example.com
+```
+
+Passify proves the domain is yours with a DNS record, so nothing changes for visitors. It renews the certificate 30 days before it expires for as long as a service routes the domain.
+
 ## The Domains page
 
 **Settings → Domains** lists every host the proxy answers for, each with one status: **Working**, **Local** (`*.localhost`), **DNS not managed**, **Stopped**, or a DNS problem. Open a domain for its routes, HTTPS and DNS records.

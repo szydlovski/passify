@@ -78,6 +78,8 @@ Everyday:
                              --target for compose, --no-https; "platform" for
                              its platform address)
   domains remove <service> <host> [--path /api]
+  domains cert <host>        get its certificate through the connected DNS zone
+                             now, before the domain points at the server
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
   vars unset <project> <env> NAME…

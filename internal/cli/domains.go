@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"passify/internal/mcp"
 )
@@ -25,7 +26,13 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 	if err != nil {
 		return err
 	}
-	const use = "usage: passify domains <service> | domains add <service> <host> [--port N] [--path /api] [--target svc] [--no-https] | domains remove <service> <host> [--path /api]"
+	if len(pos) > 0 && pos[0] == "cert" {
+		if len(pos) != 2 {
+			return errors.New("usage: passify domains cert <host>")
+		}
+		return a.issueCert(ctx, c, pos[1], *noWait)
+	}
+	const use = "usage: passify domains <service> | domains add <service> <host> [--port N] [--path /api] [--target svc] [--no-https] | domains remove <service> <host> [--path /api] | domains cert <host>"
 	if len(pos) == 0 {
 		return errors.New(use)
 	}
@@ -172,6 +179,52 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 	}
 	if verb == "add" && host != "" {
 		fmt.Fprintf(a.out, "It answers once %s points at the server (Passify writes the record when it manages the zone's DNS).\n", host)
+	}
+	return nil
+}
+
+// issueCert gets a host's certificate through its DNS zone, before the
+// host points at the server, and waits for it.
+func (a *app) issueCert(ctx context.Context, c *mcp.Client, host string, noWait bool) error {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "https://"), "/"))
+	type cert struct {
+		Issuer   string    `json:"issuer"`
+		NotAfter time.Time `json:"notAfter"`
+		State    string    `json:"state"`
+		Message  string    `json:"message"`
+	}
+	var got cert
+	if err := c.JSON(ctx, "POST", "/certificates", nil, map[string]any{"host": host}, &got); err != nil {
+		return err
+	}
+	if !noWait {
+		fmt.Fprintf(a.err, "Getting a certificate for %s through its DNS zone…\n", host)
+		for deadline := time.Now().Add(11 * time.Minute); got.State == "issuing"; {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s: still waiting for the certificate; see it with passify op proxy.certificates", host)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(a.poll):
+			}
+			var all map[string]cert
+			if err := c.JSON(ctx, "GET", "/certificates", nil, nil, &all); err != nil {
+				return err
+			}
+			got = all[host]
+		}
+	}
+	if a.json {
+		return a.printJSON(got)
+	}
+	switch {
+	case got.State == "issuing":
+		fmt.Fprintf(a.out, "Started; passify op proxy.certificates shows how it went.\n")
+	case got.State == "error":
+		return fmt.Errorf("%s: %s", host, got.Message)
+	default:
+		fmt.Fprintf(a.out, "%s has a certificate from %s until %s. HTTPS works here as soon as its DNS points at the server.\n", host, got.Issuer, got.NotAfter.Format("2006-01-02"))
 	}
 	return nil
 }

@@ -115,6 +115,8 @@ type shared struct {
 	fwd *tcpfwd.Forwarder // publishes TCP ports; nil: none
 
 	fleet Fleet // nil: one server
+
+	hostCertMu sync.Mutex // serializes changes to the stored host certificates
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {

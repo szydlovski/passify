@@ -128,6 +128,18 @@ func TestObtainWithPebble(t *testing.T) {
 	if len(cf.seen) != 1 || cf.seen[0] != "TXT _acme-challenge.apps.example.com" || len(cf.recs) != 0 {
 		t.Fatalf("dns: wrote %v, left %v", cf.seen, cf.recs)
 	}
+	// A single host gets a certificate for exactly that name.
+	one, err := iss.ObtainHost(ctx, "shop.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, _ = pem.Decode([]byte(one.CertPEM))
+	if leaf, err = x509.ParseCertificate(blk.Bytes); err != nil || len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != "shop.example.com" || one.Domain != "shop.example.com" {
+		t.Fatalf("certificate: %v %+v", err, leaf)
+	}
+	if cf.seen[1] != "TXT _acme-challenge.shop.example.com" || len(cf.recs) != 0 {
+		t.Fatalf("dns: wrote %v, left %v", cf.seen, cf.recs)
+	}
 	// The account is kept: a renewal reuses it.
 	if _, err := iss.Obtain(ctx, "apps.example.com"); err != nil {
 		t.Fatal("renewal:", err)

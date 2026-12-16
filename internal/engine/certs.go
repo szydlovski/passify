@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"maps"
 	"path"
 	"strings"
 	"sync"
@@ -21,6 +22,13 @@ type Certificate struct {
 	NotBefore time.Time `json:"notBefore"`
 	NotAfter  time.Time `json:"notAfter"`
 	Staging   bool      `json:"staging,omitempty"`
+	// DNS: Passify got it through the host's DNS zone (see hostcerts.go),
+	// not Caddy. State and Message then say when the last attempt is still
+	// running ("issuing") or failed ("error"); without a NotAfter there is
+	// no certificate yet.
+	DNS     bool   `json:"dns,omitempty"`
+	State   string `json:"state,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 var certCache struct {
@@ -29,10 +37,32 @@ var certCache struct {
 	certs map[string]Certificate
 }
 
-// Certificates reads the certificates Caddy has obtained, keyed by host.
-// Caddy renews them on its own about 30 days before they expire; this only
-// reports. Results are cached for a minute.
+// Certificates lists the certificate of every host that has one, keyed by
+// host: those Passify got through DNS, which the proxy serves first, and
+// the ones Caddy has obtained.
 func (e *Engine) Certificates(ctx context.Context) (map[string]Certificate, error) {
+	caddy, err := e.caddyCertificates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := maps.Clone(caddy)
+	own, err := e.HostCerts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for h, c := range own {
+		if _, ok := out[h]; ok && !c.valid() && c.Status.State != "issuing" {
+			continue
+		}
+		out[h] = c.certificate()
+	}
+	return out, nil
+}
+
+// caddyCertificates reads the certificates Caddy has obtained, keyed by
+// host. Caddy renews them on its own about 30 days before they expire; this
+// only reports. Results are cached for a minute.
+func (e *Engine) caddyCertificates(ctx context.Context) (map[string]Certificate, error) {
 	certCache.Lock()
 	defer certCache.Unlock()
 	if certCache.certs != nil && time.Since(certCache.at) < time.Minute {

@@ -106,7 +106,9 @@ var Routes = []Route{
 	{"operations.cancel", "POST", "/api/v1/operations/{id}/cancel", "Cancel a running operation.", false},
 
 	{"proxy.routes", "GET", "/api/v1/routes", "Every proxy route Caddy serves.", false},
-	{"proxy.certificates", "GET", "/api/v1/certificates", "TLS certificates Caddy holds.", false},
+	{"proxy.certificates", "GET", "/api/v1/certificates", "TLS certificates by host: the ones the proxy got itself, and the ones Passify got through DNS (dns: true; state issuing or error says how the last attempt went).", false},
+	{"proxy.certificates.issue", "POST", "/api/v1/certificates", `Get a host's certificate through its connected DNS zone, before the host's DNS points here, so a domain that moves to this server has HTTPS from the first second. Body {"host":"shop.example.com"}. Runs in the background (about a minute): proxy.certificates shows the outcome. Renewed 30 days before it expires while a service routes the host.`, false},
+	{"proxy.certificates.remove", "DELETE", "/api/v1/certificates/{host}", "Forget a certificate Passify got through DNS; the proxy gets its own again while the host is routed.", true},
 	{"servers.list", "GET", "/api/v1/servers", "Machines Passify knows: the local server (id local), then remote servers that run as agents (remote, status online|offline|waiting, lastSeen), each with services (how many specs name it) and mesh (WireGuard: address, endpoint4/endpoint6, handshake seconds, joined, error). A service runs on a remote server when its spec.server names it.", false},
 	{"servers.add", "POST", "/api/v1/servers", `Add a remote server. Body {"name"}. Returns a one-time agent token, the command to run there (passifyd agent -server … -token …) and an install one-liner. The agent reports metrics every 15 s and joins the WireGuard mesh; then services can run there (spec.server).`, false},
 	{"servers.remove", "DELETE", "/api/v1/servers/{id}", "Remove a remote server, its metrics and its place in the mesh; its agent token stops working. Refused while service specs name it.", true},

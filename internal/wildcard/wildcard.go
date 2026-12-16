@@ -45,6 +45,8 @@ type Issuer struct {
 
 	mu      sync.Mutex
 	running bool
+	hosts   map[string]bool // single hosts being issued
+	one     sync.Mutex      // one exchange with the CA at a time
 }
 
 // RenewBefore is how long before expiry a new certificate is fetched.
@@ -122,6 +124,7 @@ func (i *Issuer) Run(ctx context.Context) {
 			if _, due := i.Due(ctx); due {
 				i.Start(false)
 			}
+			i.renewHosts(ctx)
 			t.Reset(12 * time.Hour)
 		}
 	}
@@ -156,8 +159,85 @@ func (i *Issuer) account(ctx context.Context) (*ecdsa.PrivateKey, error) {
 	return k, nil
 }
 
-// Obtain runs the whole ACME exchange for *.domain.
+// Obtain gets the certificate for *.domain.
 func (i *Issuer) Obtain(ctx context.Context, domain string) (engine.PlatformCert, error) {
+	return i.obtain(ctx, "*."+domain)
+}
+
+// ObtainHost gets the certificate for a single host. Its DNS may still
+// point elsewhere: the CA only looks at the TXT record.
+func (i *Issuer) ObtainHost(ctx context.Context, host string) (engine.PlatformCert, error) {
+	return i.obtain(ctx, host)
+}
+
+// StartHost gets host's certificate in the background, unless that is
+// already under way. The outcome is in the engine's HostCerts.
+func (i *Issuer) StartHost(host string) bool {
+	i.mu.Lock()
+	if i.hosts[host] {
+		i.mu.Unlock()
+		return false
+	}
+	if i.hosts == nil {
+		i.hosts = map[string]bool{}
+	}
+	i.hosts[host] = true
+	i.mu.Unlock()
+	_ = i.Eng.SetHostCertStatus(context.Background(), host, engine.CertStatus{State: "issuing", Message: "asking the CA for " + host})
+	go func() {
+		defer func() {
+			i.mu.Lock()
+			delete(i.hosts, host)
+			i.mu.Unlock()
+		}()
+		i.one.Lock()
+		defer i.one.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		c, err := i.ObtainHost(ctx, host)
+		if err == nil {
+			err = i.Eng.SaveHostCertificate(ctx, c, engine.CertStatus{State: "ok", NotAfter: c.NotAfter, Issuer: issuerName(c.CertPEM)})
+		}
+		if err != nil {
+			i.Log.Warn("certificate through DNS", "host", host, "err", err)
+			_ = i.Eng.SetHostCertStatus(context.WithoutCancel(ctx), host, engine.CertStatus{State: "error", Message: err.Error()})
+			return
+		}
+		i.Log.Info("certificate through DNS issued", "host", host, "notAfter", c.NotAfter)
+	}()
+	return true
+}
+
+// renewHosts renews the single hosts that are still served here, picks up
+// an attempt a restart cut off, and forgets expired certificates of hosts
+// that are gone.
+func (i *Issuer) renewHosts(ctx context.Context) {
+	all, err := i.Eng.HostCerts(ctx)
+	if err != nil || i.DNS == nil {
+		return
+	}
+	for h, c := range all {
+		if c.Status.State == "issuing" {
+			i.StartHost(h)
+			continue
+		}
+		if time.Until(c.NotAfter) >= RenewBefore {
+			continue
+		}
+		switch {
+		case i.Eng.RoutesHost(ctx, h) && c.CertPEM != "" && i.DNS.Covers(ctx, h):
+			i.StartHost(h)
+		case c.CertPEM != "" && time.Now().After(c.NotAfter):
+			if err := i.Eng.RemoveHostCertificate(ctx, h); err != nil {
+				i.Log.Warn("forget expired certificate", "host", h, "err", err)
+			}
+		}
+	}
+}
+
+// obtain runs the whole ACME exchange for name, a host or a wildcard.
+func (i *Issuer) obtain(ctx context.Context, name string) (engine.PlatformCert, error) {
+	domain := strings.TrimPrefix(name, "*.")
 	var out engine.PlatformCert
 	key, err := i.account(ctx)
 	if err != nil {
@@ -175,7 +255,6 @@ func (i *Issuer) Obtain(ctx context.Context, domain string) (engine.PlatformCert
 	if _, err := cl.Register(ctx, acct, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return out, fmt.Errorf("ACME account: %w", err)
 	}
-	name := "*." + domain
 	order, err := cl.AuthorizeOrder(ctx, acme.DomainIDs(name))
 	if err != nil {
 		return out, fmt.Errorf("ACME order: %w", err)

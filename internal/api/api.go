@@ -267,6 +267,8 @@ func (s *Server) Handler() http.Handler {
 
 	h("GET /api/v1/routes", s.routes)
 	h("GET /api/v1/certificates", s.certificates)
+	h("POST /api/v1/certificates", s.issueCertificate)
+	h("DELETE /api/v1/certificates/{host}", s.removeCertificate)
 	h("GET /api/v1/servers", s.servers)
 	h("GET /api/v1/servers/{id}/metrics", s.serverMetrics)
 	h("POST /api/v1/servers", s.addServer)

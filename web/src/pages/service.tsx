@@ -762,7 +762,10 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
 // ---------- domains ----------
 function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   const dns = useDNS().data;
-  const certs = useQuery({ queryKey: ["certificates"], queryFn: api.certificates, staleTime: 30_000 }).data;
+  const certs = useQuery({
+    queryKey: ["certificates"], queryFn: api.certificates, staleTime: 30_000,
+    refetchInterval: (q) => Object.values(q.state.data ?? {}).some((c) => c.state === "issuing") ? 3000 : false,
+  }).data;
   const href = useDomainHref();
   const savedHosts = new Set((s.spec?.domains ?? []).map((d) => d.host.toLowerCase()));
   const deployed = s.deployedRevision > 0;
@@ -875,11 +878,18 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
                 <StatusLine icon="lock" title="Certificate">
                   {d.https === false ? "None: served over plain HTTP." :
                     isLocalHost(host) ? "Caddy's local certificate authority (browsers will warn)." :
-                      cert ? (
+                      cert?.state === "issuing" ? <><span className="spinner" /> Getting it through the {zone?.zone ?? "domain's"} zone, about a minute…</> :
+                      cert && Date.parse(cert.notAfter) > Date.now() ? (
                         <>{cert.issuer}{cert.staging ? " (staging)" : ""} · expires {new Date(cert.notAfter).toLocaleDateString()}{" "}
                           <span className="muted">({Math.round((Date.parse(cert.notAfter) - Date.now()) / 86_400_000)} days, renewed automatically about 30 days before)</span></>
-                      ) : !isSaved || !deployed ? "Requested from Let's Encrypt once this is saved and deployed." :
-                        "Not issued yet. Let's Encrypt issues it once DNS points here and ports 80 and 443 are reachable."}
+                      ) : (
+                        <>
+                          {cert?.state === "error" ? <span style={{ color: "var(--warn)" }}>Couldn't get it through DNS: {cert.message}</span> :
+                            !isSaved || !deployed ? "Requested from Let's Encrypt once this is saved and deployed." :
+                              "Not issued yet. Let's Encrypt issues it once DNS points here and ports 80 and 443 are reachable."}
+                          {zone && <> <GetCertificate host={host} again={cert?.state === "error"} /></>}
+                        </>
+                      )}
                 </StatusLine>
                 {isSaved && deployed && (
                   <StatusLine icon="external" title="Open">
@@ -904,6 +914,30 @@ function DomainsTab({ s, e }: { s: Service; e: Edit }) {
       )}
       {ports}
     </div>
+  );
+}
+
+// GetCertificate gets a host's certificate through its connected zone, so a
+// domain that is still live elsewhere can move here without an HTTPS gap.
+function GetCertificate({ host, again }: { host: string; again: boolean }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api.issueCertificate(host);
+      await qc.invalidateQueries({ queryKey: ["certificates"] });
+    } catch (err) {
+      toast({ ...describeError(err), bad: true });
+    }
+    setBusy(false);
+  };
+  return (
+    <button type="button" className="btn sm" disabled={busy} onClick={go}
+      title="Passify proves the domain is yours with a DNS record, so this works before the domain points at this server.">
+      {again ? "Try again" : "Get certificate now"}
+    </button>
   );
 }
 

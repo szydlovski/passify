@@ -310,17 +310,26 @@ func (e *Engine) SetPlatformCertStatus(ctx context.Context, st CertStatus) {
 	_ = e.st.SetSetting(ctx, keyPlatformStatus, b)
 }
 
-// loadedCerts is what the proxy should load: the wildcard, when it still
-// matches the platform domain and hasn't expired.
+// loadedCerts is what the proxy should load: the certificates got through
+// DNS for single hosts, and the wildcard when it still matches the platform
+// domain. Expired ones are left out, so Caddy gets its own.
 func (e *Engine) loadedCerts(ctx context.Context, domain string) []proxy.PEMCert {
+	var out []proxy.PEMCert
+	if hosts, err := e.HostCerts(ctx); err == nil {
+		for _, h := range sortedKeys(hosts) {
+			if c := hosts[h]; c.valid() {
+				out = append(out, proxy.PEMCert{Cert: c.CertPEM, Key: c.KeyPEM, Names: []string{h}})
+			}
+		}
+	}
 	if domain == "" {
-		return nil
+		return out
 	}
 	c, err := e.PlatformCertificate(ctx)
 	if err != nil || c == nil || c.Domain != domain || time.Now().After(c.NotAfter) {
-		return nil
+		return out
 	}
-	return []proxy.PEMCert{{Cert: c.CertPEM, Key: c.KeyPEM, Names: []string{"*." + domain}}}
+	return append(out, proxy.PEMCert{Cert: c.CertPEM, Key: c.KeyPEM, Names: []string{"*." + domain}})
 }
 
 // RunIn runs a shell command in a service's live container (a preview's

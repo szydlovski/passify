@@ -219,7 +219,7 @@ export interface MountInfo {
   kind: "volume" | "bind"; name?: string; source: string; target: string; readOnly: boolean;
   size: number; createdAt?: string; driver?: string; usedBy: string[];
 }
-export interface Certificate { host: string; issuer: string; notBefore: string; notAfter: string; staging?: boolean }
+export interface Certificate { host: string; issuer: string; notBefore: string; notAfter: string; staging?: boolean; dns?: boolean; state?: "issuing" | "error"; message?: string }
 export interface DNSConnection { id: string; provider: string; name: string; zones: string[]; error?: string; createdAt: string }
 export interface DNSHost {
   host: string; serviceId: string; zone?: string; connection?: string;
@@ -505,6 +505,7 @@ export const api = {
   volumes: (id: string, size = false) => call<MountInfo[]>("GET", `/services/${id}/volumes${size ? "?size=1" : ""}`),
   containers: (id: string) => call<string[]>("GET", `/services/${id}/containers`),
   certificates: () => call<Record<string, Certificate>>("GET", "/certificates"),
+  issueCertificate: (host: string) => call<Certificate>("POST", "/certificates", { host }),
   renameService: (id: string, name: string) =>
     call<{ service: string; previous?: string; operation?: Operation }>("POST", `/services/${id}/rename`, { name }),
   rollback: (id: string, to: { revision?: number; deployment?: string }) => call<Operation>("POST", `/services/${id}/rollback`, to, true),
