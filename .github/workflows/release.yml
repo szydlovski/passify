@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: write # start the pages workflow after publishing
 
 jobs:
   release:
@@ -54,18 +55,20 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # One version for the server, the MCP server and the CLI.
+          X="-X main.version=$VERSION -X passify/internal/mcp.Version=$VERSION"
           mkdir -p dist
           for ARCH in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -tags embedpanel \
-              -ldflags "-s -w -X main.version=$VERSION" -o dist/passifyd-linux-$ARCH ./cmd/passifyd
+              -ldflags "-s -w $X" -o dist/passifyd-linux-$ARCH ./cmd/passifyd
             CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
-              -ldflags "-s -w" -o dist/passify-mcp-linux-$ARCH ./cmd/passify-mcp
+              -ldflags "-s -w $X" -o dist/passify-mcp-linux-$ARCH ./cmd/passify-mcp
           done
           for OS in linux darwin windows; do
             for ARCH in amd64 arm64; do
               EXT=""; [ "$OS" = windows ] && EXT=".exe"
               CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -trimpath \
-                -ldflags "-s -w" -o dist/passify-$OS-$ARCH$EXT ./cmd/passify
+                -ldflags "-s -w $X" -o dist/passify-$OS-$ARCH$EXT ./cmd/passify
             done
           done
           cp scripts/install.sh dist/install.sh
@@ -88,3 +91,15 @@ jobs:
           files: dist/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+      # Rebuild the website so its version badge shows this release. A
+      # release published with GITHUB_TOKEN doesn't start other workflows on
+      # its own, but a workflow_dispatch does. The release is out either way.
+      - name: Rebuild the website
+        continue-on-error: true
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/pages.yml/dispatches" \
+            -d '{"ref":"dev"}'

@@ -8,6 +8,7 @@ import shotProject from '../assets/shots/project.png';
 import shotService from '../assets/shots/service.png';
 import shotTraffic from '../assets/shots/traffic.png';
 import shotPhone from '../assets/shots/phone.png';
+import { version, releaseUrl } from '../version';
 
 const install = 'curl -fsSL https://github.com/szydlovski/passify/releases/latest/download/install.sh | sudo bash';
 const repo = 'https://github.com/szydlovski/passify';
@@ -82,7 +83,7 @@ function highlightJson(src: string) {
 
 	<main>
 		<section class="hero wrap">
-			<p class="eyebrow"><span class="dot"></span> Version 1.0 · self-hosted · one binary</p>
+			<p class="eyebrow"><span class="dot"></span> {version && <><a href={releaseUrl}>Version {version}</a> · </>}self-hosted · one binary</p>
 			<h1>Push to Git. <span class="grad">Get HTTPS.</span><br />On your own server.</h1>
 			<p class="lede">Passify turns a Linux box into the deploy platform you'd otherwise rent: apps and static sites from Git, real databases, previews for every pull request, and backups that get restored every week to prove they work.</p>
 			<div class="install" data-copy={install}>

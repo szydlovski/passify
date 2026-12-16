@@ -47,7 +47,7 @@ It checks the machine first (architecture, memory, disk, whether something
 else holds ports 80/443), installs Docker when missing, downloads the latest
 release's `passifyd` and checks its sha256, and sets up `passify.service`
 with a rollback unit. Running it again upgrades in place (the old binary
-stays as `passifyd.prev`). `… | sudo bash -s -- --version 1.0.0` installs a
+stays as `passifyd.prev`). `… | sudo bash -s -- --version X.Y.Z` installs a
 given release, `sudo ./install.sh ./passifyd` a binary you built,
 `PASSIFY_REPO=owner/name` a fork's releases. While the repository is
 private, add a token that can read it: `… | sudo PASSIFY_GITHUB_TOKEN=… bash`.

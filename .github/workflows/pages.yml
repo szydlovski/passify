@@ -41,6 +41,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # The landing page shows the latest published release (src/version.ts).
+      # release.yml starts this workflow after each release.
+      - name: Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)
+          test -n "$v"
+          echo "PASSIFY_VERSION=${v#v}" >> "$GITHUB_ENV"
+
       - name: Build
         run: pnpm build
         env:

@@ -17,8 +17,10 @@ import (
 	"passify/internal/secret"
 )
 
-// Version is reported to MCP clients.
-const Version = "1.4.2"
+// Version is reported to MCP clients and printed by `passify version`.
+// Release builds set it from the tag:
+// -ldflags "-X passify/internal/mcp.Version=1.4.2".
+var Version = "dev"
 
 const instructions = `Passify deploys and runs apps (Git, image or an uploaded folder), static sites, databases (Postgres, MySQL, MariaDB, MongoDB, Redis; dedicated or shared Postgres), S3 buckets, workers, cron jobs and compose stacks on Docker.
 Start with overview: it shows the Passify version (don't rely on features newer than it), every project and service, and what needs attention.

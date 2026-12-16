@@ -20,7 +20,7 @@ The installer checks the machine first (architecture, memory, disk, whether some
 
 | Option | What it does |
 |---|---|
-| `… \| sudo bash -s -- --version 1.0.0` | Installs a specific release |
+| `… \| sudo bash -s -- --version X.Y.Z` | Installs a specific release |
 | `sudo ./install.sh ./passifyd` | Installs a binary you built |
 | `sudo ./install.sh https://…/passifyd` | Installs a binary from a URL |
 | `PASSIFY_REPO=owner/name` | Uses a fork's releases |
