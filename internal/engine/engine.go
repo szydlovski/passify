@@ -118,6 +118,7 @@ type shared struct {
 
 	hostCertMu sync.Mutex // serializes changes to the stored host certificates
 	registryMu sync.Mutex // and to the stored registry logins
+	dokployMu  sync.Mutex // and to what was taken over from Dokploy
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -195,12 +196,12 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 		_ = os.Chmod(e.cfg.AdminDir, 0o700)
 	}
 	if c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{}); err == nil &&
-		(!hasHostGateway(c.Container.HostConfig) || !hasMount(c.Container.HostConfig, SitesMount) ||
+		(!publishes(c.Container.HostConfig, e.cfg.HTTPPort, e.cfg.HTTPSPort) || !hasHostGateway(c.Container.HostConfig) || !hasMount(c.Container.HostConfig, SitesMount) ||
 			hasMount(c.Container.HostConfig, proxy.AdminSocketMount) != socket) {
-		// Made by an older Passify (or the admin API moved between TCP and
-		// the socket): recreate it. Its data volume stays, so certificates
-		// are kept.
-		e.log.Info("recreating the proxy (reach passifyd, serve static sites, admin API on a private socket)")
+		// Made by an older Passify, for other ports, or with the admin API
+		// on TCP instead of the socket: recreate it. Its data volume stays,
+		// so certificates are kept.
+		e.log.Info("recreating the proxy (its ports or mounts changed)")
 		if _, err := e.docker.ContainerRemove(ctx, CaddyName, client.ContainerRemoveOptions{Force: true}); err != nil {
 			return fmt.Errorf("recreate caddy: %w", err)
 		}
@@ -421,6 +422,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
 	e.caddy.SetCertificates(e.loadedCerts(ctx, e.PlatformDomain(ctx)))
+	e.caddy.HoldCertificates(e.heldHosts(ctx))
 	if err := e.caddy.Load(ctx, routes); err != nil {
 		return nil, err
 	}
@@ -679,6 +681,19 @@ func (e *Engine) ServerInfo(ctx context.Context) (ServerInfo, error) {
 	return ServerInfo{ID: "local", Name: i.Name, OS: i.OperatingSystem, Docker: i.ServerVersion, CPUs: i.NCPU,
 		MemoryBytes: i.MemTotal, Containers: i.Containers, ContainersRunning: i.ContainersRunning, Images: i.Images, Status: "online",
 		HTTPPort: e.cfg.HTTPPort, HTTPSPort: e.cfg.HTTPSPort, GitHub: e.cfg.GitHubToken != "" || e.githubToken(ctx, "") != ""}, nil
+}
+
+// publishes reports whether the container has these TCP ports of the server.
+func publishes(hc *container.HostConfig, ports ...int) bool {
+	if hc == nil {
+		return false
+	}
+	for _, p := range ports {
+		if len(hc.PortBindings[network.MustParsePort(strconv.Itoa(p)+"/tcp")]) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func hasMount(hc *container.HostConfig, target string) bool {

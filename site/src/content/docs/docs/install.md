@@ -7,7 +7,7 @@ description: Install Passify on Ubuntu or Debian with one command, and reach the
 
 - Ubuntu or Debian, **amd64 or arm64**, with root access.
 - At least 1 GB of memory and a few GB of free disk (more for builds and images).
-- Ports **80 and 443** free for the proxy.
+- Ports **80 and 443** free for the proxy. On a server that runs Dokploy, see [Move from Dokploy](/docs/dokploy/).
 - Docker is installed for you from Docker's apt repository when it's missing.
 
 ## One line

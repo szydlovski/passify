@@ -198,6 +198,13 @@ UNIT
 fi
 
 install -d -m 0755 "$DIR/data"
+# Next to a Dokploy, its Traefik keeps ports 80 and 443 until every service
+# has moved over (docs: Move from Dokploy).
+HTTP_PORT=80 HTTPS_PORT=443 BESIDE_DOKPLOY=
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^dokploy-traefik\(\.\|$\)'; then
+  HTTP_PORT=7180 HTTPS_PORT=7143
+  [ -f "$ENV_FILE" ] || BESIDE_DOKPLOY=1
+fi
 if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<CONF
 # Passify settings. Restart after changing: systemctl restart passify
@@ -210,8 +217,8 @@ PASSIFY_DATA=$DIR/data
 # Only use 0.0.0.0 on a private network you trust: the panel controls
 # Docker, so whoever signs in to it owns this server.
 PASSIFY_LISTEN=$LISTEN_DEFAULT
-PASSIFY_HTTP_PORT=80
-PASSIFY_HTTPS_PORT=443
+PASSIFY_HTTP_PORT=$HTTP_PORT
+PASSIFY_HTTPS_PORT=$HTTPS_PORT
 # Let's Encrypt account email (not needed behind a Cloudflare Tunnel).
 #PASSIFY_ACME_EMAIL=
 CONF
@@ -272,8 +279,8 @@ done
 systemctl --no-pager --lines=0 status passify.service | head -3 || true
 # The address the default route leaves from; hostname -I can list
 # Docker's bridge (172.17.0.1) first.
-IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
-[ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}' || true)"
+[ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
 LISTEN="$(sed -n 's/^PASSIFY_LISTEN=//p' "$ENV_FILE" | tail -1)"
 echo
 echo "Passify $("$DIR/passifyd" --version) is running."
@@ -289,5 +296,9 @@ case "$LISTEN" in
     ;;
 esac
 echo "  Sign in:   sudo cat $DIR/data/api-token"
+if [ -n "$BESIDE_DOKPLOY" ]; then
+  echo "  Dokploy:   it keeps ports 80 and 443 for now; Passify's proxy is on $HTTP_PORT and"
+  echo "             $HTTPS_PORT. Move its services over in Settings → Servers & updates."
+fi
 echo "  Settings:  $ENV_FILE"
 echo "  Logs:      journalctl -u passify -f"

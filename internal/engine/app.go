@@ -70,6 +70,9 @@ func deploySteps(sp *spec.Service) []string {
 // server, carried there through the registry.
 func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
 	e = e.main
+	if err := e.checkTakeover(ctx, s.ID); err != nil {
+		return err
+	}
 	sp, err := e.resolved(ctx, s.EnvID, sp)
 	if err != nil {
 		return err
@@ -658,6 +661,9 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 }
 
 func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	if err := e.main.checkTakeover(ctx, s.ID); err != nil {
+		return err
+	}
 	if sp.Kind == spec.KindCompose {
 		return e.composeCmd(ctx, rep, s, "start")
 	}

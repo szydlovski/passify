@@ -70,4 +70,6 @@ Pick the database on the service's **Backups** tab and it is dumped on schedule 
 
 ## Upgrades
 
+An image that behaves like the official one can take its place, with its tag: `"image": "timescale/timescaledb:2.17.2-pg17"` or `"image": "pgvector/pgvector:pg17"`. Set `version` to the engine's version too.
+
 Changing `version` redeploys with the new image on the same volume. Minor versions are safe; a major Postgres upgrade needs a dump and restore: back up, create a new database service with the new version, restore into it, and point your apps at it.

@@ -288,6 +288,10 @@ type DB struct {
 	Database string `json:"database,omitempty"` // default: service name (not for redis)
 	User     string `json:"user,omitempty"`     // default "postgres", else "root"; not for redis
 	Password string `json:"password,omitempty"` // generated on create if empty
+	// CustomImage runs a drop-in image of the engine instead of the official
+	// one, with its tag: timescale/timescaledb:2.17.2-pg17,
+	// pgvector/pgvector:pg17. Version then only says which version it is.
+	CustomImage string `json:"image,omitempty"`
 	// Databases are extra databases on the same server, each with its own
 	// owner. Passify creates them (and their users) on every deploy if they
 	// are missing, and keeps the passwords in step. Not for redis.
@@ -357,8 +361,12 @@ func (s *Service) Upgrade() {
 	}
 }
 
-// Image is the official image for the engine and version.
+// Image is what the server runs: CustomImage, or the official image for
+// the engine and version.
 func (d *DB) Image() string {
+	if d.CustomImage != "" {
+		return d.CustomImage
+	}
 	switch d.Engine {
 	case EngineMySQL:
 		return "mysql:" + d.Version
@@ -481,6 +489,7 @@ var (
 	aliasRe   = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?$`)
 	dockerRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,254}$`)
 	composeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,99}$`)
+	imageRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}$`)
 	fileMode  = regexp.MustCompile(`^0?[0-7]{3}$`)
 	headerRe  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	bucketRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
@@ -674,6 +683,10 @@ func (s *Service) Validate() error {
 			add("database: engine must be one of %s", strings.Join(Engines, ", "))
 		case !s.Database.HasDatabases() && len(s.Database.Databases) > 0:
 			add("database: redis has no extra databases")
+		case s.Database.CustomImage != "" && !imageRe.MatchString(s.Database.CustomImage):
+			add("database.image: %q is not an image reference", s.Database.CustomImage)
+		case s.Database.CustomImage != "" && s.Database.Shared:
+			add("database.shared: the shared server has one image; use a dedicated database for another")
 		}
 		if len(s.Domains) > 0 {
 			add("database: databases cannot have public domains")

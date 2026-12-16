@@ -81,6 +81,7 @@ export default defineConfig({
 					{ label: 'Metrics, traffic and logs', slug: 'docs/observability' },
 					{ label: 'Alerts and notifications', slug: 'docs/alerts' },
 					{ label: 'More servers', slug: 'docs/multi-server' },
+					{ label: 'Move from Dokploy', slug: 'docs/dokploy' },
 					{ label: 'Updates', slug: 'docs/updates' },
 					{ label: 'Sign-in and security', slug: 'docs/security' },
 					{ label: 'Appearance', slug: 'docs/appearance' },

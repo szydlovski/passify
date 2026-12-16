@@ -90,6 +90,12 @@ Everyday:
   tokens create <name> <service>…
                              a token that can only deploy these services
   tokens remove <name or id>
+  dokploy                    what Dokploy runs on this server, and where
+  dokploy show <name>        one of them, with what to know before moving it
+  dokploy import <name> <project.environment.service>
+                             make a service from it; nothing that runs changes
+  dokploy takeover <name>    run it here instead, with the same image and data
+  dokploy giveback <name>    let Dokploy run it again
   vars <project>             variables per environment (values never shown)
   vars set <project> <env> NAME=value…
   vars unset <project> <env> NAME…
@@ -243,6 +249,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdRegistries(ctx, c, rest)
 	case "tokens":
 		return a.cmdTokens(ctx, c, rest)
+	case "dokploy":
+		return a.cmdDokploy(ctx, c, rest)
 	case "vars":
 		return a.cmdVars(ctx, c, rest)
 	case "link":

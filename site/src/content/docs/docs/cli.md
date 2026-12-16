@@ -36,6 +36,7 @@ passify domains remove acme.production.web www.acme.com
 passify traffic acme.production.web
 passify jobs acme.production.api    # cron jobs; jobs run <service> <job>
 passify drill run                   # a restore drill now
+passify dokploy                         # what Dokploy runs on this server, and how far the move is
 passify registries add ghcr.io --username you < token.txt   # a private registry's login
 passify tokens create "GitHub Actions" acme.production.api   # a token that can only deploy this
 passify machines                    # servers

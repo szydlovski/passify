@@ -11,6 +11,7 @@ import { Domains } from "./domains";
 import { Agents } from "./agents";
 import { LogHistoryCard } from "../logHistory";
 import { RegistriesCard } from "../registries";
+import { DokployCard } from "../dokploy";
 import { DeployTokensCard } from "../deployTokens";
 import { PlatformDomainCard } from "../platform";
 import { AppearanceSection } from "../appearanceSettings";
@@ -87,6 +88,7 @@ export function Settings() {
     alerts: <NotificationsSection />,
     servers: <>
       <ServersSettings />
+      <DokployCard />
       <SharedPostgresCard />
     </>,
   };
