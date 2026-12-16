@@ -199,7 +199,7 @@ func TestFileCantReachExistingThings(t *testing.T) {
 	src := Source{Repo: "a/b", Branch: "main"}
 	for raw, want := range map[string]string{
 		`{"image":"x","volumes":[{"external":"other_data","target":"/d"}]}`: "existing volume",
-		`{"image":"x","networks":["dokploy-network"]}`:                      "networks",
+		`{"image":"x","networks":["other-network"]}`:                        "networks",
 		`{"compose":{"path":"c.yml","project":"other"}}`:                    "compose.project",
 	} {
 		if _, _, err := Overlay(nil, json.RawMessage(raw), src, nil); err == nil || !strings.Contains(err.Error(), want) {

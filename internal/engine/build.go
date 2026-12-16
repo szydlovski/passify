@@ -41,7 +41,7 @@ func (e *Engine) githubToken(ctx context.Context, owner string) string {
 // gitEnv authenticates GitHub over HTTPS through env-only git config, so
 // the token never appears in a process list or in .git/config.
 func (e *Engine) gitEnv(ctx context.Context, url string) []string {
-	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	env := []string{"GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"} // no login windows either
 	if !strings.HasPrefix(url, "https://github.com/") {
 		return env
 	}

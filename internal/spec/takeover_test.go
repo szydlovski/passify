@@ -24,7 +24,7 @@ func TestValidateExistingVolumesAndNetworks(t *testing.T) {
 		{"external as a path", app(func(s *Service) { s.Volumes = []Volume{{External: "/etc", Target: "/data"}} }), "not a Docker volume name"},
 		{"aliases", app(func(s *Service) { s.Aliases = []string{"shop-api-k3x9", "api.internal"} }), ""},
 		{"bad alias", app(func(s *Service) { s.Aliases = []string{"a b"} }), "not a host name"},
-		{"networks", app(func(s *Service) { s.Networks = []string{"dokploy-network"} }), ""},
+		{"networks", app(func(s *Service) { s.Networks = []string{"other-network"} }), ""},
 		{"host network", app(func(s *Service) { s.Networks = []string{"host"} }), "can't be joined"},
 		{"another environment", app(func(s *Service) { s.Networks = []string{"pfy-env_2"} }), "can't be joined"},
 		{"compose project", stack("shop-ab12cd"), ""},

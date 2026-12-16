@@ -163,7 +163,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := x.ensureNetwork(ctx, envNetwork(s.EnvID)); err != nil {
 		return err
 	}
-	// The stack reads .env next to its compose file, as with Dokploy.
+	// The stack reads .env next to its compose file.
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}

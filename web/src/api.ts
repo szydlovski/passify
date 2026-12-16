@@ -257,22 +257,6 @@ export interface AuthorizeRequest {
 }
 
 export interface DeployToken { id: string; name: string; services: string[]; names: string[]; createdAt: string; createdBy?: string; lastUsed?: string }
-// DokployItem: something Dokploy runs on this server.
-export interface DokployItem {
-  name: string;
-  kind: "app" | "database" | "compose";
-  suggested: string;
-  running: boolean;
-  domains?: string[];
-  volumes?: string[];
-  databases?: string[];
-  restart?: boolean;
-  state: "dokploy" | "imported" | "passify";
-  serviceId?: string;
-  service?: string;
-  warnings?: string[];
-  blocked?: string;
-}
 export interface Registry { host: string; username: string; createdAt: string }
 export interface ViewerToken { exists: boolean; createdAt?: string }
 
@@ -387,11 +371,6 @@ export const api = {
   deployTokens: () => call<DeployToken[]>("GET", "/deploy-tokens"),
   createDeployToken: (body: { name: string; services: string[] }) => call<DeployToken & { token: string }>("POST", "/deploy-tokens", body),
   removeDeployToken: (id: string) => call<void>("DELETE", `/deploy-tokens/${id}`),
-  dokploy: () => call<{ items: DokployItem[] }>("GET", "/dokploy"),
-  dokployImport: (name: string, body: { project: string; environment: string; name: string }) =>
-    call<{ service: Service; warnings?: string[] }>("POST", `/dokploy/${encodeURIComponent(name)}/import`, body),
-  dokployTakeOver: (name: string) => call<Operation>("POST", `/dokploy/${encodeURIComponent(name)}/takeover`, {}, true),
-  dokployGiveBack: (name: string) => call<Operation>("POST", `/dokploy/${encodeURIComponent(name)}/giveback`, {}, true),
   registries: () => call<Registry[]>("GET", "/registries"),
   setRegistry: (host: string, body: { username: string; password: string }) => call<Registry[]>("PUT", `/registries/${encodeURIComponent(host)}`, body),
   removeRegistry: (host: string) => call<void>("DELETE", `/registries/${encodeURIComponent(host)}`),

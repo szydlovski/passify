@@ -7,7 +7,7 @@ description: Install Passify on Ubuntu or Debian with one command, and reach the
 
 - Ubuntu or Debian, **amd64 or arm64**, with root access.
 - At least 1 GB of memory and a few GB of free disk (more for builds and images).
-- Ports **80 and 443** free for the proxy. On a server that runs Dokploy, see [Move from Dokploy](/docs/dokploy/).
+- Ports **80 and 443** free for the proxy.
 - Docker is installed for you from Docker's apt repository when it's missing.
 
 ## One line
@@ -23,6 +23,7 @@ The installer checks the machine first (architecture, memory, disk, whether some
 | `… \| sudo bash -s -- --version X.Y.Z` | Installs a specific release |
 | `sudo ./install.sh ./passifyd` | Installs a binary you built |
 | `sudo ./install.sh https://…/passifyd` | Installs a binary from a URL |
+| `PASSIFY_HTTP_PORT=8080 PASSIFY_HTTPS_PORT=8443` | Puts the proxy on other ports, next to a web server that keeps 80 and 443 for now. Change them later in `/etc/passify/passify.env` and restart Passify |
 | `PASSIFY_REPO=owner/name` | Uses a fork's releases |
 | `PASSIFY_GITHUB_TOKEN=…` | A token that can read the repository, while it's private |
 

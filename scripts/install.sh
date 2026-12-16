@@ -77,6 +77,19 @@ if [ -z "$AGENT" ] && command -v ss >/dev/null 2>&1; then
     echo "  Stop it (or set PASSIFY_HTTP_PORT/PASSIFY_HTTPS_PORT in $ENV_FILE) and restart passify." >&2
   fi
 fi
+# Ports for a new install: PASSIFY_HTTP_PORT=8080 PASSIFY_HTTPS_PORT=8443
+# puts Passify next to a proxy that keeps 80 and 443 for now.
+HTTP_PORT="${PASSIFY_HTTP_PORT:-80}" HTTPS_PORT="${PASSIFY_HTTPS_PORT:-443}"
+if [ -z "$AGENT" ] && [ ! -f "$ENV_FILE" ] && command -v docker >/dev/null 2>&1; then
+  for p in "$HTTP_PORT" "$HTTPS_PORT"; do
+    TAKEN="$(docker ps --filter "publish=$p" --format '{{.Names}}' 2>/dev/null | grep -v '^passify-caddy$' | head -1 || true)"
+    if [ -n "$TAKEN" ]; then
+      echo "The container $TAKEN already has port $p, which Passify's proxy needs." >&2
+      echo "Stop it, or install next to it on other ports by setting PASSIFY_HTTP_PORT and PASSIFY_HTTPS_PORT." >&2
+      exit 1
+    fi
+  done
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "▸ Installing Docker Engine"
@@ -198,13 +211,6 @@ UNIT
 fi
 
 install -d -m 0755 "$DIR/data"
-# Next to a Dokploy, its Traefik keeps ports 80 and 443 until every service
-# has moved over (docs: Move from Dokploy).
-HTTP_PORT=80 HTTPS_PORT=443 BESIDE_DOKPLOY=
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^dokploy-traefik\(\.\|$\)'; then
-  HTTP_PORT=7180 HTTPS_PORT=7143
-  [ -f "$ENV_FILE" ] || BESIDE_DOKPLOY=1
-fi
 if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<CONF
 # Passify settings. Restart after changing: systemctl restart passify
@@ -296,9 +302,5 @@ case "$LISTEN" in
     ;;
 esac
 echo "  Sign in:   sudo cat $DIR/data/api-token"
-if [ -n "$BESIDE_DOKPLOY" ]; then
-  echo "  Dokploy:   it keeps ports 80 and 443 for now; Passify's proxy is on $HTTP_PORT and"
-  echo "             $HTTPS_PORT. Move its services over in Settings → Servers & updates."
-fi
 echo "  Settings:  $ENV_FILE"
 echo "  Logs:      journalctl -u passify -f"

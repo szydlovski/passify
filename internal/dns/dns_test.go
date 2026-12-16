@@ -117,7 +117,7 @@ func newManager(t *testing.T) (*Manager, *fakeCF) {
 	t.Cleanup(func() { st.Close() })
 	cf := &fakeCF{token: "cf-token", zones: []Zone{{ID: "z1", Name: "pipeville.dev", Status: "active"}, {ID: "z2", Name: "dev.pipeville.dev", Status: "active"}},
 		records: map[string][]Record{
-			// Production, made by hand or by Dokploy: Passify must not touch it.
+			// Production, made by hand or another tool: Passify must not touch it.
 			"z1": {{ID: "prod1", Type: "A", Name: "id.pipeville.dev", Content: "203.0.113.9"}},
 		}}
 	srv := httptest.NewServer(cf)

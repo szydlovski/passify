@@ -152,7 +152,7 @@ func TestGitEnvAuthenticatesGitHubOnly(t *testing.T) {
 		t.Errorf("personal token fallback: %q", got)
 	}
 	env := e.gitEnv(ctx, "https://gitlab.com/acme/web.git")
-	if !slices.Equal(env, []string{"GIT_TERMINAL_PROMPT=0"}) {
+	if !slices.Equal(env, []string{"GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"}) {
 		t.Errorf("a token went to another host: %v", env)
 	}
 	e.cfg.GitHubToken = ""

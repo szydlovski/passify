@@ -87,23 +87,3 @@ func TestAdminIsASocketByDefault(t *testing.T) {
 		t.Fatal("PASSIFY_CADDY_ADMIN must keep the TCP listener")
 	}
 }
-
-func TestHeldHostsGetNoCertificate(t *testing.T) {
-	c := New(Config{HTTPPort: 8080, HTTPSPort: 8443})
-	routes := []Route{{Host: "old.example.com", Upstream: "a:80", TLS: true}, {Host: "new.example.com", Upstream: "b:80", TLS: true}}
-	render := func() string {
-		b, err := json.Marshal(c.Render(routes))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
-	c.HoldCertificates([]string{"old.example.com"})
-	if s := render(); !strings.Contains(s, `"skip_certificates":["old.example.com"]`) {
-		t.Errorf("a held host gets a certificate: %s", s)
-	}
-	c.HoldCertificates(nil)
-	if s := render(); strings.Contains(s, "skip_certificates") {
-		t.Errorf("still held: %s", s)
-	}
-}

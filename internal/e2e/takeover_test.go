@@ -71,6 +71,18 @@ func TestE2ETakeOver(t *testing.T) {
 		t.Fatalf("the old data through the old name: %q %v", out, err)
 	}
 
+	// Stopped, it doesn't start next to the old database either.
+	d.call("POST", "/api/v1/services/"+db.Service.ID+"/stop", nil, &op)
+	d.wait(op, "succeeded")
+	docker(t, "start", "e2e-old-db")
+	d.call("POST", "/api/v1/services/"+db.Service.ID+"/start", nil, &op)
+	if op := d.wait(op, "failed"); !strings.Contains(op.Error, "in use by e2e-old-db") {
+		t.Fatalf("started next to the old database: %q", op.Error)
+	}
+	docker(t, "stop", "e2e-old-db")
+	d.call("POST", "/api/v1/services/"+db.Service.ID+"/start", nil, &op)
+	d.wait(op, "succeeded")
+
 	// Purging the service keeps a volume it didn't make.
 	d.call("DELETE", "/api/v1/services/"+db.Service.ID+"?purge=1", nil, &op)
 	d.wait(op, "succeeded")

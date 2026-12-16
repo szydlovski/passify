@@ -118,7 +118,6 @@ type shared struct {
 
 	hostCertMu sync.Mutex // serializes changes to the stored host certificates
 	registryMu sync.Mutex // and to the stored registry logins
-	dokployMu  sync.Mutex // and to what was taken over from Dokploy
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -422,7 +421,6 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
 	e.caddy.SetCertificates(e.loadedCerts(ctx, e.PlatformDomain(ctx)))
-	e.caddy.HoldCertificates(e.heldHosts(ctx))
 	if err := e.caddy.Load(ctx, routes); err != nil {
 		return nil, err
 	}

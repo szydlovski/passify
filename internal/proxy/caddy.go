@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,7 +85,6 @@ type Caddy struct {
 	client *http.Client
 
 	mu      sync.Mutex
-	held    []string // hosts Caddy gets no certificate for by itself (yet)
 	trusted []string // CIDRs whose X-Forwarded-For Caddy keeps (cloudflared)
 	certs   []PEMCert
 }
@@ -96,14 +94,6 @@ type Caddy struct {
 func (c *Caddy) SetCertificates(certs []PEMCert) {
 	c.mu.Lock()
 	c.certs = append([]PEMCert(nil), certs...)
-	c.mu.Unlock()
-}
-
-// HoldCertificates names hosts whose HTTPS is someone else's job for now:
-// Caddy routes them, but doesn't ask for certificates.
-func (c *Caddy) HoldCertificates(hosts []string) {
-	c.mu.Lock()
-	c.held = append([]string(nil), hosts...)
 	c.mu.Unlock()
 }
 
@@ -225,7 +215,6 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	plain := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)}
 	c.mu.Lock()
 	certs := append([]PEMCert(nil), c.certs...)
-	held := c.held
 	if len(c.trusted) > 0 {
 		// Tunnel traffic arrives from cloudflared over plain HTTP: keep the
 		// visitor's address it forwards, so upstreams see who connected.
@@ -243,11 +232,6 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		seen := map[string]bool{}
 		for _, r := range rs {
 			if !r.TLS || seen[r.Host] {
-				continue
-			}
-			if slices.Contains(held, r.Host) {
-				skip = append(skip, r.Host)
-				seen[r.Host] = true
 				continue
 			}
 			for _, ct := range certs {
