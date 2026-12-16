@@ -225,6 +225,12 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		if json.Unmarshal(c, &fc) == nil && fc.Host {
 			return nil, nil, errors.New("compose.host can't come from a stack file: allow host access on the service in the panel")
 		}
+		if fc.Project != "" {
+			return nil, nil, errors.New("compose.project can't come from a stack file: it could name another project's stack; set it on the service with the API or CLI")
+		}
+	}
+	if n, ok := file["networks"]; ok && string(n) != "null" && string(n) != "[]" {
+		return nil, nil, errors.New("networks can't come from a stack file: set them on the service with the API or CLI")
 	}
 	// Image and Git exclude each other: whichever the file names wins.
 	if _, ok := file["image"]; ok {
@@ -263,6 +269,9 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 		sp.Volumes = keepHostMounts(cur.Volumes, sp.Volumes)
 		if cur.Compose != nil && cur.Compose.Host && sp.Compose != nil {
 			sp.Compose.Host = true // set in the panel; the file can't change it
+		}
+		if cur.Compose != nil && sp.Compose != nil {
+			sp.Compose.Project = cur.Compose.Project // likewise
 		}
 	}
 	if sp.Kind == "" {
@@ -331,6 +340,9 @@ func noHostMounts(raw json.RawMessage) error {
 		if v.Source != "" {
 			return fmt.Errorf("volumes[%d]: a stack file can't mount a host path (%s); add it to the service in the panel", i, v.Source)
 		}
+		if v.External != "" {
+			return fmt.Errorf("volumes[%d]: a stack file can't use an existing volume (%s), which may be another service's; set it on the service with the API or CLI", i, v.External)
+		}
 	}
 	return nil
 }
@@ -343,7 +355,15 @@ func keepHostMounts(cur, next []spec.Volume) []spec.Volume {
 		taken[v.Target] = true
 	}
 	for _, v := range cur {
-		if v.Source != "" && !taken[v.Target] && !slices.Contains(next, v) {
+		if v.Source == "" && v.External == "" || slices.Contains(next, v) {
+			continue
+		}
+		if !taken[v.Target] {
+			next = append(next, v)
+		} else if v.External != "" {
+			// The file names the volume at this path as its own: the data is
+			// in the existing one.
+			next = slices.DeleteFunc(next, func(n spec.Volume) bool { return n.Target == v.Target })
 			next = append(next, v)
 		}
 	}
@@ -522,6 +542,10 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 		}
 		var vols []spec.Volume
 		for _, v := range sp.Volumes {
+			if v.External != "" {
+				notes = append(notes, fmt.Sprintf("%s: the existing volume %s stays in Passify", n.Name, v.External))
+				continue
+			}
 			if v.Source != "" {
 				// A file can't carry host mounts (see noHostMounts).
 				notes = append(notes, fmt.Sprintf("%s: the host mount %s stays in Passify", n.Name, v.Source))
@@ -530,6 +554,13 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 			vols = append(vols, v)
 		}
 		sp.Volumes = vols
+		if len(sp.Networks) > 0 {
+			notes = append(notes, fmt.Sprintf("%s: the networks %s stay in Passify", n.Name, strings.Join(sp.Networks, ", ")))
+			sp.Networks = nil
+		}
+		if sp.Compose != nil {
+			sp.Compose.Project = ""
+		}
 		for i := range sp.Ports {
 			// Server ports belong to this server; another picks its own.
 			sp.Ports[i].Public, sp.Ports[i].Public6 = 0, 0

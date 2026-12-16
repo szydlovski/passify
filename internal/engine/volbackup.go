@@ -40,6 +40,11 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 			return out, nil
 		}
 		out["data"] = volumeName(s.ID, "data")
+		for _, v := range s.Spec.Volumes {
+			if v.External != "" && v.Target == s.Spec.Database.DataDir() {
+				out["data"] = v.External
+			}
+		}
 		return out, nil
 	case spec.KindCompose:
 		x, err := e.at(ctx, s.ID)
@@ -62,7 +67,9 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 		return out, nil
 	}
 	for _, v := range s.Spec.Volumes {
-		if v.Name != "" {
+		if v.External != "" {
+			out[v.External] = v.External
+		} else if v.Name != "" {
 			out[v.Name] = volumeName(s.ID, v.Name)
 		}
 	}

@@ -48,7 +48,9 @@ With `autoDeploy` on and the GitHub App installed, a push to the branch deploys.
 | `env` | Variables. Sealed at rest; can [reference](/docs/variables/#references) other services |
 | `command` | Overrides the image's command, as a list |
 | `domains` | Hosts and paths the proxy routes here, see [Domains](/docs/domains/) |
-| `volumes` | Named volumes (`{"name": "uploads", "target": "/app/uploads"}`) or host bind mounts (`source`) |
+| `volumes` | Named volumes (`{"name": "uploads", "target": "/app/uploads"}`) host bind mounts (`source`) or existing Docker volumes (`external`), see [Existing volumes and networks](#existing-volumes-and-networks) |
+| `aliases` | Extra names the service answers to inside its environment |
+| `networks` | Existing Docker networks the containers join as well |
 | `files` | Files written into the container, e.g. a config file. `secret` hides the content in the panel |
 | `health` | `path`, `port`, `timeout` and `stableFor` for the health check |
 | `stopGrace` | Seconds the old container gets to finish requests (default 10) |
@@ -58,6 +60,22 @@ With `autoDeploy` on and the GitHub App installed, a push to the branch deploys.
 | `server` | Which [server](/docs/multi-server/) runs it |
 
 An app with no domain is a **worker**: it runs, restarts on failure and has logs and metrics, but takes no HTTP traffic.
+
+## Existing volumes and networks
+
+A service can use what was on the server before it, for example when it moves to Passify from another tool:
+
+```json
+"volumes": [{ "external": "shop-db-data", "target": "/var/lib/postgresql/data" }],
+"networks": ["old-network"],
+"aliases": ["shop-db-x1y2z3"]
+```
+
+- `external` mounts a Docker volume under its own name. Nothing is copied, and Passify never deletes it, not even when the service is deleted with its data. A deploy is refused while another container still writes to the volume.
+- `networks` joins existing Docker networks, so containers Passify doesn't run can reach the service, and it them.
+- `aliases` are extra host names, so connection strings with an old name keep working.
+
+A [compose stack](/docs/services/compose/) has `compose.project` for the same purpose. These can't come from a [stack file](/docs/stack-file/), and copies of the environment (previews included) get fresh volumes instead.
 
 ## Graceful shutdown
 

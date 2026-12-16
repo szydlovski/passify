@@ -11,7 +11,7 @@ func TestValidateReportsEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error")
 	}
-	for _, want := range []string{"exactly one of image or git", "not a host name", "port must be", "absolute path", "name or source"} {
+	for _, want := range []string{"exactly one of image or git", "not a host name", "port must be", "absolute path", "name, source or external"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}

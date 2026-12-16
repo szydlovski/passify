@@ -372,9 +372,30 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 	return nil
 }
 
+// copiedVolume names the fresh volume a copy gets in place of an existing
+// one: "data" for a database's, else the old name in lowercase.
+func copiedVolume(sp *spec.Service, v spec.Volume) string {
+	if sp.Kind == spec.KindDatabase || sp.Kind == spec.KindBucket {
+		return "data"
+	}
+	return strings.ToLower(v.External)
+}
+
 // previewSpec is a base service's spec as a preview runs it.
 func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, prepare func(store.Service, *spec.Service), omitSecrets bool, overrides map[string]string) *spec.Service {
 	sp := copySpec(b.Spec)
+	// A copy starts with volumes of its own: what the base took over from
+	// elsewhere on the server (volumes, networks, a compose project) is the
+	// base's alone, and two databases on one volume would destroy it.
+	for i, v := range sp.Volumes {
+		if v.External != "" {
+			sp.Volumes[i].Name, sp.Volumes[i].External = copiedVolume(sp, v), ""
+		}
+	}
+	sp.Networks = nil
+	if sp.Compose != nil {
+		sp.Compose.Project = ""
+	}
 	if pv != nil {
 		// A pull request's code never gets the base's host mounts (the
 		// Docker socket would be root on the server).

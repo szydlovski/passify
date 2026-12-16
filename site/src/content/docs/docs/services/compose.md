@@ -36,3 +36,7 @@ A stack that runs an official `postgres`, `mysql`, `mariadb` or `mongo` image sh
 :::note
 Stacks can run on another server too: see [More servers](/docs/multi-server/).
 :::
+
+## Taking over a running stack
+
+`compose.project` sets the compose project name. Give it the name of a stack that already runs on the server (`docker compose ls` lists them) and the first deploy replaces its containers in place and keeps its volumes. The name can't change after the first deploy, and a [stack file](/docs/stack-file/) can't set it.

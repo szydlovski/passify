@@ -22,7 +22,14 @@ import (
 	"passify/internal/store"
 )
 
-func composeProject(s store.Service) string { return slug(s.Project, s.Environment, s.Name) }
+// composeProject is the compose project a stack runs under: the one its
+// spec names (a stack taken over under its old name), or its own.
+func composeProject(s store.Service) string {
+	if s.Spec != nil && s.Spec.Compose != nil && s.Spec.Compose.Project != "" {
+		return s.Spec.Compose.Project
+	}
+	return slug(s.Project, s.Environment, s.Name)
+}
 
 // StackAliases are the names other services of the environment use for one
 // service of a compose stack: always "<stack>-<service>", and plain
@@ -103,6 +110,17 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 }
 
 func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+	if s.DeployedRevision > 0 {
+		// Under another project name this would be a second stack, and the
+		// running one would be left behind.
+		if was, err := e.st.Spec(ctx, s.ID, s.DeployedRevision); err == nil && was.Compose != nil {
+			s.Spec = was
+			old := composeProject(s)
+			if s.Spec = sp; composeProject(s) != old {
+				return fmt.Errorf("the stack runs as compose project %s: compose.project can't change once it is deployed", old)
+			}
+		}
+	}
 	s.Spec = sp
 	target, err := e.ServerID(ctx, sp.Server)
 	if err != nil {

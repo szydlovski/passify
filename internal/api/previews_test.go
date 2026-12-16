@@ -88,3 +88,23 @@ func TestPreviewPassword(t *testing.T) {
 		t.Fatal("no password set must refuse")
 	}
 }
+
+// A copy of an environment never shares what its base took over: two
+// databases on one volume would destroy it.
+func TestCopiesGetTheirOwnVolumes(t *testing.T) {
+	db := store.Service{Name: "db", Spec: &spec.Service{Kind: spec.KindDatabase, Database: &spec.DB{Engine: "postgres", Version: "17"},
+		Networks: []string{"old-net"}, Volumes: []spec.Volume{{External: "Old_PG", Target: "/var/lib/postgresql/data"}}}}
+	for _, pv := range []*store.Preview{nil, {Number: 7}} {
+		sp := previewSpec(db, nil, pv, nil, false, nil)
+		if len(sp.Volumes) != 1 || sp.Volumes[0].External != "" || sp.Volumes[0].Name != "data" || sp.Networks != nil {
+			t.Errorf("preview %v: volumes %+v networks %v", pv != nil, sp.Volumes, sp.Networks)
+		}
+	}
+	stack := store.Service{Name: "st", Spec: &spec.Service{Kind: spec.KindCompose, Compose: &spec.Compose{Path: "c.yml", Project: "old-ab12"}}}
+	if sp := previewSpec(stack, nil, nil, nil, false, nil); sp.Compose.Project != "" {
+		t.Error("a copy kept the base's compose project: it would replace its containers")
+	}
+	if db.Spec.Volumes[0].External != "Old_PG" || stack.Spec.Compose.Project != "old-ab12" {
+		t.Error("the base spec was changed")
+	}
+}

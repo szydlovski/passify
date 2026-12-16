@@ -101,6 +101,18 @@ type Service struct {
 	// AutoDeploy redeploys on a push to Git.Branch that touches WatchPaths.
 	AutoDeploy bool `json:"autoDeploy,omitempty"`
 
+	// Aliases are extra names the service answers to inside its
+	// environment (and on Networks), next to its own name: the old host
+	// name of a service taken over from elsewhere, say. Not for compose
+	// stacks, which name theirs in the compose file.
+	Aliases []string `json:"aliases,omitempty"`
+	// Networks are existing Docker networks the containers join besides
+	// their environment's, by name: how a service reaches, and is reached
+	// by, containers Passify doesn't run. Whoever is on them can talk to
+	// the service, so like host mounts they are only set in the panel or
+	// the API, never by a stack file or preview.
+	Networks []string `json:"networks,omitempty"`
+
 	// Server is the server the service runs on, by name (Servers in the
 	// panel); empty: the main server. Apps, workers, databases and
 	// buckets can run on any server; Compose stacks and static sites run
@@ -260,6 +272,11 @@ type Compose struct {
 	// Whoever can change the file is then root on the server, so it is
 	// only set in the panel or the API, never by a stack file or preview.
 	Host bool `json:"host,omitempty"`
+	// Project is the compose project name the stack runs under; empty:
+	// <project>-<environment>-<service>. Naming the project of a stack that
+	// already runs here takes it over with its volumes: the containers are
+	// replaced in place. Only set in the panel or the API, like Host.
+	Project string `json:"project,omitempty"`
 }
 
 // DB is a database server. Every engine has a version and an admin
@@ -417,8 +434,11 @@ type File struct {
 }
 
 type Volume struct {
-	Name     string `json:"name,omitempty"`   // named volume, owned by Passify
-	Source   string `json:"source,omitempty"` // host path, for bind mounts
+	Name   string `json:"name,omitempty"`   // named volume, owned by Passify
+	Source string `json:"source,omitempty"` // host path, for bind mounts
+	// External is an existing Docker volume, used as it is under its own
+	// name. Passify never deletes it. Only set in the panel or the API.
+	External string `json:"external,omitempty"`
 	Target   string `json:"target"`
 	ReadOnly bool   `json:"readOnly,omitempty"`
 }
@@ -454,12 +474,17 @@ type Health struct {
 }
 
 var (
-	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	pgIdent  = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
-	fileMode = regexp.MustCompile(`^0?[0-7]{3}$`)
-	headerRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
-	bucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	hostRe   = regexp.MustCompile(`^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$`)
+	nameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	pgIdent = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	// aliasRe is a host name a container may answer to; dockerRe a Docker
+	// volume or network name; composeRe a compose project name.
+	aliasRe   = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?$`)
+	dockerRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,254}$`)
+	composeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,99}$`)
+	fileMode  = regexp.MustCompile(`^0?[0-7]{3}$`)
+	headerRe  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	bucketRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	hostRe    = regexp.MustCompile(`^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$`)
 )
 
 // ValidName reports whether s can be used as a project, environment or service name.
@@ -857,9 +882,41 @@ func (s *Service) Validate() error {
 		if v.Target == "" || !strings.HasPrefix(v.Target, "/") {
 			add("volumes[%d]: target must be an absolute path", i)
 		}
-		if (v.Name == "") == (v.Source == "") {
-			add("volumes[%d]: set exactly one of name or source", i)
+		set := 0
+		for _, x := range []string{v.Name, v.Source, v.External} {
+			if x != "" {
+				set++
+			}
 		}
+		if set != 1 {
+			add("volumes[%d]: set exactly one of name, source or external", i)
+		}
+		if v.External != "" && !dockerRe.MatchString(v.External) {
+			add("volumes[%d]: external: %q is not a Docker volume name", i, v.External)
+		}
+	}
+	container := (s.Kind == KindApp || s.Kind == KindDatabase || s.Kind == KindBucket) && !s.IsShared()
+	if !container && len(s.Aliases) > 0 {
+		add("aliases: only services with a container of their own have aliases; a compose stack names its own in the compose file")
+	}
+	if !container && len(s.Networks) > 0 {
+		add("networks: only services with a container of their own join networks; a compose stack joins them in the compose file")
+	}
+	for i, a := range s.Aliases {
+		if !aliasRe.MatchString(a) {
+			add("aliases[%d]: %q is not a host name", i, a)
+		}
+	}
+	for i, n := range s.Networks {
+		switch {
+		case !dockerRe.MatchString(n):
+			add("networks[%d]: %q is not a Docker network name", i, n)
+		case slices.Contains([]string{"host", "none", "bridge", "passify"}, n) || strings.HasPrefix(n, "pfy-"):
+			add("networks[%d]: %s can't be joined: it is Docker's own or belongs to Passify", i, n)
+		}
+	}
+	if s.Compose != nil && s.Compose.Project != "" && !composeRe.MatchString(s.Compose.Project) {
+		add("compose.project: lowercase letters, digits, - and _")
 	}
 	return errors.Join(errs...)
 }

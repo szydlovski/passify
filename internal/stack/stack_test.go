@@ -192,3 +192,37 @@ func TestFileCantAllowComposeHostAccess(t *testing.T) {
 		t.Fatalf("compose = %+v: the panel's choice must survive the file", sp.Compose)
 	}
 }
+
+// A stack file comes from a repository: it can't reach volumes, networks or
+// compose projects that were on the server before it.
+func TestFileCantReachExistingThings(t *testing.T) {
+	src := Source{Repo: "a/b", Branch: "main"}
+	for raw, want := range map[string]string{
+		`{"image":"x","volumes":[{"external":"other_data","target":"/d"}]}`: "existing volume",
+		`{"image":"x","networks":["dokploy-network"]}`:                      "networks",
+		`{"compose":{"path":"c.yml","project":"other"}}`:                    "compose.project",
+	} {
+		if _, _, err := Overlay(nil, json.RawMessage(raw), src, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want a refusal naming %s", raw, err, want)
+		}
+	}
+	// What was set on the service survives the file, also where the file
+	// names a volume of its own at the same path: the data is in the old one.
+	cur := &spec.Service{Kind: spec.KindApp, Image: "x", Networks: []string{"old-net"}, Aliases: []string{"old-name"},
+		Volumes: []spec.Volume{{External: "old_data", Target: "/data"}}}
+	sp, _, err := Overlay(cur, json.RawMessage(`{"volumes":[{"name":"data","target":"/data"},{"name":"tmp","target":"/tmp"}]}`), Source{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.Volumes) != 2 || sp.Volumes[0].Name != "tmp" || sp.Volumes[1].External != "old_data" || !slices.Equal(sp.Networks, cur.Networks) {
+		t.Fatalf("got %+v %v", sp.Volumes, sp.Networks)
+	}
+	f, notes := Export("p", []Named{{Name: "web", Spec: sp}}, nil)
+	if out := string(f.Services["web"]); strings.Contains(out, "old_data") || strings.Contains(out, "old-net") || len(notes) < 2 {
+		t.Fatalf("export: %s %v", out, notes)
+	}
+	cs := &spec.Service{Kind: spec.KindCompose, Compose: &spec.Compose{Path: "c.yml", Project: "old-ab12"}, Git: &spec.Git{Repo: "a/b", Branch: "main"}}
+	if sp, _, err = Overlay(cs, json.RawMessage(`{"compose":{"path":"d.yml"}}`), src, nil); err != nil || sp.Compose.Project != "old-ab12" {
+		t.Fatalf("compose = %+v %v", sp, err)
+	}
+}

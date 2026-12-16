@@ -40,11 +40,13 @@ func (e *Engine) oneOff(ctx context.Context, rep *ops.Reporter, s store.Service,
 	cfg.Healthcheck = &container.HealthConfig{Test: []string{"NONE"}}
 	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + slug(what) + "-" + suffix()
+	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {}}
+	for _, n := range sp.Networks {
+		nets[n] = &network.EndpointSettings{} // no aliases: it doesn't serve
+	}
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name, Config: cfg, HostConfig: hc,
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-			envNetwork(s.EnvID): {},
-		}},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: nets},
 	})
 	if err != nil {
 		return fmt.Errorf("create container: %w", err)

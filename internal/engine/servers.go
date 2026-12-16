@@ -836,8 +836,8 @@ func (e *Engine) MoveWarning(ctx context.Context, s store.Service, old, new *spe
 	}
 	var vols []string
 	for _, v := range old.Volumes {
-		if v.Name != "" {
-			vols = append(vols, v.Name)
+		if n := v.Name + v.External; n != "" {
+			vols = append(vols, n)
 		}
 	}
 	if len(vols) == 0 {

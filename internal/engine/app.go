@@ -208,6 +208,10 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 	}
 
+	if err := x.checkExternal(ctx, s, sp); err != nil {
+		return err
+	}
+
 	// Migrations and the like, while the old version still serves.
 	if sp.PreDeploy != "" {
 		rep.Step("Pre-deploy command")
@@ -349,7 +353,10 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
 	// The proxy reaches a routed app on this network too (see edge.go).
-	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {Aliases: []string{s.Name}}}
+	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {Aliases: append([]string{s.Name}, sp.Aliases...)}}
+	for _, n := range sp.Networks {
+		nets[n] = &network.EndpointSettings{Aliases: append([]string{}, sp.Aliases...)}
+	}
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:             name,
 		Config:           cfg,
@@ -400,8 +407,8 @@ func (e *Engine) containerConfig(s store.Service, sp *spec.Service, rev int, ima
 		}
 	}
 	for _, v := range sp.Volumes {
-		if v.Name != "" {
-			mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: volumeName(s.ID, v.Name), Target: v.Target, ReadOnly: v.ReadOnly})
+		if dv := dockerVolume(s.ID, v); dv != "" {
+			mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: dv, Target: v.Target, ReadOnly: v.ReadOnly})
 		} else {
 			mounts = append(mounts, bindMount(v.Source, v.Target, v.ReadOnly))
 		}
@@ -439,6 +446,18 @@ func suffix() string {
 // volumeName keeps volumes tied to the service id, so renaming a service
 // never orphans its data.
 func volumeName(serviceID, name string) string { return "pfy_" + serviceID + "_" + name }
+
+// dockerVolume is the Docker volume behind a spec's volume, "" for a bind
+// mount. An external volume keeps its own name.
+func dockerVolume(serviceID string, v spec.Volume) string {
+	switch {
+	case v.External != "":
+		return v.External
+	case v.Name != "":
+		return volumeName(serviceID, v.Name)
+	}
+	return ""
+}
 
 // waitHealthy decides when a new container may take traffic:
 //  1. a Docker HEALTHCHECK (from the image or Passify) must report healthy;
@@ -755,6 +774,9 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if purge && sp.Kind != spec.KindCompose {
 		rep.Step("Remove volumes")
 		for _, v := range sp.Volumes {
+			if v.External != "" {
+				rep.Logf("volume %s was here before the service and is kept; remove it with docker volume rm when its data is no longer needed", v.External)
+			}
 			if v.Name == "" {
 				continue
 			}
