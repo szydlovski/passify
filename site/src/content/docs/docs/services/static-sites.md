@@ -25,7 +25,7 @@ Railpack finds Vite, Astro, Create React App, Angular or plain HTML and knows wh
 | Field | |
 |---|---|
 | `static.output` | The built directory, relative to the app (`dist`), or an absolute path in the built image |
-| `static.spa` | Serve `index.html` for paths with no file, for client-side routers. Unset: what Railpack detected |
+| `static.spa` | Serve `index.html` for paths with no file, for client-side routers. Off unless set: unknown paths get a 404 (with `404.html` if there is one) |
 | `static.headers` | Extra response headers |
 
 ## Uploading a built site

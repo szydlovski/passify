@@ -244,7 +244,8 @@ type Static struct {
 	// image. Empty: Railpack's detected output directory.
 	Output string `json:"output,omitempty"`
 	// SPA serves index.html for paths with no file, for client-side
-	// routers. Unset: what Railpack detected (off for plain sites).
+	// routers. Unset or false: unknown paths get a 404 (with 404.html
+	// if there is one), whatever Railpack detected.
 	SPA *bool `json:"spa,omitempty"`
 	// Headers are extra response headers, e.g. Content-Security-Policy.
 	Headers map[string]string `json:"headers,omitempty"`

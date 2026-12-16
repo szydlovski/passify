@@ -29,7 +29,7 @@ A service spec is the JSON document behind every service. The panel edits it, th
 | `health` | object | `path`, `port`, `timeout` (default 90 s), `stableFor` (default 5 s) |
 | `stopGrace` | int | Seconds for the old container to finish (default 10) |
 | `init` | bool | Run a tiny init as PID 1 that passes `SIGTERM` on (for apps that ignore it) |
-| `autoDeploy` | bool | Deploy on push |
+| `autoDeploy` | bool | Deploy on push. On by default when a service is created from Git or switched to Git (from an upload or image), unless the request sets it to `false` |
 | `server` | string | Which [server](/docs/multi-server/) runs it |
 
 ## build

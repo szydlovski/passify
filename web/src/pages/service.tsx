@@ -1386,10 +1386,9 @@ function StaticCard({ e }: { e: Edit }) {
           <input className="input mono" value={st.output ?? ""} placeholder={dockerfile ? "/app/dist" : "detected, e.g. dist"} onChange={(ev) => set({ output: ev.target.value || undefined })} />
           <small>{dockerfile ? "Where the built files are inside the image." : "Relative to the root directory. Railpack finds it for Vite, Astro, CRA, Angular and plain sites."}</small></label>
         <label className="field" style={{ flex: "1 1 200px" }}><span>Unknown paths</span>
-          <select className="select" value={st.spa === undefined ? "" : st.spa ? "spa" : "404"} onChange={(ev) => set({ spa: ev.target.value === "" ? undefined : ev.target.value === "spa" })}>
-            <option value="">Detected</option>
-            <option value="spa">Serve index.html (single-page app)</option>
+          <select className="select" value={st.spa ? "spa" : "404"} onChange={(ev) => set({ spa: ev.target.value === "spa" ? true : undefined })}>
             <option value="404">404, with 404.html if there is one</option>
+            <option value="spa">Serve index.html (single-page app)</option>
           </select>
           <small>Applies without a rebuild.</small></label>
       </div>

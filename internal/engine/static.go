@@ -42,7 +42,8 @@ const (
 
 // SiteMeta is what Passify knows about one build of a site.
 type SiteMeta struct {
-	SPA       bool   `json:"spa"`
+	SPA bool `json:"spa"` // Railpack detected a single-page app; serving follows static.spa only
+
 	AssetsDir string `json:"assetsDir,omitempty"` // files with hashed names: cached for a year
 	Framework string `json:"framework,omitempty"`
 	Commit    string `json:"commit,omitempty"`
@@ -341,6 +342,9 @@ func (e *Engine) buildSite(ctx context.Context, rep *ops.Reporter, s store.Servi
 		return meta, errors.New("Railpack found no static site here: set the output directory (e.g. dist), or deploy this as an app")
 	}
 	meta.SPA = info.Metadata["staticIndexFallback"] == "true"
+	if meta.SPA && st.SPA == nil {
+		rep.Logf("looks like a single-page app: set static.spa to true to serve index.html for unknown paths (they get a 404 now)")
+	}
 	meta.AssetsDir = info.Metadata["staticAssetsDir"]
 	meta.Framework = info.Metadata["staticFramework"]
 
@@ -595,13 +599,12 @@ func (e *Engine) staticRoute(s store.Service) *proxy.StaticSite {
 	if st == nil {
 		st = &spec.Static{}
 	}
-	spa := meta.SPA
-	if st.SPA != nil {
-		spa = *st.SPA
-	}
 	return &proxy.StaticSite{
-		Root:      path.Join(SitesMount, s.ID, build, "root"),
-		SPA:       spa,
+		Root: path.Join(SitesMount, s.ID, build, "root"),
+		// Unknown paths get a 404 unless the spec asks for the
+		// single-page-app fallback; what Railpack detected is only a hint,
+		// since a 200 home page on every typo hides broken links.
+		SPA:       st.SPA != nil && *st.SPA,
 		AssetsDir: meta.AssetsDir,
 		Headers:   st.Headers,
 	}

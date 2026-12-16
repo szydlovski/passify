@@ -675,13 +675,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A Git service deploys on push unless the spec says otherwise, as the
 	// panel's form does: an omitted autoDeploy used to mean off, silently.
-	var probe struct {
-		Spec map[string]json.RawMessage `json:"spec"`
-	}
-	_ = json.Unmarshal(raw, &probe)
-	if _, said := probe.Spec["autoDeploy"]; !said && body.Spec != nil && body.Spec.Git != nil {
-		body.Spec.AutoDeploy = true
-	}
+	gitAutoDeploy(raw, nil, body.Spec)
 	upload, err := parseUploadOptions(body.Upload)
 	if err != nil {
 		return err
@@ -801,12 +795,14 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Spec *spec.Service `json:"spec"`
 	}
-	if err := readJSON(r, &body); err != nil {
+	raw, err := readSpecBody(r, &body)
+	if err != nil {
 		return err
 	}
 	if body.Spec == nil {
 		return errf(400, "bad_request", "", "spec is required")
 	}
+	gitAutoDeploy(raw, v.Spec, body.Spec)
 	keepSecrets(v.Spec, body.Spec)
 	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
 		return err
@@ -1001,6 +997,34 @@ func routePaths(d spec.Domain) []string {
 	return out
 }
 
+// gitAutoDeploy turns autoDeploy on when a spec gains a Git source (a new
+// service, or one first made from an upload or image that now builds from
+// a repository) and the request didn't mention autoDeploy: Git services
+// deploy on push unless told otherwise. raw is the request body holding
+// "spec"; old is the current spec, nil for a new service.
+func gitAutoDeploy(raw []byte, old, sp *spec.Service) {
+	if sp == nil || sp.Git == nil || (old != nil && old.Git != nil) {
+		return
+	}
+	var probe struct {
+		Spec map[string]json.RawMessage `json:"spec"`
+	}
+	_ = json.Unmarshal(raw, &probe)
+	if _, said := probe.Spec["autoDeploy"]; !said {
+		sp.AutoDeploy = true
+	}
+}
+
+// readSpecBody reads a JSON body into v and also returns its bytes.
+func readSpecBody(r *http.Request, v any) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return raw, readJSON(r, v)
+}
+
 // putSpec saves a new revision. With ?deploy=1 it also deploys it.
 func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	v, err := s.loadService(r.Context(), r.PathValue("id"))
@@ -1011,7 +1035,8 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		Spec     *spec.Service `json:"spec"`
 		Revision int           `json:"revision"` // the revision you edited; guards concurrent edits
 	}
-	if err := readJSON(r, &body); err != nil {
+	raw, err := readSpecBody(r, &body)
+	if err != nil {
 		return err
 	}
 	if body.Spec == nil {
@@ -1021,6 +1046,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	body.Spec.Upgrade()
+	gitAutoDeploy(raw, v.Spec, body.Spec)
 	if body.Spec.Kind != v.Spec.Kind {
 		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
 	}

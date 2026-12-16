@@ -168,17 +168,28 @@ func TestSitesPruneAndRoute(t *testing.T) {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
 	r := routes[0]
-	if r.Static == nil || r.Static.Root != SitesMount+"/"+s.ID+"/r7-abc/root" || !r.Static.SPA || r.Static.AssetsDir != "assets" || r.Static.Headers["X-A"] != "1" {
+	if r.Static == nil || r.Static.Root != SitesMount+"/"+s.ID+"/r7-abc/root" || r.Static.AssetsDir != "assets" || r.Static.Headers["X-A"] != "1" {
 		t.Fatalf("static route %+v", r.Static)
 	}
-	// The spec's SPA switch wins over what Railpack detected.
-	off := false
-	sp.Static.SPA = &off
-	v, _ := st.UpdateSpec(ctx, s.ID, 1, "test", sp)
-	st.MarkDeployed(ctx, s.ID, v.Revision, SitePrefix+"r7-abc")
-	routes, _ = e.Routes(ctx)
-	if routes[0].Static.SPA {
-		t.Fatal("spa: false must turn the fallback off")
+	// Railpack detected a single-page app (site.json spa:true), but the
+	// fallback is off until the spec asks for it: unknown paths get a 404.
+	if r.Static.SPA {
+		t.Fatal("SPA fallback must be off by default, whatever Railpack detected")
+	}
+	for _, c := range []struct {
+		spa  *bool
+		want bool
+	}{{ptr(true), true}, {ptr(false), false}, {nil, false}} {
+		sp.Static.SPA = c.spa
+		v, err := st.UpdateSpec(ctx, s.ID, 0, "test", sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.MarkDeployed(ctx, s.ID, v.Revision, SitePrefix+"r7-abc")
+		routes, _ = e.Routes(ctx)
+		if routes[0].Static.SPA != c.want {
+			t.Fatalf("spa %v: fallback %v, want %v", c.spa, routes[0].Static.SPA, c.want)
+		}
 	}
 }
 
@@ -215,3 +226,5 @@ func TestSiteServerSpec(t *testing.T) {
 		t.Error("the site's own spec changed")
 	}
 }
+
+func ptr[T any](v T) *T { return &v }
