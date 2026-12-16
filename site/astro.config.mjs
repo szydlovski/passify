@@ -1,11 +1,48 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The landing page is src/pages/index.astro; everything under /docs is
 // Starlight (src/content/docs/docs/**).
+//
+// SITE_URL and BASE_PATH let the same build serve from a sub-path, e.g.
+// GitHub Pages at https://szydlovski.github.io/passify/ (see
+// .github/workflows/pages.yml). Without them the site lives at the root.
+const site = process.env.SITE_URL || undefined;
+const base = (process.env.BASE_PATH || '/').replace(/\/?$/, '/');
+
+// Docs link to each other as /docs/...; once built, prefix such root links
+// with the base. (Astro 7's default Markdown processor takes no rehype
+// plugins, so this rewrites the emitted HTML instead.)
+function baseLinks() {
+	return {
+		name: 'base-links',
+		hooks: {
+			'astro:build:done': async ({ dir }) => {
+				if (base === '/') return;
+				const root = fileURLToPath(dir);
+				// href="/x" but not "//host" or links that already carry the base.
+				const rootLink = new RegExp(`(href|src)="/(?!/|${base.slice(1)})`, 'g');
+				for (const f of await readdir(root, { recursive: true })) {
+					if (!f.endsWith('.html')) continue;
+					const path = join(root, f);
+					const html = await readFile(path, 'utf8');
+					const out = html.replace(rootLink, `$1="${base}`);
+					if (out !== html) await writeFile(path, out);
+				}
+			},
+		},
+	};
+}
+
 export default defineConfig({
+	site,
+	base,
 	integrations: [
+		baseLinks(),
 		starlight({
 			title: 'Passify',
 			description: 'A deploy platform for your own servers.',

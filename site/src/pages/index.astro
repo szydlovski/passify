@@ -60,7 +60,7 @@ function highlightJson(src: string) {
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Passify · Deploy to your own servers</title>
 	<meta name="description" content="Passify turns your own Linux servers into a deploy platform: Git to HTTPS, static sites, databases, pull request previews, backups with restore drills, metrics, and an MCP server for agents. One binary." />
-	<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+	<link rel="icon" href={import.meta.env.BASE_URL + 'favicon.svg'} type="image/svg+xml" />
 	<meta property="og:title" content="Passify · Deploy to your own servers" />
 	<meta property="og:description" content="Git to HTTPS on servers you own. Apps, static sites, databases, previews and backups that prove themselves." />
 	<meta name="theme-color" content="#0e0e0e" />
@@ -68,7 +68,7 @@ function highlightJson(src: string) {
 <body>
 	<header class="nav">
 		<div class="wrap nav-in">
-			<a class="brand" href="/"><img src={mark.src} alt="" width="26" height="26" />Passify</a>
+			<a class="brand" href={import.meta.env.BASE_URL}><img src={mark.src} alt="" width="26" height="26" />Passify</a>
 			<nav>
 				<a href="docs/">Docs</a>
 				<a href="docs/install/">Install</a>
