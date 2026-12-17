@@ -1,0 +1,24 @@
+# Every end-to-end test, in a Docker of its own (scripts/e2e-docker/run.sh).
+# Releases run the same script (release.yml); this is for running it by hand,
+# and for changes to the script itself.
+name: e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ["scripts/e2e-docker/**", ".github/workflows/e2e.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e
+
+jobs:
+  e2e:
+    runs-on: [self-hosted, balto]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/e2e-docker/run.sh
