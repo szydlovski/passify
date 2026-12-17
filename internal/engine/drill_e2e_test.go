@@ -154,6 +154,24 @@ INSERT INTO posts(user_id, body) SELECT (g % 250) + 1, 'p' FROM generate_series(
 	}
 }
 
+// A database on a drop-in image restores on that image: a TimescaleDB dump
+// needs the extension, which postgres:<version> doesn't have.
+func TestDrillTimescale(t *testing.T) {
+	e := dockerEngine(t)
+	d := &spec.DB{Engine: spec.EnginePostgres, Version: "latest-pg17", CustomImage: "timescale/timescaledb:latest-pg17",
+		Database: "app", User: "postgres", Password: "pw"}
+	dump := seed(t, d, `pg_isready -h 127.0.0.1 -U postgres -d app`, `exec psql -v ON_ERROR_STOP=1 -U postgres -d app`, `
+CREATE EXTENSION IF NOT EXISTS timescaledb;
+CREATE TABLE metrics (at timestamptz NOT NULL, value double precision);
+SELECT create_hypertable('metrics', 'at');
+INSERT INTO metrics SELECT now() - g * interval '1 hour', g FROM generate_series(1, 300) g;
+`, `exec pg_dump -U postgres -d app --format=custom`)
+	res := drill(t, e, d, dump)
+	if res.Tables < 1 || res.Rows < 300 {
+		t.Fatalf("restored %+v, want the metrics table and its 300 rows", res)
+	}
+}
+
 func TestDrillMariaDB(t *testing.T) {
 	e := dockerEngine(t)
 	d := &spec.DB{Engine: spec.EngineMariaDB, Version: "11", Database: "app", User: "root", Password: "pw"}

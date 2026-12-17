@@ -53,6 +53,27 @@ func commas(n int64) string {
 	return s
 }
 
+// drillServer is the throwaway server a drill of d loads its dump into:
+// the same engine, version and image, so a dump that needs the image's
+// extensions (TimescaleDB, pgvector) restores as it would on d.
+func drillServer(d *spec.DB) (*spec.DB, error) {
+	scratch := &spec.DB{Engine: d.Engine, Version: d.Version, CustomImage: d.CustomImage, Database: "drill", Password: secret.Token(16)}
+	switch d.Engine {
+	case spec.EngineMySQL, spec.EngineMariaDB:
+		scratch.User = "root"
+	case spec.EngineMongo:
+		scratch.User = "drill"
+	case spec.EngineRedis:
+		return nil, fmt.Errorf("redis is backed up as its data volume")
+	default:
+		scratch.Engine, scratch.User = spec.EnginePostgres, "postgres"
+	}
+	if scratch.Version == "" {
+		return nil, fmt.Errorf("the database's version is unknown")
+	}
+	return scratch, nil
+}
+
 // DrillDatabase starts a throwaway server like d (same engine and
 // version), loads the dump in r into a fresh database and counts what
 // arrived. log gets the tools' output.
@@ -60,19 +81,9 @@ func (e *Engine) DrillDatabase(ctx context.Context, d *spec.DB, r io.Reader, log
 	if d == nil {
 		return DrillResult{}, fmt.Errorf("no database settings")
 	}
-	scratch := &spec.DB{Engine: d.Engine, Version: d.Version, Database: "drill", Password: secret.Token(16)}
-	switch d.Engine {
-	case spec.EngineMySQL, spec.EngineMariaDB:
-		scratch.User = "root"
-	case spec.EngineMongo:
-		scratch.User = "drill"
-	case spec.EngineRedis:
-		return DrillResult{}, fmt.Errorf("redis is backed up as its data volume")
-	default:
-		scratch.Engine, scratch.User = spec.EnginePostgres, "postgres"
-	}
-	if scratch.Version == "" {
-		return DrillResult{}, fmt.Errorf("the database's version is unknown")
+	scratch, err := drillServer(d)
+	if err != nil {
+		return DrillResult{}, err
 	}
 	image := scratch.Image()
 	if !e.imageExists(ctx, image) {
