@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"passify/internal/spec"
 )
@@ -41,5 +44,18 @@ func TestPgDrillRoles(t *testing.T) {
 	}
 	if pgDrillRoles(&spec.DB{User: "postgres"}) != "" {
 		t.Error("postgres is created again")
+	}
+}
+
+func TestInputReaderKeepsTheCut(t *testing.T) {
+	in := &inputReader{r: io.MultiReader(strings.NewReader("PG"), iotest.ErrReader(errors.New("connection reset")))}
+	_, _ = io.ReadAll(in)
+	if in.err == nil || in.err.Error() != "connection reset" {
+		t.Fatalf("kept %v", in.err)
+	}
+	ok := &inputReader{r: strings.NewReader("PGDMP")}
+	_, _ = io.ReadAll(ok)
+	if ok.err != nil {
+		t.Fatalf("a clean end kept %v", ok.err)
 	}
 }

@@ -317,13 +317,23 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 			c.State = "passed"
 		}
 	}()
-	rc, src, err := m.openFor(ctx, t.kind, t.run, t.item.Name)
-	if err != nil {
-		c.Error = err.Error()
-		return c
+	var rc io.ReadCloser
+	if t.item.Kind == "data" || t.item.Kind == "sqlite" || t.item.Kind == "volume" {
+		r, src, err := m.openFor(ctx, t.kind, t.run, t.item.Name)
+		if err != nil {
+			c.Error = err.Error()
+			return c
+		}
+		rc, c.Source = r, src
+	} else {
+		// A database's drill server can take a minute to start, and an S3
+		// download left that long unread may be cut off: open it once the
+		// server reads.
+		lz := &lazyFile{open: func() (io.ReadCloser, string, error) { return m.openFor(ctx, t.kind, t.run, t.item.Name) }}
+		defer func() { c.Source = lz.src }()
+		rc = lz
 	}
 	defer rc.Close()
-	c.Source = src
 	de, ok := m.eng.(DrillEngine)
 	switch {
 	case t.item.Kind == "data":
@@ -485,4 +495,32 @@ func (m *Manager) save(ctx context.Context, key string, v any) error {
 		return err
 	}
 	return m.st.SetSetting(ctx, key, b)
+}
+
+// lazyFile opens a backup file on its first read.
+type lazyFile struct {
+	open func() (io.ReadCloser, string, error)
+	rc   io.ReadCloser
+	src  string
+	err  error
+}
+
+func (l *lazyFile) Read(p []byte) (int, error) {
+	if l.rc == nil && l.err == nil {
+		l.rc, l.src, l.err = l.open()
+		if l.err != nil {
+			l.err = fmt.Errorf("read the backup: %w", l.err)
+		}
+	}
+	if l.err != nil {
+		return 0, l.err
+	}
+	return l.rc.Read(p)
+}
+
+func (l *lazyFile) Close() error {
+	if l.rc != nil {
+		return l.rc.Close()
+	}
+	return nil
 }

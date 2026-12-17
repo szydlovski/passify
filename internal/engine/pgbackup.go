@@ -45,7 +45,10 @@ func dockerExec(ctx context.Context, ctr string, env map[string]string, stdin io
 	args = append(args, ctr, "sh", "-c", script)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = cliEnvOf(ctx)
-	cmd.Stdin = stdin
+	in := &inputReader{r: stdin}
+	if stdin != nil {
+		cmd.Stdin = in
+	}
 	cmd.Stdout = stdout
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{b: &stderr, max: 16 << 10}
@@ -54,9 +57,27 @@ func dockerExec(ctx context.Context, ctr string, env map[string]string, stdin io
 		if msg == "" {
 			msg = err.Error()
 		}
+		// The tool only saw its input end; say why it ended.
+		if in.err != nil {
+			msg = in.err.Error() + " (" + msg + ")"
+		}
 		return errors.New(msg)
 	}
 	return nil
+}
+
+// inputReader keeps the error that cut a command's input short.
+type inputReader struct {
+	r   io.Reader
+	err error
+}
+
+func (i *inputReader) Read(p []byte) (int, error) {
+	n, err := i.r.Read(p)
+	if err != nil && err != io.EOF && i.err == nil {
+		i.err = err
+	}
+	return n, err
 }
 
 type limitedBuffer struct {
