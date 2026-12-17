@@ -2,7 +2,7 @@ import { markKeySaved } from "../onboarding";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type BackupItem, type BackupKind, type BackupRun, type Backups as BackupsInfo, } from "../api";
+import { api, type BackupItem, type BackupKind, type BackupRun, type BackupPolicy, type Backups as BackupsInfo } from "../api";
 import { StorageField } from "../storage";
 import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
@@ -93,13 +93,13 @@ function JobList({ info }: { info: BackupsInfo }) {
           </tr>
           {info.apps.services.map((svc) => {
             const p = svc.policy;
-            const on = !!p?.enabled && (p.databases?.length ?? 0) + (p.volumes?.length ?? 0) > 0;
+            const on = !!p?.enabled && pickedNames(p).length > 0;
             const last = lastFor(svc.serviceId);
             const [pr, en, nm] = svc.service.split(".");
             return (
               <tr key={svc.serviceId}>
                 <td><Link to={`/p/${pr}/${en}/${nm}/backups`} className="svc-name">{pr} / {nm}</Link>
-                  <div className="svc-sub">{[...(p?.databases ?? []).map((x) => "db " + x), ...(p?.volumes ?? []).map((x) => "vol " + x)].join(", ") || "Nothing picked"} · {en}</div></td>
+                  <div className="svc-sub">{[...[...(p?.databases ?? []), ...(p?.sqlite ?? [])].map((x) => "db " + x), ...(p?.volumes ?? []).map((x) => "vol " + x)].join(", ") || "Nothing picked"} · {en}</div></td>
                 <td>{on ? `Daily ${hh(p!.hour)}` : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
                 <td>{last ? <><RunState r={{ ...last, state: last.items.some((it) => it.serviceId === svc.serviceId && it.error && !it.error.endsWith("not backed up")) ? "failed" : last.state }} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
                 <td className="muted">{last ? bytes(sizeOf(last, svc.serviceId)) : ""}</td>
@@ -197,7 +197,7 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
                           <Icon name="download" size={14} />
                         </a>
                       )}
-                      {it.verified && (isDump(it) || it.kind === "volume") && (
+                      {it.verified && (isDump(it) || it.kind === "volume" || it.kind === "sqlite") && (
                         <button type="button" className="btn sm" onClick={() => setRestore({ run: r, item: it })}>Restore…</button>
                       )}
                     </span>
@@ -214,10 +214,13 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
         </tbody>
       </table>
       {restore && isDump(restore.item) && <RestoreDatabase run={restore.run} item={restore.item} info={info} onClose={() => setRestore(null)} />}
-      {restore && restore.item.kind === "volume" && <RestoreVolume run={restore.run} item={restore.item} onClose={() => setRestore(null)} />}
+      {restore && (restore.item.kind === "volume" || restore.item.kind === "sqlite") && <RestoreVolume run={restore.run} item={restore.item} onClose={() => setRestore(null)} />}
     </div>
   );
 }
+
+// pickedNames lists everything a backup policy names.
+export const pickedNames = (p?: BackupPolicy) => [...(p?.databases ?? []), ...(p?.sqlite ?? []), ...(p?.volumes ?? [])];
 
 const isDump = (it: BackupItem) => it.kind === "postgres" || it.kind === "mysql" || it.kind === "mariadb" || it.kind === "mongo";
 
@@ -225,6 +228,7 @@ function ItemLabel({ it }: { it: BackupItem }) {
   switch (it.kind) {
     case "data": return <>Passify data</>;
     case "postgres": case "mysql": case "mariadb": case "mongo": return <><span className="mono">{it.service}</span> · database <span className="mono">{it.database}</span></>;
+    case "sqlite": return <><span className="mono">{it.service}</span> · SQLite <span className="mono">{it.database}</span></>;
     case "volume": return <><span className="mono">{it.service}</span> · volume <span className="mono">{it.volume}</span></>;
     default: return <span className="mono">{it.service || it.serviceId}</span>;
   }
@@ -316,12 +320,14 @@ function RestoreVolume({ run, item, onClose }: { run: BackupRun; item: BackupIte
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
+  const sqlite = item.kind === "sqlite";
+  const name = (sqlite ? item.database : item.volume) ?? "";
   const go = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const op = await api.restoreBackup({ run: run.id, file: item.name, service: item.serviceId ?? "", volume: item.volume });
-      toast({ title: "Restore started", body: `volume ${item.volume}` });
+      const op = await api.restoreBackup({ run: run.id, file: item.name, service: item.serviceId ?? "", ...(sqlite ? { database: name } : { volume: name }) });
+      toast({ title: "Restore started", body: `${sqlite ? "SQLite database" : "volume"} ${name}` });
       onClose();
       if (item.service) openOp(item.service, op.id);
     } catch (e) {
@@ -330,19 +336,21 @@ function RestoreVolume({ run, item, onClose }: { run: BackupRun; item: BackupIte
     }
   };
   return (
-    <Dialog title={`Restore volume ${item.volume} from ${ago(run.startedAt)}`} onClose={() => !busy && onClose()} footer={
+    <Dialog title={`Restore ${sqlite ? "SQLite database" : "volume"} ${name} from ${ago(run.startedAt)}`} onClose={() => !busy && onClose()} footer={
       <>
         <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn danger-solid" onClick={go} disabled={busy}>
-          {busy ? <><span className="spinner" /> Starting…</> : `Replace ${item.volume}`}
+          {busy ? <><span className="spinner" /> Starting…</> : `Replace ${name}`}
         </button>
       </>
     }>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="muted" style={{ fontSize: 13 }}>
-          Into <span className="mono">{item.service}</span>. Stop the service first: a volume is only restored while nothing uses it. Start it again afterwards.
+          Into <span className="mono">{item.service}</span>. Stop the service first: {sqlite ? "a SQLite database" : "a volume"} is only restored while nothing uses it. Start it again afterwards.
         </div>
-        <div className="error-box">Everything in <b className="mono">{item.volume}</b> is deleted and replaced with the files from the backup. Changes since {ago(run.startedAt)} are lost.</div>
+        <div className="error-box">{sqlite
+          ? <><b className="mono">{name}</b> is replaced with the copy from the backup; the volume's other files stay.</>
+          : <>Everything in <b className="mono">{name}</b> is deleted and replaced with the files from the backup.</>} Changes since {ago(run.startedAt)} are lost.</div>
         {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
       </div>
     </Dialog>
@@ -411,24 +419,28 @@ export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number
   const p = svc.policy;
   const [dbs, setDbs] = useState<string[]>(p?.databases ?? []);
   const [vols, setVols] = useState<string[]>(p?.volumes ?? []);
+  const [lites, setLites] = useState<string[]>(p?.sqlite ?? []);
+  const found = useQuery({ queryKey: ["sqlite", svc.serviceId], queryFn: () => api.sqliteFiles(svc.serviceId), enabled: svc.volumes.length > 0, staleTime: 60_000, retry: false });
+  const sizes = new Map((found.data?.files ?? []).map((f) => [f.name, f.size]));
+  const liteNames = [...new Set([...sizes.keys(), ...(p?.sqlite ?? [])])].sort();
   const [enabled, setEnabled] = useState(p?.enabled ?? true);
   const [hour, setHour] = useState(p?.hour ?? 2);
   const [saving, setSaving] = useState(false);
   const same = (a: string[], b: string[] = []) => a.length === b.length && a.every((x) => b.includes(x));
-  const dirty = !same(dbs, p?.databases) || !same(vols, p?.volumes) || (!!p && (enabled !== p.enabled || hour !== p.hour)) || (!p && dbs.length + vols.length > 0);
+  const dirty = !same(dbs, p?.databases) || !same(vols, p?.volumes) || !same(lites, p?.sqlite) || (!!p && (enabled !== p.enabled || hour !== p.hour)) || (!p && dbs.length + vols.length + lites.length > 0);
   const toggle = (list: string[], set: (v: string[]) => void, x: string) => set(list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
   const save = async () => {
     setSaving(true);
     try {
-      qc.setQueryData(["backups"], await api.setBackupPolicy(svc.serviceId, { enabled, hour, databases: dbs, volumes: vols }));
-      toast({ title: dbs.length + vols.length ? `${svc.service}: backups ${enabled ? "daily at " + hh(hour) : "paused"}` : `${svc.service}: not backed up` });
+      qc.setQueryData(["backups"], await api.setBackupPolicy(svc.serviceId, { enabled, hour, databases: dbs, volumes: vols, sqlite: lites }));
+      toast({ title: picked ? `${svc.service}: backups ${enabled ? "daily at " + hh(hour) : "paused"}` : `${svc.service}: not backed up` });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
     } finally {
       setSaving(false);
     }
   };
-  const picked = dbs.length + vols.length > 0;
+  const picked = dbs.length + vols.length + lites.length > 0;
   return (
     <div style={{ display: "flex", gap: 16, alignItems: "flex-end", flexWrap: "wrap", padding: "12px 0", borderTop: "1px solid var(--border)" }}>
       <div style={{ flex: "1 1 260px", minWidth: 0 }}>
@@ -439,12 +451,23 @@ export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number
               <input type="checkbox" checked={dbs.includes(db)} onChange={() => toggle(dbs, setDbs, db)} /> database <span className="mono">{db}</span>
             </label>
           ))}
+          {liteNames.map((f) => (
+            <label key={"s" + f} className="check" style={{ fontSize: 13 }} title="Only this file, copied safely while the app runs">
+              <input type="checkbox" checked={lites.includes(f)} onChange={() => toggle(lites, setLites, f)} /> SQLite database <span className="mono" style={{ overflowWrap: "anywhere" }}>{f}</span>
+              {found.data && <span className="faint">{sizes.has(f) ? bytes(sizes.get(f)!) : "not found"}</span>}
+            </label>
+          ))}
           {svc.volumes.map((v) => (
             <label key={"v" + v} className="check" style={{ fontSize: 13 }}>
               <input type="checkbox" checked={vols.includes(v)} onChange={() => toggle(vols, setVols, v)} /> volume <span className="mono">{v}</span>
             </label>
           ))}
+          {found.isFetching && !found.data && <span className="faint" style={{ fontSize: 13 }}><span className="spinner" /> Looking for SQLite databases…</span>}
         </div>
+        {found.error && <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>Couldn't look for SQLite databases: {describeError(found.error).title}</div>}
+        {vols.some((v) => liteNames.some((f) => f.startsWith(v + "/") && !lites.includes(f))) && (
+          <div className="faint" style={{ fontSize: 12, marginTop: 6 }}>The volume holds a SQLite database. Copied with the volume while the app writes, it may be damaged: tick the database too.</div>
+        )}
       </div>
       {picked && (
         <>

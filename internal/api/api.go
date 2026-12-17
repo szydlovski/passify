@@ -313,6 +313,7 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/v1/storage/test", s.testStorage)
 	h("PUT /api/v1/storage/{id}", s.saveStorage)
 	h("DELETE /api/v1/storage/{id}", s.deleteStorage)
+	h("GET /api/v1/backups/apps/services/{id}/sqlite", s.listSQLite)
 	h("POST /api/v1/backups/run", s.runBackup)
 	h("GET /api/v1/backups/key", s.backupKey)
 	h("GET /api/v1/backups/{kind}/runs/{run}/files/{file}", s.downloadBackup)

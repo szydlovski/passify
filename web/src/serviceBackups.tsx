@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Service } from "./api";
-import { PolicyRow, Runs } from "./pages/backups";
+import { pickedNames, PolicyRow, Runs } from "./pages/backups";
 import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
@@ -35,7 +35,7 @@ export function ServiceBackups({ s }: { s: Service }) {
     );
   }
   const p = svc.policy;
-  const picked = (p?.databases?.length ?? 0) + (p?.volumes?.length ?? 0) > 0;
+  const picked = pickedNames(p).length > 0;
   const run = async () => {
     setStarting(true);
     try {
@@ -57,7 +57,7 @@ export function ServiceBackups({ s }: { s: Service }) {
             <div className="card-title">Backup job</div>
             <div className="muted" style={{ fontSize: 13 }}>
               {picked ? (p!.enabled ? `Daily at ${hh(p!.hour)}, server time.` : "Paused.") : "Off: pick what to back up."}
-              {" "}{s.spec?.database?.engine === "redis" ? "Redis is saved as its data volume." : s.kind === "database" ? "Databases are saved with the engine's own dump tool." : "Volumes are copied file by file; pick a quiet hour."}
+              {" "}{s.spec?.database?.engine === "redis" ? "Redis is saved as its data volume." : s.kind === "database" ? "Databases are saved with the engine's own dump tool." : "Volumes are copied file by file; pick a quiet hour. A SQLite database can be copied on its own, safely while the app runs."}
             </div>
           </div>
           <button type="button" className="btn" disabled={!picked || starting || !!info.apps.running} onClick={run}>
@@ -83,7 +83,7 @@ export function ProjectBackups({ project, services }: { project: string; service
   const info = q.data;
   const ids = new Set(services.map((s) => s.id));
   const jobs = info.apps.services.filter((x) => ids.has(x.serviceId));
-  const active = jobs.filter((j) => j.policy?.enabled && (j.policy.databases?.length ?? 0) + (j.policy.volumes?.length ?? 0) > 0);
+  const active = jobs.filter((j) => j.policy?.enabled && pickedNames(j.policy).length > 0);
   const lastFor = (id: string) => info.apps.runs.find((r) => r.items.some((it) => it.serviceId === id));
   const runAll = async () => {
     setStarting(true);
@@ -123,7 +123,7 @@ export function ProjectBackups({ project, services }: { project: string; service
             return (
               <tr key={j.serviceId}>
                 <td><Link to={`/p/${project}/${env}/${name}/backups`} className="svc-name">{name}</Link><div className="svc-sub">{env}</div></td>
-                <td>{on ? <>Daily {hh(p!.hour)} <span className="faint">· {[...(p!.databases ?? []), ...(p!.volumes ?? [])].join(", ")}</span></> : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
+                <td>{on ? <>Daily {hh(p!.hour)} <span className="faint">· {pickedNames(p).join(", ")}</span></> : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
                 <td>{last ? <><span className={"pill " + (bad || last.state === "failed" ? "bad" : last.state === "running" ? "info" : "ok")}>{bad || last.state === "failed" ? "failed" : last.state === "running" ? "running" : "ok"}</span> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
               </tr>
             );

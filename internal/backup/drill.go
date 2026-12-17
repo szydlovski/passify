@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"passify/internal/sqlitefile"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -332,6 +333,13 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 			return c
 		}
 		c.Result = fmt.Sprintf("%d projects, %d services, %d secrets opened", in.Projects, in.Services, in.Secrets)
+	case t.item.Kind == "sqlite":
+		in, err := sqlitefile.Check(ctx, rc)
+		if err != nil {
+			c.Error = err.Error()
+			return c
+		}
+		c.Result = engine.DrillResult{Tables: in.Tables, Rows: in.Rows}.Summary("sqlite")
 	case !ok:
 		c.State, c.Error = "skipped", "this engine can't run drills"
 	case t.item.Kind == "volume":

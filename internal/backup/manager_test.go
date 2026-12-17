@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
+	"passify/internal/sqlitefile"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -93,6 +95,26 @@ func (f *fakeEngine) DumpVolume(_ context.Context, name string, w io.Writer) err
 	tw.Write(body)
 	tw.Close()
 	return gz.Close()
+}
+
+func (f *fakeEngine) DumpSQLite(_ context.Context, vol, file string, w io.Writer) error {
+	if file == "missing.db" {
+		return errors.New("no such file")
+	}
+	dir, err := os.MkdirTemp("", "sqlite-test-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "a.db"))
+	if err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE TABLE t (x); INSERT INTO t VALUES (1), (2)`); err != nil {
+		return err
+	}
+	db.Close()
+	return sqlitefile.Dump(context.Background(), filepath.Join(dir, "a.db"), w)
 }
 
 func (f *fakeEngine) RestoreVolume(_ context.Context, name string, r io.Reader) error {
@@ -442,3 +464,35 @@ func TestDue(t *testing.T) {
 }
 
 func day(h int) time.Time { return time.Date(2026, 12, 10, h, 30, 0, 0, time.Local) }
+
+// A policy can name one SQLite file of a volume: only that is backed up,
+// checked, and drilled.
+func TestSQLiteFile(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	for _, bad := range []string{"uploads", "uploads/", "uploads/../x.db", "uploads//x.db", "nope/x.db", "uploads/a\nb.db"} {
+		if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: true, SQLite: []string{bad}}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: true, SQLite: []string{"uploads/app.db", "uploads/sub/app.db", "uploads/sub.app.db"}}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.m.RunNow(ctx, Apps, "test", nil)
+	if err != nil || len(run.Items) != 3 {
+		t.Fatalf("%v %+v", err, run)
+	}
+	if it := run.Items[0]; it.Kind != "sqlite" || !it.Verified || it.Name != "sq-acme.production.web-uploads-app.db.gz.pfyb" || it.Database != "uploads/app.db" {
+		t.Fatalf("%+v", it)
+	}
+	d, err := e.m.RunDrill(ctx, "test")
+	if err != nil || len(d.Checks) != 3 || d.Checks[0].Result != "1 tables, 2 rows" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: true, SQLite: []string{"uploads/missing.db"}}); err != nil {
+		t.Fatal(err)
+	}
+	if run, _ := e.m.RunNow(ctx, Apps, "test", nil); run.State != "failed" {
+		t.Fatalf("a missing file should fail the run: %+v", run)
+	}
+}

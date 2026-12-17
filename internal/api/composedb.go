@@ -104,6 +104,7 @@ func (s *Server) adoptPolicy(r *http.Request, v store.Service, name string, adop
 	}
 	// Volumes now covered by the dump (or gone) drop out of the policy.
 	p.Volumes = slices.DeleteFunc(p.Volumes, func(vol string) bool { _, ok := have.Volumes[vol]; return !ok })
+	p.SQLite = slices.DeleteFunc(p.SQLite, func(f string) bool { _, _, err := have.SQLite(f); return err != nil })
 	_, err = s.backups.SetPolicy(ctx, p)
 	return err
 }

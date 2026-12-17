@@ -115,6 +115,18 @@ func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) err
 		}
 		ctx = cctx
 	}
+	if err := volumeFree(ctx, vol); err != nil {
+		return err
+	}
+	if err := e.volumeHelper(ctx); err != nil {
+		return err
+	}
+	return runDocker(ctx, r, io.Discard, "run", "--rm", "-i", "--network", "none", "-v", vol+":/v", volumeHelperImage,
+		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
+}
+
+// volumeFree refuses when a running container uses the volume.
+func volumeFree(ctx context.Context, vol string) error {
 	var users strings.Builder
 	if err := runDocker(ctx, nil, &users, "ps", "-q", "--filter", "volume="+vol); err != nil {
 		return err
@@ -122,11 +134,7 @@ func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) err
 	if strings.TrimSpace(users.String()) != "" {
 		return errors.New("stop the service first: its containers still use the volume")
 	}
-	if err := e.volumeHelper(ctx); err != nil {
-		return err
-	}
-	return runDocker(ctx, r, io.Discard, "run", "--rm", "-i", "--network", "none", "-v", vol+":/v", volumeHelperImage,
-		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
+	return nil
 }
 
 // volumeOwner is the service whose volume vol is, when that tells which

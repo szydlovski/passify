@@ -82,7 +82,7 @@ export function RestoreDrills() {
 }
 
 function CheckRow({ c }: { c: DrillCheck }) {
-  const what = c.kind === "data" ? "Passify's data" : c.kind === "volume" ? "Volume" : c.kind === "mariadb" || c.kind === "mysql" ? "MySQL dump" : c.kind === "mongo" ? "MongoDB dump" : "Postgres dump";
+  const what = c.kind === "data" ? "Passify's data" : c.kind === "volume" ? "Volume" : c.kind === "sqlite" ? "SQLite database" : c.kind === "mariadb" || c.kind === "mysql" ? "MySQL dump" : c.kind === "mongo" ? "MongoDB dump" : "Postgres dump";
   return (
     <tr>
       <td><div className="svc-name">{what}{c.service ? ` · ${c.service}` : ""}</div><div className="svc-sub mono" style={{ overflowWrap: "anywhere" }}>{c.file}</div></td>

@@ -43,6 +43,7 @@ type backupsIn struct {
 	Hour      *int     `json:"hour,omitempty" jsonschema:"with service: the local hour (0-23) it runs"`
 	Databases []string `json:"databases,omitempty" jsonschema:"with service: which databases to dump; default all"`
 	Volumes   []string `json:"volumes,omitempty" jsonschema:"with service: which named volumes to archive; default all"`
+	SQLite    []string `json:"sqlite,omitempty" jsonschema:"with service: SQLite files in its volumes to copy on their own, as <volume>/<path> (operation backups.sqlite.list finds them); without volumes, only these are backed up"`
 	RunNow    bool     `json:"runNow,omitempty" jsonschema:"start a backup now: of the service, of the project's services, or of every enabled job"`
 }
 
@@ -269,7 +270,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		}
 		svcID = sv.ID
 	}
-	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil
+	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil || in.SQLite != nil
 	if changes {
 		if svcID == "" {
 			return nil, nil, fmt.Errorf("changing a backup job needs service")
@@ -297,6 +298,12 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		}
 		if in.Databases != nil {
 			p["databases"] = in.Databases
+		}
+		if in.SQLite != nil {
+			p["sqlite"] = in.SQLite
+			if j.Policy == nil {
+				p["volumes"] = []string{}
+			}
 		}
 		if in.Volumes != nil {
 			p["volumes"] = in.Volumes

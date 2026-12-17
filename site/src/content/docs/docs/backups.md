@@ -23,6 +23,7 @@ Nothing of yours is backed up until you choose. On a service's **Backups** secti
 
 - **Databases**: dumped with `pg_dump`, `mysqldump` or `mongodump`. Redis is backed up as its volume.
 - **Named volumes**: a tar of the volume. Leave large ones you don't need out.
+- **SQLite databases**: Passify finds them in the service's volumes and copies just that file, through SQLite's own backup, while the app keeps running. Pick this instead of the volume to leave the other files out, or next to it: a plain copy of a SQLite file the app is writing to may be damaged.
 
 and the hour to run. The project's **Settings** shows every service's backups in one place, and the **Backups** page shows everything. App backups go to `data/backups/apps/`, a storage location, or both, with their own retention.
 
@@ -30,7 +31,7 @@ Databases inside Compose stacks can be [adopted](/docs/services/compose/#databas
 
 ## Restoring
 
-From the **Backups** page, restore a database dump or a volume archive. Try a database into a new database first. Stop a service before restoring its volume.
+From the **Backups** page, restore a database dump or a volume archive. Try a database into a new database first. Stop a service before restoring its volume or a SQLite database; restoring a SQLite database leaves the volume's other files alone.
 
 Moving Passify to a new server:
 
@@ -42,7 +43,7 @@ sudo systemctl start passify
 # deploy the services, then restore their databases and volumes from the Backups page
 ```
 
-Decrypting any single file, for `pg_restore` or `tar`:
+Decrypting any single file, for `pg_restore` or `tar` (a SQLite database is gzipped: `gunzip` it):
 
 ```sh
 passifyd backup decrypt -key key.txt pg-acme.production.db-db.dump.pfyb db.dump

@@ -33,6 +33,7 @@ import (
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
+	"passify/internal/sqlitefile"
 	"passify/internal/store"
 	"passify/internal/tcpfwd"
 	"passify/internal/traffic"
@@ -51,6 +52,14 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == mcp.ScriptChildArg {
 		// A run_script child (see mcp.ServeScriptChild): no daemon here.
 		mcp.ServeScriptChild()
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == sqlitefile.DumpArg {
+		// Run by the engine in a container with an app's volume.
+		if err := sqlitefile.Dump(context.Background(), os.Args[2], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "agent" {

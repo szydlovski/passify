@@ -5,12 +5,15 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"passify/internal/sqlitefile"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"passify/internal/engine"
 	"passify/internal/spec"
@@ -101,7 +105,11 @@ type Policy struct {
 	Hour      int      `json:"hour"`                // local hour of the daily run
 	Databases []string `json:"databases,omitempty"` // Postgres databases (pg_dump)
 	Volumes   []string `json:"volumes,omitempty"`   // the spec's named volumes (tar)
+	SQLite    []string `json:"sqlite,omitempty"`    // SQLite files in them, as <volume>/<path>
 }
+
+// Empty reports whether the policy names nothing to back up.
+func (p Policy) Empty() bool { return len(p.Databases)+len(p.Volumes)+len(p.SQLite) == 0 }
 
 // AppConfig: backups of client apps.
 type AppConfig struct {
@@ -116,7 +124,7 @@ func DefaultAppConfig() AppConfig {
 
 // Item is one file of a run.
 type Item struct {
-	Kind      string `json:"kind"` // data, postgres, volume
+	Kind      string `json:"kind"` // data, postgres (or another engine), sqlite, volume
 	Name      string `json:"name"` // file name within the run
 	ServiceID string `json:"serviceId,omitempty"`
 	Service   string `json:"service,omitempty"` // project.environment.name
@@ -155,6 +163,8 @@ type Engine interface {
 	ComposeDatabase(ctx context.Context, s store.Service, composeService string) (string, *spec.DB, error)
 	DumpVolume(ctx context.Context, vol string, w io.Writer) error
 	RestoreVolume(ctx context.Context, vol string, r io.Reader) error
+	// DumpSQLite writes a gzipped copy of a SQLite file in a volume.
+	DumpSQLite(ctx context.Context, vol, path string, w io.Writer) error
 }
 
 // Manager runs both backup systems and keeps their history.
@@ -345,13 +355,18 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 			return c, fmt.Errorf("%s has no named volume %q", s.Name, v)
 		}
 	}
+	for _, f := range p.SQLite {
+		if _, _, err := have.SQLite(f); err != nil {
+			return c, fmt.Errorf("%s: %w", s.Name, err)
+		}
+	}
 	out := c.Policies[:0:0]
 	for _, o := range c.Policies {
 		if o.ServiceID != p.ServiceID {
 			out = append(out, o)
 		}
 	}
-	if len(p.Databases)+len(p.Volumes) > 0 {
+	if !p.Empty() {
 		out = append(out, p)
 	}
 	c.Policies = out
@@ -373,6 +388,39 @@ func (b Backupable) VolumeNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// SQLite splits "<volume>/<path>" into the Docker volume and the path of a
+// SQLite file in it. Whether the file exists shows when it is copied.
+func (b Backupable) SQLite(name string) (vol, file string, err error) {
+	v, file, _ := strings.Cut(name, "/")
+	vol, ok := b.Volumes[v]
+	if !ok {
+		return "", "", fmt.Errorf("no named volume %q; name a SQLite file as <volume>/<path in it>", v)
+	}
+	if file == "" || file != path.Clean(file) || path.IsAbs(file) || file == "." || file == ".." || strings.HasPrefix(file, "../") || strings.ContainsFunc(file, unicode.IsControl) {
+		return "", "", fmt.Errorf("%q is not a file in the volume %s; name a SQLite file as <volume>/<path in it>", file, v)
+	}
+	return vol, file, nil
+}
+
+// sqliteName is the backup file of a SQLite database. Names that had to be
+// changed get a hash, so two of them never share a file.
+func sqliteName(target, name string) string {
+	vol, file, _ := strings.Cut(name, "/")
+	safe := strings.Map(func(r rune) rune {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-", r)) {
+			return r
+		}
+		return '.'
+	}, file)
+	if len(safe) > 80 {
+		safe = safe[len(safe)-80:]
+	}
+	if safe != file {
+		safe += fmt.Sprintf("-%x", sha256.Sum256([]byte(file)))[:9]
+	}
+	return "sq-" + target + "-" + vol + "-" + safe + ".gz.pfyb"
 }
 
 // BackupableOf lists a service's Postgres databases and its volumes (for
@@ -637,7 +685,7 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 					func(rd io.Reader) error { return m.eng.VerifyDatabaseDump(ctx, where, d, rd) })
 			}
 			var vols map[string]string
-			if len(p.Volumes) > 0 {
+			if len(p.Volumes)+len(p.SQLite) > 0 {
 				vols, err = m.eng.ServiceVolumes(ctx, s)
 			}
 			for _, v := range p.Volumes {
@@ -649,6 +697,19 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 					continue
 				}
 				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, dv, w) }, verifyTarGz)
+			}
+			for _, name := range p.SQLite {
+				it := Item{Kind: "sqlite", ServiceID: s.ID, Service: target, Database: name, Name: sqliteName(target, name)}
+				dv, file, problem := Backupable{Volumes: vols}.SQLite(name)
+				if problem = cmp.Or(err, problem); problem != nil {
+					it.Error = "volume not found; not backed up (is the service deployed?)"
+					r.Items = append(r.Items, it)
+					continue
+				}
+				up(&it, func(w io.Writer) error { return m.eng.DumpSQLite(ctx, dv, file, w) }, func(rd io.Reader) error {
+					_, err := sqlitefile.Check(ctx, rd)
+					return err
+				})
 			}
 		}
 		if len(r.Items) == 0 {

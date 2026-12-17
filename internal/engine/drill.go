@@ -37,6 +37,8 @@ func (r DrillResult) Summary(engine string) string {
 	switch engine {
 	case "volume":
 		return fmt.Sprintf("%s files, %s", commas(r.Files), humanBytes(r.Bytes))
+	case "sqlite":
+		return fmt.Sprintf("%d tables, %s rows", r.Tables, commas(r.Rows))
 	case spec.EngineMongo:
 		return fmt.Sprintf("%d collections, %s documents", r.Tables, commas(r.Rows))
 	}

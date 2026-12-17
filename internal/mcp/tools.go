@@ -180,7 +180,7 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "A service's domains with DNS record state (ok, created, conflict, no_zone, …) and routes; without a service, the whole DNS overview.",
 		Annotations: readOnly}, t.domains)
 	sdk.AddTool(s, &sdk.Tool{Name: "backups", Title: "Backups",
-		Description: "Backup jobs per service (databases dumped, volumes archived, daily hour) with recent runs; for one service or project, or all. With service and enabled/hour/databases/volumes it changes that job; runNow starts a backup.",
+		Description: "Backup jobs per service (databases dumped, volumes archived, daily hour) with recent runs; for one service or project, or all. With service and enabled/hour/databases/volumes/sqlite it changes that job; runNow starts a backup.",
 		Annotations: safeWrite}, t.backups)
 	sdk.AddTool(s, &sdk.Tool{Name: "delete_service", Title: "Delete service",
 		Description: "DESTRUCTIVE: removes a service, its containers and routes. purgeVolumes=true also deletes its volumes, which loses its data for good. Requires confirm to repeat project.environment.name. Ask the user first.",

@@ -10,6 +10,7 @@ Every Sunday at 05:00 (adjustable), and whenever you run one (`passify drill run
 | Backup | How it's checked |
 |---|---|
 | Passify's data archive | Unpacked to a temporary folder; the database must pass SQLite's integrity check and every stored secret must open with the restored master key |
+| SQLite databases of apps | Unpacked to a temporary file; it must pass SQLite's integrity check, and its tables and rows are counted |
 | Database dumps | Loaded into a throwaway server of the same engine and version with no network; tables and rows counted |
 | Volume archives | Unpacked in a throwaway container; files counted |
 

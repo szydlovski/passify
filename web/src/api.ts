@@ -267,7 +267,7 @@ export interface PanelSession {
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
 export type BackupKind = "system" | "apps";
 export interface BackupItem {
-  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
+  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "sqlite" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
   size: number; verified: boolean; uploaded: boolean; error?: string;
 }
 export interface BackupRun {
@@ -281,7 +281,7 @@ export interface LogsIntegration { configured: boolean; store?: "victorialogs" |
 export interface HistoryLine { time: string; stream?: string; container?: string; part?: string; message: string }
 export type StorageInput = S3Config & { name: string };
 export type StorageLocation = S3View & { id: string; name: string; usedBy: BackupKind[] };
-export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[] }
+export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[]; sqlite?: string[] }
 export interface Backups {
   system: BackupDestination & { enabled: boolean; hour: number; running?: string; runs: BackupRun[]; warning?: string };
   apps: BackupDestination & {
@@ -383,7 +383,7 @@ export const api = {
   backups: () => call<Backups>("GET", "/backups"),
   setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/system", body),
   setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/apps", body),
-  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[] }) =>
+  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[]; sqlite: string[] }) =>
     call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
   composeDatabases: (id: string) => call<{ databases: ComposeDB[] }>("GET", `/services/${id}/databases`),
   adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
@@ -396,6 +396,7 @@ export const api = {
   saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),
   testStorage: (body: StorageInput & { id?: string }) => call<{ ok: boolean }>("POST", "/storage/test", body),
   deleteStorage: (id: string) => call<void>("DELETE", `/storage/${id}`),
+  sqliteFiles: (service: string) => call<{ files: { name: string; size: number }[] }>("GET", `/backups/apps/services/${encodeURIComponent(service)}/sqlite`),
   runBackup: (kind: BackupKind, services?: string[]) => call<BackupRun>("POST", "/backups/run", { kind, services }),
   backupKey: () => call<{ backupKey: string }>("GET", "/backups/key"),
   restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>
