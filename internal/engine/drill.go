@@ -146,7 +146,15 @@ cs.forEach(c => { n += d.getCollection(c).countDocuments() }); print(cs.length +
 		}
 	default:
 		env := map[string]string{"PGPASSWORD": scratch.Password}
-		// Owners and grants name roles only the real server has.
+		// Owners and grants name roles only the real server has, and are
+		// left out; but data can name them too (TimescaleDB's jobs keep
+		// their owner), so the server's own roles exist, without login.
+		if sql := pgDrillRoles(d); sql != "" {
+			if err := dockerExec(ctx, name, env, strings.NewReader(sql), log,
+				`exec psql -h 127.0.0.1 -U postgres -d drill -q -v ON_ERROR_STOP=1`); err != nil {
+				return DrillResult{}, fmt.Errorf("roles: %w", err)
+			}
+		}
 		if err := dockerExec(ctx, name, env, r, log,
 			`exec pg_restore -h 127.0.0.1 -U postgres -d drill --no-owner --no-privileges --exit-on-error`); err != nil {
 			return DrillResult{}, fmt.Errorf("restore: %w", err)
@@ -161,6 +169,31 @@ exec psql -h 127.0.0.1 -U postgres -d drill -At -F '	' -c "SELECT COUNT(*), COAL
 		return DrillResult{}, fmt.Errorf("count: unexpected output %q", strings.TrimSpace(out.String()))
 	}
 	return dr, nil
+}
+
+// pgDrillRoles creates, on a drill server, the roles d's server has
+// besides postgres.
+func pgDrillRoles(d *spec.DB) string {
+	seen := map[string]bool{"postgres": true, "": true}
+	var b strings.Builder
+	add := func(role string) {
+		if seen[role] {
+			return
+		}
+		seen[role] = true
+		lit := "'" + strings.ReplaceAll(role, "'", "''") + "'"
+		fmt.Fprintf(&b, "SELECT format('CREATE ROLE %%I NOLOGIN', %s) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s)\\gexec\n", lit, lit)
+	}
+	add(d.User)
+	add(d.Admin)
+	for _, db := range d.Databases {
+		if db.User != "" {
+			add(db.User)
+		} else {
+			add(db.Name)
+		}
+	}
+	return b.String()
 }
 
 func (e *Engine) waitDrillHealthy(ctx context.Context, id string, timeout time.Duration) error {

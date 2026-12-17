@@ -160,12 +160,20 @@ func TestDrillTimescale(t *testing.T) {
 	e := dockerEngine(t)
 	d := &spec.DB{Engine: spec.EnginePostgres, Version: "latest-pg17", CustomImage: "timescale/timescaledb:latest-pg17",
 		Database: "app", User: "postgres", Password: "pw"}
+	// A job (a continuous aggregate's refresh) keeps its owner as data:
+	// the drill server needs that role, though it never logs in.
 	dump := seed(t, d, `pg_isready -h 127.0.0.1 -U postgres -d app`, `exec psql -v ON_ERROR_STOP=1 -U postgres -d app`, `
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE TABLE metrics (at timestamptz NOT NULL, value double precision);
 SELECT create_hypertable('metrics', 'at');
 INSERT INTO metrics SELECT now() - g * interval '1 hour', g FROM generate_series(1, 300) g;
+CREATE ROLE owner LOGIN;
+ALTER TABLE metrics OWNER TO owner;
+SET ROLE owner;
+SELECT add_retention_policy('metrics', interval '90 days');
+RESET ROLE;
 `, `exec pg_dump -U postgres -d app --format=custom`)
+	d.Databases = []spec.Database{{Name: "app", User: "owner"}}
 	res := drill(t, e, d, dump)
 	if res.Tables < 1 || res.Rows < 300 {
 		t.Fatalf("restored %+v, want the metrics table and its 300 rows", res)
