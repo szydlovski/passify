@@ -2,13 +2,22 @@
 GO    ?= go
 TOOLS := $(shell $(GO) env GOPATH)/bin
 
-.PHONY: all build panel test race e2e cover fmt lint vuln tools acme
+.PHONY: all build panel test race e2e cover fmt lint vuln tools acme try
 
 all: lint test build
 
 build:
 	$(GO) build -o passifyd ./cmd/passifyd
 	$(GO) build -o passify ./cmd/passify
+
+# A server build to try on a real server before releasing it:
+#   make try && passify --server <url> update --file dist/passifyd-linux-amd64
+# Then release, and `passify update <version>` puts the released build back.
+TRY_VERSION ?= $(shell git describe --tags --abbrev=0 | sed 's/^v//')-try.$(shell git rev-parse --short HEAD)
+try: panel
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(or $(ARCH),amd64) $(GO) build -trimpath -tags embedpanel \
+		-ldflags "-s -w -X main.version=$(TRY_VERSION) -X passify/internal/mcp.Version=$(TRY_VERSION)" \
+		-o dist/passifyd-linux-$(or $(ARCH),amd64) ./cmd/passifyd
 
 # The panel, embedded with -tags embedpanel (see release.yml).
 panel:
