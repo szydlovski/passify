@@ -500,7 +500,7 @@ export const api = {
   github: () => call<GitHubInfo>("GET", "/github"),
   githubFresh: () => call<GitHubInfo>("GET", "/github?fresh=1"),
   githubWebhook: (publicUrl = "") => call<GitHubInfo>("PUT", "/github/webhook", { publicUrl }),
-  githubManifest: (body: { origin: string; name: string; org: string; publicUrl: string }) =>
+  githubManifest: (body: { origin: string; name: string; org: string; publicUrl: string; shared: boolean }) =>
     call<{ action: string; manifest: string }>("POST", "/github/manifest", body),
   githubConnect: (code: string, state: string) => call<GitHubInfo>("POST", "/github/connect", { code, state }),
   githubRepos: () => call<GitHubRepo[]>("GET", "/github/repos"),

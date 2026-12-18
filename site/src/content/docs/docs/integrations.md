@@ -5,7 +5,7 @@ description: Connect the GitHub App for repositories and pushes, and Cloudflare 
 
 ## GitHub
 
-**Settings → Integrations → Create GitHub App.** Passify creates a private GitHub App for this server through GitHub's manifest flow, with its own webhook secret, then sends you to install it on the accounts and repositories you pick. Change that selection any time from GitHub; the repository picker in New service follows it.
+**Settings → Integrations → Create GitHub App.** Passify creates a GitHub App for this server through GitHub's manifest flow, with its own webhook secret, then sends you to install it on the repositories you pick. GitHub lets only the App's owner (you, or the organization you name) install a private App. To reach another account's repositories too, such as an organization you belong to, tick **Also install it on other accounts**: GitHub then lists the App as public, but each install still grants only the repositories chosen there. An App you already made can be switched on GitHub, under the App's settings → Advanced → Make public. Change that selection any time from GitHub; the repository picker in New service follows it.
 
 The app gives Passify:
 

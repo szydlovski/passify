@@ -150,6 +150,10 @@ type ManifestRequest struct {
 	PublicURL string `json:"publicUrl"`
 	Name      string `json:"name"`
 	Org       string `json:"org"`
+	// Shared lets accounts other than the App's owner install it, such as
+	// an organization when the App belongs to a person. GitHub calls this
+	// a public App; it still reads only the repositories an install grants.
+	Shared bool `json:"shared"`
 }
 
 type ManifestForm struct {
@@ -172,7 +176,7 @@ func (c *Client) Manifest(r ManifestRequest) (ManifestForm, error) {
 		"redirect_url":    origin.String() + "/settings/github/callback",
 		"setup_url":       origin.String() + "/settings/github?installed=1",
 		"setup_on_update": true,
-		"public":          false,
+		"public":          r.Shared,
 		"default_permissions": map[string]string{"contents": "read", "metadata": "read",
 			"pull_requests": PreviewPermissions["pull_requests"], "deployments": PreviewPermissions["deployments"]},
 	}

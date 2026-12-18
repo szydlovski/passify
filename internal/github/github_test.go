@@ -132,6 +132,13 @@ func TestManifestFlowTokensAndRepos(t *testing.T) {
 	if hook := m["hook_attributes"].(map[string]any); hook["active"] != false {
 		t.Fatal("no public URL must mean an inactive hook")
 	}
+	shared, err := c.Manifest(ManifestRequest{Origin: "http://localhost:5173", Shared: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shared.Manifest, `"public":true`) {
+		t.Fatalf("a shared App must be public: %s", shared.Manifest)
+	}
 	state := strings.TrimPrefix(form.Action[strings.Index(form.Action, "?"):], "?state=")
 
 	if _, err := c.Convert(ctx, "code123", "forged"); err == nil {

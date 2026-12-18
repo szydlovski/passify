@@ -137,6 +137,7 @@ function Connect() {
   const [name, setName] = useState("Passify");
   const [org, setOrg] = useState("");
   const [publicUrl, setPublicUrl] = useState("");
+  const [shared, setShared] = useState(false);
   const [sending, setSending] = useState(false);
   const local = /^(localhost|127\.|\[::1\])/.test(window.location.hostname);
 
@@ -144,7 +145,7 @@ function Connect() {
     if (sending) return;
     setSending(true);
     try {
-      const form = await api.githubManifest({ origin: window.location.origin, name, org, publicUrl });
+      const form = await api.githubManifest({ origin: window.location.origin, name, org, publicUrl, shared });
       // GitHub's manifest flow is a form POST from the browser.
       const f = document.createElement("form");
       f.method = "post";
@@ -170,8 +171,8 @@ function Connect() {
       </div>
       <div style={{ fontSize: 14, lineHeight: 1.6, color: "var(--text-2)" }}>
         Connect GitHub to deploy private repositories and pick repositories from a list. Passify creates a
-        GitHub App that only you own. You choose which accounts and repositories it can read, and it gets
-        read-only access to their code. There are no personal tokens to copy or rotate.
+        GitHub App that you own. You choose which repositories it can read, and it gets read-only access to
+        their code. There are no personal tokens to copy or rotate.
       </div>
       <div className="row">
         <label className="field" style={{ flex: 2 }}>
@@ -191,6 +192,13 @@ function Connect() {
           GitHub sends push events here. {local ? "This Passify runs on your computer, which GitHub can't reach, so leave it empty: you can still deploy private repositories by hand." : "Leave it empty to deploy by hand."}
         </small>
       </label>
+      <label className="check"><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+        Also install it on other accounts, such as an organization you belong to</label>
+      <small className="muted" style={{ fontSize: 12, marginTop: -8 }}>
+        Without this, GitHub lets only {org.trim() || "your account"} install the App, so other accounts' private
+        repositories stay out of reach. GitHub lists such an App as public, but it still reads only the
+        repositories each install grants.
+      </small>
       <div>
         <button type="button" className="btn primary" disabled={sending || !name.trim()} onClick={start}>
           {sending ? <><span className="spinner" /> Opening GitHub…</> : <>Create GitHub App <Icon name="external" size={14} /></>}
