@@ -1,8 +1,8 @@
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, type Operation } from "../api";
 import { GetStarted } from "../onboarding";
-import { Crumbs, OpProgress, OpRow, StatusDot, useOperation, useTick } from "../ui";
+import { ago, Crumbs, OpProgress, OpRow, statusOf, useOperation, useTick } from "../ui";
 
 // Overview answers "is anything wrong, and what is happening now".
 export function Overview() {
@@ -28,7 +28,28 @@ export function Overview() {
   const warnings = [backups.data?.system.warning, backups.data?.apps.warning].filter((w, i, a): w is string => !!w && a.indexOf(w) === i);
   const live = svcs.filter((s) => s.activeOperationId);
   const liveIds = new Set(live.map((s) => s.activeOperationId));
-  const issues = down.length + failed.length + pending.length + offline.length + warnings.length;
+  const byId = new Map(svcs.map((s) => [s.id, s]));
+  const downIds = new Set(down.map((s) => s.id));
+  const failedFor = new Map(failed.map((o) => [o.serviceId, o]));
+  // tries counts the failures of this kind in a row, newest first, up to
+  // the last operation of the service that didn't fail.
+  const tries = (o: Operation) => {
+    let n = 0;
+    for (const x of ops.data ?? []) {
+      if (x.target !== o.target) continue;
+      if (x.state !== "failed") break;
+      if (x.kind === o.kind) n++;
+    }
+    return n;
+  };
+  const rejected = failed.filter((o) => !downIds.has(o.serviceId)).length;
+  const pendingOnly = pending.filter((s) => !failedFor.has(s.id)).length;
+  const issues = down.length + rejected + pendingOnly + offline.length + warnings.length;
+  const summary = [
+    down.length && `${down.length} down`,
+    rejected && `${rejected} ${rejected === 1 ? "change" : "changes"} rejected`,
+    pendingOnly && `${pendingOnly} not deployed`,
+  ].filter(Boolean).join(" · ");
   const hosts = routes.data ? new Set(routes.data.map((r) => r.host)).size : 0;
 
   return (
@@ -49,25 +70,55 @@ export function Overview() {
           <span style={{ color: "var(--ok)" }}>●</span> <span>All good: everything that should run is running, and nothing failed today.</span>
         </div>
       ) : (
-        <div className="card card-pad" style={{ gap: 10 }}>
-          <div className="card-title">Needs attention</div>
-          {down.map((s) => (
-            <AttentionRow key={"d" + s.id} to={`/p/${s.project}/${s.environment}/${s.name}`} what={<><span className="muted">{s.project} / </span>{s.name}</>}><StatusDot s={s} /></AttentionRow>
-          ))}
-          {failed.map((o) => {
-            const [p, e, n] = o.target.split(".");
-            return <AttentionRow key={"f" + o.id} to={`/p/${p}/${e}/${n}/deployments?op=${o.id}`} what={<><span className="muted">{p} / </span>{n}</>}>
-              <span style={{ fontSize: 13, color: "var(--bad)" }}>{o.kind.split(":")[0]} failed</span></AttentionRow>;
+        <div className="card card-pad" style={{ gap: 0, paddingBottom: 6 }}>
+          <div className="card-head" style={{ paddingBottom: 12 }}>
+            <span className="card-title">Needs attention</span>
+            <span className="muted" style={{ fontSize: 13 }}>{summary}</span>
+          </div>
+          {down.map((s) => {
+            const o = failedFor.get(s.id);
+            return (
+              <Attention key={"d" + s.id} tone="bad" to={`/p/${s.project}/${s.environment}/${s.name}`} what={<><span className="muted">{s.project} / </span>{s.name}</>}
+                label={`Down · ${statusOf(s).label.toLowerCase()}`}>
+                <div style={{ color: "var(--bad-text)" }}>Nothing is serving.{o ? ` Last ${verb(o).toLowerCase()} failed: ${o.error ?? "unknown error"}.` : ""}</div>
+                {o && <Actions op={o} />}
+              </Attention>
+            );
           })}
-          {pending.map((s) => (
-            <AttentionRow key={"p" + s.id} to={`/p/${s.project}/${s.environment}/${s.name}`} what={<><span className="muted">{s.project} / </span>{s.name}</>}>
-              <span style={{ fontSize: 13, color: "var(--warn)" }}>changes not deployed</span></AttentionRow>
+          {failed.filter((o) => !downIds.has(o.serviceId)).map((o) => {
+            const [p, e, n] = o.target.split(".");
+            const s = byId.get(o.serviceId);
+            const deploy = o.kind === "deploy" || o.kind.startsWith("deploy ");
+            const what = o.kind.startsWith("deploy ") ? o.kind.slice(7) : o.revision ? `Revision ${o.revision}` : "The new version";
+            const n2 = tries(o);
+            const serving = s && s.deployedRevision > 0 && s.status.state === "running" && s.status.health !== "unhealthy";
+            return (
+              <Attention key={"f" + o.id} tone="warn" to={`/p/${p}/${e}/${n}`} what={<><span className="muted">{p} / </span>{n}</>}
+                label={deploy ? "New version rejected" : `${verb(o)} failed`}>
+                <div style={{ color: "var(--text-2)" }}>
+                  {deploy ? <><span className="mono" style={{ fontSize: 12 }}>{what}</span> didn't go live: </> : null}
+                  {o.error ?? "unknown error"}{n2 > 1 ? ` · ${n2} tries` : ""} · {ago(o.createdAt)}
+                </div>
+                {deploy && serving && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", color: "var(--ok)" }}>
+                    <span className="dot" style={{ background: "var(--ok)" }} />
+                    <span>Still serving rev {s.deployedRevision}<span style={{ color: "var(--text-3)" }}> · healthy, no downtime</span></span>
+                    {s.liveImage && <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>{shortImage(s.liveImage)}</span>}
+                  </div>
+                )}
+                <Actions op={o} />
+              </Attention>
+            );
+          })}
+          {pending.filter((s) => !failedFor.has(s.id)).map((s) => (
+            <Attention key={"p" + s.id} tone="warn" to={`/p/${s.project}/${s.environment}/${s.name}`} what={<><span className="muted">{s.project} / </span>{s.name}</>}
+              label="Changes not deployed" />
           ))}
           {offline.map((s) => (
-            <AttentionRow key={"s" + s.id} to={`/servers/${s.id}`} what={<>Server {s.name}</>}><span style={{ fontSize: 13, color: "var(--bad)" }}>{s.status}</span></AttentionRow>
+            <Attention key={"s" + s.id} tone="bad" to={`/servers/${s.id}`} what={<>Server {s.name}</>} label={s.status} />
           ))}
           {warnings.map((w) => (
-            <AttentionRow key={w} to="/settings/backups" what={<>Backups</>}><span style={{ fontSize: 13, color: "var(--warn)" }}>{w}</span></AttentionRow>
+            <Attention key={w} tone="warn" to="/settings/backups" what={<>Backups</>} label="Not safe yet"><div style={{ color: "var(--text-2)" }}>{w}</div></Attention>
           ))}
         </div>
       )}
@@ -86,13 +137,45 @@ export function Overview() {
   );
 }
 
-function AttentionRow({ to, what, children }: { to: string; what: React.ReactNode; children: React.ReactNode }) {
+// Attention is one thing to look at. Red means users are affected right
+// now (nothing serving, a server gone); amber means something didn't
+// happen (a rejected deploy, undeployed changes) while the service keeps
+// running as before.
+function Attention({ tone, to, what, label, children }: { tone: "bad" | "warn"; to: string; what: React.ReactNode; label: string; children?: React.ReactNode }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
-      <Link to={to} style={{ color: "var(--text)", fontWeight: 600 }}>{what}</Link>
-      {children}
+    <div style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "12px 0", borderTop: "1px solid var(--line)" }}>
+      <span className="dot" style={{ background: `var(--${tone})`, marginTop: 7 }} />
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "baseline" }}>
+          <Link to={to} style={{ color: "var(--text)", fontWeight: 600, fontSize: 14 }}>{what}</Link>
+          <span style={{ color: `var(--${tone})`, fontWeight: 500 }}>{label}</span>
+        </div>
+        {children}
+      </div>
     </div>
   );
+}
+
+function Actions({ op }: { op: Operation }) {
+  const [p, e, n] = op.target.split(".");
+  return (
+    <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+      <Link className="btn sm" to={`/p/${p}/${e}/${n}/deployments?op=${op.id}`}>Show what failed</Link>
+    </div>
+  );
+}
+
+function verb(o: Operation) {
+  const k = o.kind.startsWith("job:") ? "cron job " + o.kind.slice(4) : o.kind.split(/[: ]/)[0];
+  return k.charAt(0).toUpperCase() + k.slice(1);
+}
+
+// shortImage is the tag (or digest) of an image reference.
+function shortImage(image: string) {
+  const at = image.indexOf("@sha256:");
+  if (at >= 0) return image.slice(at + 8, at + 20);
+  const i = image.lastIndexOf(":");
+  return i > image.lastIndexOf("/") ? image.slice(i + 1) : image;
 }
 
 function LiveOp({ id }: { id: string }) {
