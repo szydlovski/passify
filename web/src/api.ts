@@ -144,6 +144,10 @@ export interface Operation {
   actor: string;
   revision?: number;
   image?: string;
+  // output: the last lines a failed deploy's new container printed before
+  // it was removed; dismissedAt: someone has seen the failure.
+  output?: string[];
+  dismissedAt?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -533,6 +537,7 @@ export const api = {
   operation: (id: string) => call<Operation>("GET", `/operations/${id}`),
   operationLogs: (id: string, after = 0) => call<LogLine[]>("GET", `/operations/${id}/logs?after=${after}`),
   cancel: (id: string) => call<unknown>("POST", `/operations/${id}/cancel`),
+  dismiss: (id: string) => call<Operation>("POST", `/operations/${id}/dismiss`),
 
   routes: () => call<Route[]>("GET", "/routes"),
   servers: () => call<ServerInfo[]>("GET", "/servers"),

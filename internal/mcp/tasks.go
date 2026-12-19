@@ -126,7 +126,7 @@ func (t *tools) overview(ctx context.Context, _ *sdk.CallToolRequest, in overvie
 	since := time.Now().Add(-24 * time.Hour)
 	for _, o := range ops {
 		at, _ := time.Parse(time.RFC3339Nano, str(o, "createdAt"))
-		if str(o, "state") == "failed" && at.After(since) {
+		if str(o, "state") == "failed" && str(o, "dismissedAt") == "" && at.After(since) {
 			failed = append(failed, map[string]any{"id": o["id"], "target": o["target"], "kind": o["kind"], "error": o["error"], "at": o["createdAt"]})
 		}
 	}

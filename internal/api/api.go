@@ -264,6 +264,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/v1/operations/{id}", s.getOp)
 	h("GET /api/v1/operations/{id}/logs", s.opLogs)
 	h("POST /api/v1/operations/{id}/cancel", s.cancelOp)
+	h("POST /api/v1/operations/{id}/dismiss", s.dismissOp)
 
 	h("GET /api/v1/routes", s.routes)
 	h("GET /api/v1/registries", s.listRegistries)
@@ -1593,6 +1594,27 @@ func (s *Server) cancelOp(w http.ResponseWriter, r *http.Request) error {
 		return errf(409, "not_running", "", "operation %s is %s", op.ID, op.State)
 	}
 	writeJSON(w, 202, map[string]any{"cancelling": op.ID})
+	return nil
+}
+
+// dismissOp marks a failed operation as seen, so the overview stops
+// listing it. Its history and logs stay.
+func (s *Server) dismissOp(w http.ResponseWriter, r *http.Request) error {
+	op, err := s.st.Op(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if op.State != "failed" {
+		return errf(409, "not_failed", "only failed operations can be dismissed", "operation %s is %s", op.ID, op.State)
+	}
+	if op.DismissedAt == "" {
+		op.DismissedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if err := s.st.DismissOp(r.Context(), op.ID, op.DismissedAt); err != nil {
+			return err
+		}
+		s.log.Info("operation dismissed", "id", op.ID, "target", op.Target, "by", actor(r))
+	}
+	writeJSON(w, 200, op)
 	return nil
 }
 

@@ -107,9 +107,10 @@ var Routes = []Route{
 	{"system.ports.set", "PUT", "/api/v1/system/ports", `Set the IPv4 port ranges published ports come from. Body {"ipv4":[{"from":20000,"to":20019,"external"?:40000}]}; [] = any free port. For a NAT server, list the ports the provider forwards; IPv6 ports are free to choose.`, false},
 
 	{"operations.list", "GET", "/api/v1/operations", "Recent operations (deploys, restarts, …). Query: service, project, limit, job (a cron job's runs; * for all jobs; without it cron runs are left out).", false},
-	{"operations.get", "GET", "/api/v1/operations/{id}", "One operation: state (queued, running, succeeded, failed), steps, error, actor.", false},
+	{"operations.get", "GET", "/api/v1/operations/{id}", "One operation: state (queued, running, succeeded, failed), steps, error, actor; output: the last lines a failed deploy's new container printed before it was removed (usually why it didn't start); dismissedAt once someone dismissed the failure.", false},
 	{"operations.logs", "GET", "/api/v1/operations/{id}/logs", "An operation's log lines. Query: after (line number) to page.", false},
 	{"operations.cancel", "POST", "/api/v1/operations/{id}/cancel", "Cancel a running operation.", false},
+	{"operations.dismiss", "POST", "/api/v1/operations/{id}/dismiss", "Mark a failed operation as seen: the overview stops listing it under what needs attention. History and logs stay.", false},
 
 	{"proxy.routes", "GET", "/api/v1/routes", "Every proxy route Caddy serves.", false},
 	{"proxy.certificates", "GET", "/api/v1/certificates", "TLS certificates by host: the ones the proxy got itself, and the ones Passify got through DNS (dns: true; state issuing or error says how the last attempt went).", false},

@@ -181,6 +181,17 @@ func TestOperationsIdempotencyAndLogs(t *testing.T) {
 	if ops, _ := st.Ops(ctx, OpFilter{ServiceID: "svc_1"}, 0); len(ops) != 1 {
 		t.Fatalf("ops %+v", ops)
 	}
+	// A failed container's last lines and a dismissal are kept on it.
+	if err := st.SetOpOutput(ctx, op.ID, []string{"Invalid environment configuration:", "- PORT: required"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DismissOp(ctx, op.ID, "2026-12-19T03:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	back, _ = st.Op(ctx, op.ID)
+	if len(back.Output) != 2 || back.Output[1] != "- PORT: required" || back.DismissedAt != "2026-12-19T03:00:00Z" {
+		t.Fatalf("output/dismissed %+v", back)
+	}
 }
 
 func TestInterruptedOperationsFailOnOpen(t *testing.T) {

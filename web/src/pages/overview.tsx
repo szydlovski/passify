@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { Link } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Operation } from "../api";
 import { GetStarted } from "../onboarding";
-import { ago, Crumbs, OpProgress, OpRow, statusOf, useOperation, useTick } from "../ui";
+import { ago, Crumbs, describeError, OpProgress, OpRow, statusOf, useOperation, useReadOnly, useTick, useToast } from "../ui";
 
 // Overview answers "is anything wrong, and what is happening now".
 export function Overview() {
@@ -18,27 +19,32 @@ export function Overview() {
   const deployed = svcs.filter((s) => s.deployedRevision > 0);
   const running = deployed.filter((s) => s.status.state === "running").length;
   const down = deployed.filter((s) => s.desired === "running" && s.status.state !== "running" && !s.activeOperationId);
-  const pending = svcs.filter((s) => s.pendingChanges && !s.activeOperationId);
+  let pending = svcs.filter((s) => s.pendingChanges && !s.activeOperationId);
   const dayAgo = Date.now() - 86_400_000;
   // A failure counts while it is the service's latest operation.
   const latest = new Map<string, NonNullable<typeof ops.data>[number]>();
   for (const o of ops.data ?? []) if (!latest.has(o.target)) latest.set(o.target, o);
-  const failed = [...latest.values()].filter((o) => o.state === "failed" && o.error !== "cancelled" && Date.parse(o.createdAt) > dayAgo);
+  const failedAll = [...latest.values()].filter((o) => o.state === "failed" && o.error !== "cancelled" && Date.parse(o.createdAt) > dayAgo);
+  const failed = failedAll.filter((o) => !o.dismissedAt);
+  // A dismissed failed deploy also hides the "changes not deployed" it left.
+  const dismissed = new Set(failedAll.filter((o) => o.dismissedAt).map((o) => o.serviceId));
   const offline = (servers.data ?? []).filter((s) => s.remote && s.status !== "online" && s.status !== "waiting");
   const warnings = [backups.data?.system.warning, backups.data?.apps.warning].filter((w, i, a): w is string => !!w && a.indexOf(w) === i);
   const live = svcs.filter((s) => s.activeOperationId);
   const liveIds = new Set(live.map((s) => s.activeOperationId));
+  pending = pending.filter((s) => !dismissed.has(s.id));
   const byId = new Map(svcs.map((s) => [s.id, s]));
   const downIds = new Set(down.map((s) => s.id));
   const failedFor = new Map(failed.map((o) => [o.serviceId, o]));
-  // tries counts the failures of this kind in a row, newest first, up to
-  // the last operation of the service that didn't fail.
+  // tries counts the failed deploys (of any commit) or failures of this
+  // kind in a row, newest first, up to the service's last operation that
+  // didn't fail.
   const tries = (o: Operation) => {
     let n = 0;
     for (const x of ops.data ?? []) {
       if (x.target !== o.target) continue;
       if (x.state !== "failed") break;
-      if (x.kind === o.kind) n++;
+      if (isDeploy(x) ? isDeploy(o) : x.kind === o.kind) n++;
     }
     return n;
   };
@@ -81,6 +87,7 @@ export function Overview() {
               <Attention key={"d" + s.id} tone="bad" to={`/p/${s.project}/${s.environment}/${s.name}`} what={<><span className="muted">{s.project} / </span>{s.name}</>}
                 label={`Down · ${statusOf(s).label.toLowerCase()}`}>
                 <div style={{ color: "var(--bad-text)" }}>Nothing is serving.{o ? ` Last ${verb(o).toLowerCase()} failed: ${o.error ?? "unknown error"}.` : ""}</div>
+                {o && <Output op={o} />}
                 {o && <Actions op={o} />}
               </Attention>
             );
@@ -88,7 +95,7 @@ export function Overview() {
           {failed.filter((o) => !downIds.has(o.serviceId)).map((o) => {
             const [p, e, n] = o.target.split(".");
             const s = byId.get(o.serviceId);
-            const deploy = o.kind === "deploy" || o.kind.startsWith("deploy ");
+            const deploy = isDeploy(o);
             const what = o.kind.startsWith("deploy ") ? o.kind.slice(7) : o.revision ? `Revision ${o.revision}` : "The new version";
             const n2 = tries(o);
             const serving = s && s.deployedRevision > 0 && s.status.state === "running" && s.status.health !== "unhealthy";
@@ -106,7 +113,8 @@ export function Overview() {
                     {s.liveImage && <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>{shortImage(s.liveImage)}</span>}
                   </div>
                 )}
-                <Actions op={o} />
+                <Output op={o} />
+                <Actions op={o} dismiss />
               </Attention>
             );
           })}
@@ -156,14 +164,53 @@ function Attention({ tone, to, what, label, children }: { tone: "bad" | "warn"; 
   );
 }
 
-function Actions({ op }: { op: Operation }) {
+function Actions({ op, dismiss }: { op: Operation; dismiss?: boolean }) {
   const [p, e, n] = op.target.split(".");
+  const qc = useQueryClient();
+  const toast = useToast();
+  const readOnly = useReadOnly();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await api.dismiss(op.id);
+      await qc.invalidateQueries({ queryKey: ["ops"] });
+    } catch (err) {
+      toast({ title: describeError(err).title, body: describeError(err).body, bad: true });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
-      <Link className="btn sm" to={`/p/${p}/${e}/${n}/deployments?op=${op.id}`}>Show what failed</Link>
+      <Link className="btn sm" to={`/p/${p}/${e}/${n}/deployments?op=${op.id}`}>Full log</Link>
+      {dismiss && !readOnly && (
+        <button type="button" className={"btn sm" + (busy ? " busy" : "")} style={{ color: "var(--text-3)" }} disabled={busy} onClick={() => void run()}
+          title="Stop listing this failure here. Its history and logs stay.">{busy ? "Dismissing…" : "Dismiss"}</button>
+      )}
     </div>
   );
 }
+
+// Output is what the failed container printed last, kept on the
+// operation because the container itself is gone.
+function Output({ op }: { op: Operation }) {
+  const lines = op.output ?? [];
+  if (lines.length === 0) return null;
+  const shown = lines.slice(-6);
+  return (
+    <div className="terminal" style={{ marginTop: 4 }}>
+      <div className="terminal-head" style={{ padding: "7px 12px" }}>
+        <span>Last {shown.length === lines.length ? "" : `${shown.length} of ${lines.length} `}lines from the failed container</span>
+      </div>
+      <div className="terminal-body" style={{ minHeight: 0, maxHeight: 160, padding: "8px 12px" }}>
+        {shown.map((l, i) => <div key={i}>{l}</div>)}
+      </div>
+    </div>
+  );
+}
+
+const isDeploy = (o: Operation) => o.kind === "deploy" || o.kind.startsWith("deploy ");
 
 function verb(o: Operation) {
   const k = o.kind.startsWith("job:") ? "cron job " + o.kind.slice(4) : o.kind.split(/[: ]/)[0];

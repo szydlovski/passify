@@ -89,6 +89,8 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		`ALTER TABLE environments ADD COLUMN preview TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE service_specs ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE operations ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE operations ADD COLUMN output TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE operations ADD COLUMN dismissed_at TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE environments ADD COLUMN stack TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE servers ADD COLUMN mesh_index INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE servers ADD COLUMN control_key TEXT NOT NULL DEFAULT ''`,
@@ -683,20 +685,29 @@ type Operation struct {
 	Revision  int    `json:"revision,omitempty"`
 	// Image is what a successful deploy put live: a built image, a pulled
 	// one, or site:<build> for a static site.
-	Image      string `json:"image,omitempty"`
-	CreatedAt  string `json:"createdAt"`
-	StartedAt  string `json:"startedAt,omitempty"`
-	FinishedAt string `json:"finishedAt,omitempty"`
+	Image string `json:"image,omitempty"`
+	// Output is the last lines a failed deploy's new container printed
+	// before Passify removed it: usually why it didn't start.
+	Output []string `json:"output,omitempty"`
+	// DismissedAt is set when someone has seen the failure, so it stops
+	// asking for attention.
+	DismissedAt string `json:"dismissedAt,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	FinishedAt  string `json:"finishedAt,omitempty"`
 }
 
-const opCols = `id,service_id,project_id,target,kind,state,steps,error,actor,revision,image,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')`
+const opCols = `id,service_id,project_id,target,kind,state,steps,error,actor,revision,image,output,dismissed_at,created_at,COALESCE(started_at,''),COALESCE(finished_at,'')`
 
 func scanOp(r interface{ Scan(...any) error }) (Operation, error) {
 	var o Operation
-	var steps string
-	err := r.Scan(&o.ID, &o.ServiceID, &o.ProjectID, &o.Target, &o.Kind, &o.State, &steps, &o.Error, &o.Actor, &o.Revision, &o.Image, &o.CreatedAt, &o.StartedAt, &o.FinishedAt)
+	var steps, output string
+	err := r.Scan(&o.ID, &o.ServiceID, &o.ProjectID, &o.Target, &o.Kind, &o.State, &steps, &o.Error, &o.Actor, &o.Revision, &o.Image, &output, &o.DismissedAt, &o.CreatedAt, &o.StartedAt, &o.FinishedAt)
 	if err == nil {
 		err = json.Unmarshal([]byte(steps), &o.Steps)
+	}
+	if err == nil && output != "" {
+		_ = json.Unmarshal([]byte(output), &o.Output)
 	}
 	return o, err
 }
@@ -733,6 +744,19 @@ func (s *Store) SaveOp(ctx context.Context, o Operation) error {
 // SetOpImage records what a deploy put live.
 func (s *Store) SetOpImage(ctx context.Context, id, image string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE operations SET image=? WHERE id=?`, image, id)
+	return err
+}
+
+// SetOpOutput keeps what a failed container printed on its operation.
+func (s *Store) SetOpOutput(ctx context.Context, id string, lines []string) error {
+	b, _ := json.Marshal(lines)
+	_, err := s.db.ExecContext(ctx, `UPDATE operations SET output=? WHERE id=?`, string(b), id)
+	return err
+}
+
+// DismissOp marks a finished operation as seen.
+func (s *Store) DismissOp(ctx context.Context, id, at string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE operations SET dismissed_at=? WHERE id=?`, at, id)
 	return err
 }
 

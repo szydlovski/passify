@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -509,6 +510,11 @@ func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string
 		}
 		switch {
 		case c.RestartCount > restarts || c.State.Restarting:
+			if c.State.ExitCode == 0 {
+				// Not a crash: the main process finished, as a one-off
+				// script or a config check that gives up quietly does.
+				return errors.New("container exited (code 0) instead of staying up, and was restarted")
+			}
 			return fmt.Errorf("container crashed and restarted (exit code %d)", c.State.ExitCode)
 		case !c.State.Running:
 			return fmt.Errorf("container exited with code %d", c.State.ExitCode)
@@ -569,10 +575,28 @@ func (e *Engine) tailLogs(ctx context.Context, rep *ops.Reporter, name string, n
 		return
 	}
 	defer rc.Close()
+	var buf bytes.Buffer
+	_, _ = stdcopy.StdCopy(&buf, &buf, rc)
 	rep.Logf("── last %d lines from %s ──", n, name)
 	w := rep.Writer()
-	_, _ = stdcopy.StdCopy(w, w, rc)
+	_, _ = w.Write(buf.Bytes())
 	w.Flush()
+	// The container is removed next, so these lines are all that's left
+	// of it: keep them on the operation, where the panel shows them.
+	if lines := outputLines(buf.String()); len(lines) > 0 {
+		_ = e.st.SetOpOutput(context.WithoutCancel(ctx), rep.OpID(), lines)
+	}
+}
+
+// outputLines is a container's output as lines without blank ones.
+func outputLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, strings.TrimRight(l, " \r\t"))
+		}
+	}
+	return out
 }
 
 // stop asks a container to exit and says so, because a process that ignores
