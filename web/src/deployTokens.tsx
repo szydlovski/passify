@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { ago, describeError, Sheet, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 type Copy = (p: { label: string; value: string; hint?: string }) => ReactNode;
 
@@ -13,7 +14,7 @@ export function DeployTokensCard({ CopyField }: { CopyField: Copy }) {
   const toast = useToast();
   const ask = useConfirm();
   const [open, setOpen] = useState(false);
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the deploy tokens" />;
   const remove = async (id: string, name: string) => {
     const ok = await ask({
       title: `Remove ${name}?`, confirmLabel: "Remove", busyLabel: "Removing", danger: true,

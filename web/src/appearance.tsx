@@ -30,7 +30,7 @@ function injected(): Appearance | undefined {
 }
 
 export function useAppearance() {
-  const q = useQuery({ queryKey: ["appearance"], queryFn: api.appearance, initialData: injected, initialDataUpdatedAt: 0, staleTime: 60_000 });
+  const q = useQuery({ queryKey: ["appearance"], queryFn: api.appearance, initialData: injected, initialDataUpdatedAt: 0, staleTime: 60_000, meta: { quiet: true } });
   return q.data ?? defaultAppearance;
 }
 

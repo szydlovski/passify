@@ -983,3 +983,35 @@ img.brand-mark { object-fit: cover; }
 body.read-only :is(button.btn.primary, button.btn.danger, button.btn.danger-solid):not(.ro-keep),
 body.read-only .save-bar,
 body.read-only .ro-hide { display: none !important; }
+
+/* ---------- loading ----------
+   Skeletons hold a view's place while its data is on the way (loading.tsx). */
+.skel {
+  display: block; max-width: 100%; border-radius: calc(6px * var(--rr));
+  background: var(--surface-3); position: relative; overflow: hidden;
+}
+.skel::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 9%, transparent), transparent);
+  animation: skel 1.4s ease-in-out infinite;
+}
+@keyframes skel { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .skel::after { animation: none; } }
+.skel-row { display: flex; align-items: center; gap: calc(12px * var(--d)); padding: calc(13px * var(--d)) calc(16px * var(--d)); border-bottom: 1px solid var(--line); }
+.skel-row:last-child { border-bottom: 0; }
+.skel-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(7px * var(--d)); }
+.skel-tabs { align-items: center; height: 41px; overflow: hidden; }
+.load-error { display: flex; align-items: center; justify-content: space-between; gap: calc(12px * var(--d)); flex-wrap: wrap; }
+.health-bar {
+  position: sticky; top: 8px; z-index: 30; display: flex; align-items: center; gap: calc(10px * var(--d)); min-height: 44px;
+  padding: calc(6px * var(--d)) calc(14px * var(--d)); border: 1px solid var(--warn-line); border-radius: calc(10px * var(--rr));
+  background: var(--warn-bg); color: var(--warn-text); font-size: 13px;
+}
+.health-bar.slow { border-color: var(--line-2); background: var(--surface-2); color: var(--text-2); }
+.health-text { flex: 1; min-width: 0; }
+.health-why { opacity: .75; }
+.boot { height: 100vh; display: grid; place-items: center; }
+/* Signing in is usually instant: the spinner only shows when it isn't. */
+.boot .spinner { width: 22px; height: 22px; opacity: 0; animation: spin .8s linear infinite, boot-in .2s .25s forwards; }
+@keyframes boot-in { to { opacity: 1; } }
+@media (max-width: 760px) { .health-bar { top: calc(60px + env(safe-area-inset-top)); } }

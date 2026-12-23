@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Service, type TransferBody } from "./api";
 import { describeError, Sheet, useToast } from "./ui";
+import { useProject } from "./queries";
 
 // VarTransferSheet copies, moves or promotes a service's saved variables
 // without showing their values: the server copies sealed values directly.
@@ -11,7 +12,7 @@ type Mode = "promote" | "copy" | "move";
 export function VarTransferSheet({ s, onClose }: { s: Service; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const proj = useQuery({ queryKey: ["project", s.project], queryFn: () => api.project(s.project) });
+  const proj = useProject(s.project);
   const names = Object.keys(s.spec?.env ?? {}).sort();
   const isRef = (n: string) => /^\$\{\{env\.[A-Za-z_]\w*\}\}$/.test(s.spec?.env?.[n] ?? "");
   const [picked, setPicked] = useState<string[]>([]);

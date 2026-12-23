@@ -5,13 +5,20 @@ import { api } from "../api";
 import { ago, Crumbs, describeError, Dialog, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
 import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
+import { Skel, SkelCard, Waiting } from "../loading";
 
 export function ServerPage() {
   const { id } = useParams();
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers });
   const s = servers.data?.find((x) => x.id === id);
   if (servers.data && !s) return <Empty title="Server not found" />;
-  if (!s) return null;
+  if (!s) return (
+    <>
+      <div className="topbar"><Crumbs items={[{ label: "Servers" }]} /></div>
+      <div className="page-head"><Skel w={180} h={28} /></div>
+      <Waiting q={servers} what="the server" skel={<SkelCard lines={4} />} />
+    </>
+  );
   const gb = (b: number) => (b / 1024 ** 3).toFixed(1) + " GB";
   return (
     <>
@@ -58,7 +65,7 @@ export function ServersSettings() {
   return (
     <>
       <PassifyCard />
-      {servers.data && <OtherServers servers={servers.data.filter((x) => x.remote)} />}
+      {servers.data ? <OtherServers servers={servers.data.filter((x) => x.remote)} /> : <Waiting q={servers} what="the servers" />}
     </>
   );
 }
@@ -87,9 +94,9 @@ function CleanupButton() {
 function PassifyCard() {
   const sys = useQuery({ queryKey: ["system"], queryFn: api.system });
   const tunnel = useQuery({ queryKey: ["tunnel"], queryFn: api.tunnel });
-  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false, enabled: !!sys.data?.canUpdate });
+  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false, meta: { quiet: true }, enabled: !!sys.data?.canUpdate });
   const i = sys.data;
-  if (!i) return null;
+  if (!i) return <Waiting q={sys} what="the Passify version" />;
   const r = rel.data;
   return (
     <div className="card card-pad">

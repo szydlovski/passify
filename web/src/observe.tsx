@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type MetricSample, type ServerInfo, type Service } from "./api";
 import { bytes, Metric, MetricsTab, type Point } from "./metrics";
 import { count, ms, ProjectTraffic, TrafficView, type TrafficRange } from "./traffic";
-import { describeError, Help } from "./ui";
+import { Help } from "./ui";
+import { Waiting } from "./loading";
 
 // Observe is one place for how a service behaves: requests from the proxy's
 // access log and CPU and memory from the server's samples, under one range.
@@ -56,7 +57,7 @@ export function useResourceHistory(s: Service, range: string, enabled = true) {
   const pick = (f: (x: { cpu: number; memory: number }) => number): Point[] => pts.map((p) => ({ t: p.t * 1000, v: f(p.services![s.id]) }));
   const last: MetricSample | undefined = pts[pts.length - 1];
   return {
-    loading: q.isLoading, error: q.error,
+    q, ready: q.data !== undefined || q.fetchStatus === "idle" && !q.error && !!srv,
     cpu: pick((x) => x.cpu), memory: pick((x) => x.memory),
     now: last?.services?.[s.id],
   };
@@ -93,8 +94,7 @@ export function ObserveTab({ s }: { s: Service }) {
 function Resources({ s, range }: { s: Service; range: string }) {
   const h = useResourceHistory(s, range);
   const limit = s.spec?.limits;
-  if (h.error) return <div className="error-box">{describeError(h.error).title}</div>;
-  if (h.loading) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!h.ready) return <Waiting q={h.q} what="CPU and memory" />;
   if (!h.cpu.length) return <div className="card card-pad muted" style={{ fontSize: 13 }}>No samples in this range yet. They start within a minute of the service running.</div>;
   const fmtT = when(range);
   const peak = (p: Point[]) => Math.max(0, ...p.map((x) => x.v));
@@ -111,7 +111,7 @@ function Resources({ s, range }: { s: Service; range: string }) {
 function ServiceTraffic({ s, range }: { s: Service; range: string }) {
   const r = range as TrafficRange;
   const q = useQuery({ queryKey: ["traffic", s.id, r], queryFn: () => api.traffic(s.id, r), refetchInterval: 30_000 });
-  return <TrafficView bare range={r} setRange={() => {}} data={q.data} error={q.error}
+  return <TrafficView bare range={r} setRange={() => {}} data={q.data} q={q}
     empty="No requests in this range yet. They show up within half a minute of reaching the service's domains." />;
 }
 

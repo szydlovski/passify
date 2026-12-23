@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AlertResult, type Alerts, type AlertTest, type EmailSettings, type PushDevice } from "./api";
 import { ago, describeError, Icon, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 // Notifications: this panel is a PWA, and each browser that turns them on
 // gets alerts as Web Push notifications (phones too, once Passify is added
@@ -51,7 +52,7 @@ async function currentPush(): Promise<PushState> {
 
 export function NotificationsSection() {
   const q = useQuery({ queryKey: ["alerts"], queryFn: api.alerts });
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the alert settings" />;
   return (
     <>
       <DevicesCard a={q.data} />

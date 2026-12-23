@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type DNSHost, type Route, type Service } from "../api";
 import { DNSPill, TakeOver, useDNS } from "../dns";
 import { Crumbs, describeError, Empty, Icon, Sheet, useDomainHref, useToast } from "../ui";
+import { Skel, SkelRows, Waiting } from "../loading";
 
 interface Domain { host: string; routes: Route[]; dns?: DNSHost }
 type Health = { tone: "ok" | "warn" | "bad" | "idle"; label: string; why?: string };
@@ -61,9 +62,9 @@ export function Domains({ embedded }: { embedded?: boolean } = {}) {
         <div>
           <Head className={embedded ? "card-title" : undefined}>Routed domains</Head>
           <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-            {domains.length} {domains.length === 1 ? "domain" : "domains"}
+            {routes.data ? <>{domains.length} {domains.length === 1 ? "domain" : "domains"}</> : <Skel w={70} />}
             {needs.length > 0 && <> · <span style={{ color: "var(--warn)" }}>{needs.length} need attention</span></>}
-            {!managed && <> · <Link to="/settings/network">Connect Cloudflare</Link> to manage DNS</>}
+            {dns && !managed && <> · <Link to="/settings/network">Connect Cloudflare</Link> to manage DNS</>}
           </div>
         </div>
         {managed && (
@@ -74,7 +75,7 @@ export function Domains({ embedded }: { embedded?: boolean } = {}) {
           </div>
         )}
       </div>
-      {domains.length === 0 ? (
+      {!routes.data ? <Waiting q={routes} what="the domains" skel={<SkelRows />} /> : domains.length === 0 ? (
         <Empty title="No domains routed">Give a deployed service a domain and it appears here.</Empty>
       ) : (
         <>

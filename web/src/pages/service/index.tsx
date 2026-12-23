@@ -1,11 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate, useParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
 import { ObserveTab, routed } from "../../observe";
 import { FromRepoNotice, useFileLock } from "../../stack";
 import { ServiceBackups, useBackups } from "../../serviceBackups";
-import { api, ApiError, type Service, type Spec } from "../../api";
-import { ActionButton, Crumbs, describeError, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick } from "../../ui";
+import { api, type Service, type Spec } from "../../api";
+import { ActionButton, Crumbs, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick } from "../../ui";
 import { CronTab } from "../../serviceExtras";
 import { versionOf } from "../project";
 import { type Draft, toDraft, fromDraft, stable, type Edit } from "./draft";
@@ -21,6 +20,8 @@ import { DatabasesTab } from "./databases";
 import { VolumesTab } from "./volumes";
 import { ComposeTab } from "./compose";
 import { SettingsTab } from "./general";
+import { useServiceData } from "../../queries";
+import { isGone, SkelCard, SkelPage, SkelRows, Waiting } from "../../loading";
 
 // xterm.js is large; load it only when a terminal is opened.
 const TerminalTab = lazy(() => import("../../terminal").then((m) => ({ default: m.TerminalTab })));
@@ -35,19 +36,31 @@ const OBSERVE_KEYS = ["observe", "traffic", "metrics"];
 export function ServicePage() {
   useTick();
   const { project = "", env = "", service = "", tab = "overview" } = useParams();
-  const id = `${project}.${env}.${service}`;
-  const q = useQuery({ queryKey: ["service", id], queryFn: () => api.service(id) });
+  const q = useServiceData(project, env, service);
 
-  if (q.error) {
-    const gone = q.error instanceof ApiError && q.error.status === 404;
+  if (isGone(q.error)) {
     return (
-      <Empty title={gone ? "Service not found" : "Could not load the service"} action={<Link to={`/p/${project}/${env}`}>Back to {project}</Link>}>
-        {gone ? `There is no ${service} in ${project} / ${env}.` : describeError(q.error).title}
+      <Empty title="Service not found" action={<Link to={`/p/${project}/${env}`}>Back to {project}</Link>}>
+        There is no {service} in {project} / {env}.
       </Empty>
     );
   }
-  if (!q.data?.spec) return null;
-  return <ServiceView s={q.data} tab={tab} />;
+  if (!q.data?.spec) {
+    return (
+      <>
+        <div className="topbar">
+          <Crumbs items={[
+            { label: "Projects", to: "/projects" }, { label: project, to: `/p/${project}` },
+            { label: env, to: `/p/${project}/${env}` }, { label: service },
+          ]} />
+        </div>
+        <div className="page-head"><h1>{service}</h1></div>
+        {q.error ? <Waiting q={q} what="this service" /> : <SkelPage tabs={6}><SkelCard lines={2} /><SkelRows rows={3} /></SkelPage>}
+      </>
+    );
+  }
+  // Keyed by service: moving to another one never carries a draft over.
+  return <ServiceView key={q.data.id} s={q.data} tab={tab} />;
 }
 
 function ServiceView({ s, tab }: { s: Service; tab: string }) {
@@ -61,20 +74,24 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(current));
   const [reviewing, setReviewing] = useState(false);
   const baseRev = useRef(s.revision);
+  // What the draft started from: edits are what differs from it, so a change
+  // made elsewhere meanwhile doesn't look like one made here.
+  const baseSpec = useRef(current);
   const saved = useMemo(() => stable(fromDraft(toDraft(current))), [current]);
-  const dirty = stable(fromDraft(draft)) !== saved;
+  const now = stable(fromDraft(draft));
+  const edited = now !== stable(fromDraft(toDraft(baseSpec.current)));
+  const dirty = edited && now !== saved;
+
+  const rebase = (svc: Service) => { setDraft(toDraft(svc.spec!)); baseRev.current = svc.revision; baseSpec.current = svc.spec!; };
 
   // A new revision (saved here, by an agent, or a rollback) replaces the
   // draft unless there are unsaved edits.
   useEffect(() => {
-    if (s.revision !== baseRev.current && !dirty) {
-      setDraft(toDraft(current));
-      baseRev.current = s.revision;
-    }
+    if (s.revision !== baseRev.current && !dirty) rebase(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.revision]);
 
-  const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
+  const reset = () => rebase(s);
   // An environment managed by its passify.json changes in the file: the
   // settings show read-only (the server refuses edits anyway).
   const lock = useFileLock(s);
@@ -238,7 +255,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       )}
       {reviewing && (
         <ReviewDialog s={s} spec={fromDraft(draft)} baseRev={baseRev.current} onClose={() => setReviewing(false)}
-          onSaved={(svc) => { baseRev.current = svc.revision; setDraft(toDraft(svc.spec!)); setReviewing(false); }} />
+          onSaved={(svc) => { rebase(svc); setReviewing(false); }} />
       )}
     </>
   );

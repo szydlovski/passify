@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type Service } from "../../api";
 import { ActionButton, ago, describeError, Empty, LogView, OpState, opTitle, Steps, useWho, useOperation, useToast } from "../../ui";
 import { DeployButton } from "./deployButton";
+import { isGone, SkelRows, Waiting } from "../../loading";
 
 export function DeploymentsTab({ s }: { s: Service }) {
   const [params, setParams] = useSearchParams();
@@ -10,16 +11,19 @@ export function DeploymentsTab({ s }: { s: Service }) {
   const revs = useQuery({ queryKey: ["service", s.id, "revisions"], queryFn: () => api.revisions(s.id) });
   const deps = useQuery({ queryKey: ["service", s.id, "deployments", s.deployedRevision, s.liveImage], queryFn: () => api.deployments(s.id) });
   const selected = params.get("op") ?? s.activeOperationId ?? ops.data?.[0]?.id;
-  const op = useOperation(selected).data;
+  const opQ = useOperation(selected);
+  const op = opQ.data;
   const toast = useToast();
   const nav = useNavigate();
   const who = useWho();
 
-  if (ops.data?.length === 0) return <Empty title="No deployments yet" action={<DeployButton s={s} />} />;
+  if (!ops.data) return <Waiting q={ops} what="the deployments" skel={<SkelRows />} />;
+  if (ops.data.length === 0) return <Empty title="No deployments yet" action={<DeployButton s={s} />} />;
 
   return (
     <div className="columns">
       <div className="col-main">
+        {!op && (opQ.error && isGone(opQ.error) ? <Empty title="This operation is no longer kept" /> : <Waiting q={opQ} what="this operation" />)}
         {op && (
           <>
             <div className="card card-pad">

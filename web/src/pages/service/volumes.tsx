@@ -4,12 +4,13 @@ import { api, type Service, type SpecFile, type Volume } from "../../api";
 import { ago, Icon } from "../../ui";
 import { bytes } from "../../metrics";
 import type { Edit } from "./draft";
+import { Skel, Waiting } from "../../loading";
 
 export function VolumesTab({ s, e }: { s: Service; e: Edit }) {
   const key = ["service", s.id, "volumes", s.deployedRevision, s.status.state];
   const live = useQuery({ queryKey: key, queryFn: () => api.volumes(s.id) });
   // Sizes make Docker walk every volume, so they arrive separately.
-  const sized = useQuery({ queryKey: [...key, "size"], queryFn: () => api.volumes(s.id, true), staleTime: 30_000, enabled: !!live.data?.length });
+  const sized = useQuery({ queryKey: [...key, "size"], queryFn: () => api.volumes(s.id, true), staleTime: 30_000, meta: { quiet: true }, enabled: !!live.data?.length });
   const sizeOf = (name?: string) => sized.data?.find((m) => m.name === name)?.size ?? -1;
   const vols = e.draft.volumes ?? [];
   const editable = s.kind === "app";
@@ -22,7 +23,7 @@ export function VolumesTab({ s, e }: { s: Service; e: Edit }) {
           <div className="card-title">Mounted now</div>
           <button type="button" className="btn sm" disabled={live.isFetching || sized.isFetching} onClick={() => { live.refetch(); sized.refetch(); }}>{sized.isFetching ? "Measuring…" : "Refresh"}</button>
         </div>
-        {live.data && live.data.length === 0 ? (
+        {!live.data ? <div style={{ padding: "10px 18px 18px" }}><Waiting q={live} what="the volumes" skel={<Skel w="60%" />} /></div> : live.data.length === 0 ? (
           <div className="muted" style={{ padding: "10px 18px 18px", fontSize: 13 }}>
             {s.deployedRevision ? "No volumes: nothing this service writes survives a redeploy." : "Deploy the service to see its volumes."}
           </div>
@@ -30,7 +31,7 @@ export function VolumesTab({ s, e }: { s: Service; e: Edit }) {
           <table className="t">
             <thead><tr><th>Volume</th><th>Mounted at</th><th className="num">Size</th><th>Used by</th><th>Created</th></tr></thead>
             <tbody>
-              {(live.data ?? []).map((m) => (
+              {live.data.map((m) => (
                 <tr key={m.kind + (m.name ?? m.source) + m.target}>
                   <td>
                     {/[\/]files[\/]svc_[^\/]+[\/]r\d+[\/]/.test(m.source) ? (
@@ -51,7 +52,6 @@ export function VolumesTab({ s, e }: { s: Service; e: Edit }) {
                   <td className="muted" style={{ fontSize: 13 }}>{m.createdAt ? ago(m.createdAt) : "—"}</td>
                 </tr>
               ))}
-              {live.isLoading && <tr><td colSpan={5} className="muted"><span className="spinner" /> Loading…</td></tr>}
             </tbody>
           </table>
         )}

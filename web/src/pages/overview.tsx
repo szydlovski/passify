@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Operation } from "../api";
 import { GetStarted } from "../onboarding";
 import { ago, Crumbs, describeError, OpProgress, OpRow, statusOf, useOperation, useReadOnly, useTick, useToast } from "../ui";
+import { SkelCard, SkelRows, Waiting } from "../loading";
 
 // Overview answers "is anything wrong, and what is happening now".
 export function Overview() {
@@ -56,6 +57,8 @@ export function Overview() {
     rejected && `${rejected} ${rejected === 1 ? "change" : "changes"} rejected`,
     pendingOnly && `${pendingOnly} not deployed`,
   ].filter(Boolean).join(" · ");
+  // Without the services and the operations there is no telling whether all is well.
+  const unknown = !services.data ? services : !ops.data ? ops : undefined;
   const hosts = routes.data ? new Set(routes.data.map((r) => r.host)).size : 0;
 
   return (
@@ -66,12 +69,12 @@ export function Overview() {
           <h1>Overview</h1>
           <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
             <Link to="/projects" className="muted">{projects.data?.length ?? "–"} projects</Link> ·{" "}
-            {running}/{deployed.length} services running · {hosts} {hosts === 1 ? "domain" : "domains"}
+            {services.data ? `${running}/${deployed.length}` : "–"} services running · {routes.data ? hosts : "–"} {hosts === 1 ? "domain" : "domains"}
           </div>
         </div>
       </div>
       <GetStarted />
-      {issues === 0 ? (
+      {unknown && issues === 0 ? <Waiting q={unknown} what="what needs attention" skel={<SkelCard lines={1} />} /> : issues === 0 ? (
         <div className="card card-pad" style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 14, paddingBottom: 14 }}>
           <span style={{ color: "var(--ok)" }}>●</span> <span>All good: everything that should run is running, and nothing failed today.</span>
         </div>
@@ -138,6 +141,7 @@ export function Overview() {
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {live.map((s) => <LiveOp key={s.id} id={s.activeOperationId!} />)}
           {(ops.data ?? []).filter((o) => !liveIds.has(o.id)).slice(0, Math.max(3, 6 - live.length)).map((o) => <OpRow key={o.id} op={o} showTarget />)}
+          {!ops.data && !ops.error && <SkelRows rows={3} />}
           {ops.data?.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Nothing yet. Create a project to get started.</div>}
         </div>
       </div>

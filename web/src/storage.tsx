@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type StorageLocation, type StorageInput } from "./api";
 import { describeError, Sheet, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 // Storage locations: S3 buckets defined once (Settings → Integrations) and
 // picked by Passify's backups and by app backups.
@@ -14,7 +15,7 @@ const USED: Record<string, string> = { system: "Passify's backups", apps: "App b
 export function StorageCard() {
   const st = useStorage();
   const [open, setOpen] = useState<StorageLocation | "new" | null>(null);
-  if (!st.data) return null;
+  if (!st.data) return <Waiting q={st} what="the storage locations" />;
   const ls = st.data.locations;
   return (
     <div className="card card-pad">
