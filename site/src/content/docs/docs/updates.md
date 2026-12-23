@@ -30,6 +30,9 @@ Tick **Install new releases automatically** and pick an hour. Once a day in that
 
 Otherwise it waits a day and says why, and alerts once per version.
 
+An update waits for operations that began while it was downloading. When they
+take too long, nothing is installed and it says so.
+
 Agents on other servers follow the main server's version by themselves. Development builds never update themselves.
 
 ## By hand

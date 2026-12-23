@@ -133,6 +133,10 @@ type shared struct {
 	samples cpuSamples
 	liveMu  sync.Mutex // serializes changes to the stored live containers
 
+	started time.Time
+	// stopping: when a container was asked to exit, until it did ("server/name").
+	stopping sync.Map
+
 	// moved follows a database's move out of a stack (OnDatabaseMoved).
 	moved func(ctx context.Context, stackID, composeService, db string)
 	// relocated follows a move to another server (OnMoved).
@@ -167,7 +171,7 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log,
-		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}, lists: map[string]*remoteList{}}}
+		shared: &shared{started: time.Now(), live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}, lists: map[string]*remoteList{}}}
 	e.main = e
 	return e, nil
 }

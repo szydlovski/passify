@@ -11,7 +11,8 @@ references such as `${{shop-db.url}}` that other services can use.
 1. Open the stack, then **Settings → Compose file → Databases → Move out…**
 2. Read what changes in the compose file, and check the places Passify points
    out and what the new service doesn't get, such as published ports. User names
-   and passwords stay the same; only the host is new.
+   and passwords stay the same; only the host is new. The container's variables,
+   such as its time zone (`TZ`), come along.
 3. Press **Move**. The stack is stopped while its data is copied.
 
 If the compose file is kept in Passify, the changed file is deployed as part of

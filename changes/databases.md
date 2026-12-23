@@ -24,6 +24,10 @@
   refused and points to the upgrade. Before, the new version could not start
   on the old data.
 
+- A database that moves out of a stack keeps its container's variables, such as
+  its time zone. What it can't keep (shared memory size, ulimits, variables
+  that name a file) is listed before you confirm.
+
 **Decisions**
 
 - The database is unavailable while its data is copied, so nothing written

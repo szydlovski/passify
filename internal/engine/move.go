@@ -1099,7 +1099,7 @@ func (x *Engine) startAgain(ctx context.Context, rep *ops.Reporter, s store.Serv
 		}
 		return nil
 	}
-	_, err := x.docker.ContainerStart(ctx, m.Old, client.ContainerStartOptions{})
+	err := x.startSettled(ctx, m.Old, was.Grace())
 	if cerrdefs.IsNotFound(err) {
 		return redeploy()
 	}

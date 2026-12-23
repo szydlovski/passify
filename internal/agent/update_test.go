@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -102,6 +103,44 @@ func TestSelfUpdate(t *testing.T) {
 	a.Server = "http://127.0.0.1:1"
 	if err := a.selfUpdate(ctx, "1.2.3"); err == nil {
 		t.Error("an unreachable server updated")
+	}
+}
+
+// The agent runs ip and iptables while it writes its new version. A child
+// that hasn't got to its own program yet holds the file open.
+func TestSelfUpdateWhileForking(t *testing.T) {
+	bin := "#!/bin/sh\necho 1.2.3\n" + strings.Repeat("#padding\n", 100000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(bin)) }))
+	defer srv.Close()
+	exe := filepath.Join(t.TempDir(), "passifyd")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldExe, oldExit := executable, exit
+	executable, exit = func() (string, error) { return exe, nil }, func(int) {}
+	stop := make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		time.Sleep(600 * time.Millisecond) // the last update still calls exit
+		executable, exit = oldExe, oldExit
+	})
+	for range 2 {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = exec.Command("true").Run()
+				}
+			}
+		}()
+	}
+	a := testAgent(srv.URL)
+	for i := range 150 {
+		if err := a.selfUpdate(t.Context(), "1.2.3"); err != nil {
+			t.Fatalf("update %d: %v", i, err)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -256,7 +257,11 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	}
 	p := &ConvertPlan{Service: service, Name: name, Engine: d.Engine, Version: nd.Version, Databases: d.Databases, Host: name,
 		Inline: s.Spec.Compose.Inline != "", Spec: next, db: d}
-	p.Lost = carryOver(next, in.Container)
+	img, err := x.docker.ImageInspect(ctx, in.Container.Image)
+	if err != nil {
+		return nil, fmt.Errorf("%s: read its image: %w", service, err)
+	}
+	p.Lost = carryOver(next, in.Container, img.Config)
 	file, err := e.ComposeFile(ctx, s)
 	if err != nil {
 		return nil, err
@@ -365,9 +370,45 @@ func adminPassword(ctx context.Context, s dbEnd, env []string) (string, error) {
 	return pw, nil
 }
 
-// carryOver gives the new service the server flags of the old container,
-// and lists what it doesn't get.
-func carryOver(sp *spec.Service, in container.InspectResponse) (lost []string) {
+var (
+	// madeEnv are the variables Passify sets itself, or that only say how
+	// the first start of the old database went.
+	madeEnv = regexp.MustCompile(`^(PGDATA|HOSTNAME|POSTGRES_(USER|PASSWORD|DB)(_FILE)?|(MYSQL|MARIADB)_(ROOT_PASSWORD|USER|PASSWORD|DATABASE|ROOT_PASSWORD_HASH|PASSWORD_HASH|ALLOW_EMPTY_PASSWORD|ALLOW_EMPTY_ROOT_PASSWORD|RANDOM_ROOT_PASSWORD)(_FILE)?)$`)
+	// lostEnv need something the new service doesn't have: a file, another
+	// folder, a primary to follow.
+	lostEnv = regexp.MustCompile(`_FILE$|^POSTGRES_(HOST_AUTH_METHOD|INITDB_WALDIR)$|^MARIADB_(MASTER|REPLICATION)_`)
+)
+
+// carryOver gives the new service the server flags and variables of the old
+// container (its time zone, for one), and lists what it doesn't get. img is
+// what the old container's image sets.
+func carryOver(sp *spec.Service, in container.InspectResponse, img *dockerspec.DockerOCIImageConfig) (lost []string) {
+	if img == nil {
+		img = &dockerspec.DockerOCIImageConfig{}
+	}
+	var vars []string
+	for _, kv := range in.Config.Env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch {
+		case slices.Contains(img.Env, kv) || madeEnv.MatchString(k):
+		case lostEnv.MatchString(k) || strings.Contains(v, "${{"): // Passify would read that as a reference
+			vars = append(vars, k)
+		default:
+			if sp.Env == nil {
+				sp.Env = map[string]string{}
+			}
+			sp.Env[k] = v
+		}
+	}
+	if slices.Sort(vars); len(vars) > 0 {
+		lost = append(lost, "its variable "+strings.Join(vars, ", "))
+	}
+	if in.Config.User != "" && in.Config.User != img.User {
+		lost = append(lost, "its user "+in.Config.User)
+	}
+	if !slices.Equal(in.Config.Entrypoint, img.Entrypoint) {
+		lost = append(lost, "its entrypoint")
+	}
 	cmd := in.Config.Cmd
 	if len(cmd) > 1 || len(cmd) == 1 && strings.HasPrefix(cmd[0], "-") {
 		flags := strings.ToLower(strings.Join(cmd, " "))
@@ -395,6 +436,15 @@ func carryOver(sp *spec.Service, in container.InspectResponse) (lost []string) {
 		}
 		if h.Resources.Memory > 0 || h.Resources.NanoCPUs > 0 {
 			lost = append(lost, "its CPU and memory limits")
+		}
+		if h.ShmSize > 0 && h.ShmSize != 64<<20 { // Docker's own
+			lost = append(lost, "its shared memory size (shm_size)")
+		}
+		if len(h.Resources.Ulimits) > 0 {
+			lost = append(lost, "its ulimits")
+		}
+		if len(h.Sysctls) > 0 {
+			lost = append(lost, "its sysctls")
 		}
 	}
 	return lost
@@ -866,9 +916,25 @@ func (x *Engine) stopOthers(ctx context.Context, rep *ops.Reporter, s store.Serv
 // startStopped starts what a conversion stopped, the database first.
 func (x *Engine) startStopped(ctx context.Context, rep *ops.Reporter, list []stoppedContainer) error {
 	for _, db := range []bool{true, false} {
+		grace := 30 // what they were stopped with
+		if db {
+			grace = 120
+		}
 		for _, o := range list {
 			if o.DB != db {
 				continue
+			}
+			in, err := x.docker.ContainerInspect(ctx, o.ID, client.ContainerInspectOptions{})
+			if err != nil {
+				return err
+			}
+			// Each lost its restart policy right before it was stopped: one
+			// that still has it was never asked to go.
+			h := in.Container.HostConfig
+			if h == nil || h.RestartPolicy.IsNone() || h.RestartPolicy.Name != o.Restart {
+				if err := x.settleStop(ctx, o.ID, grace); err != nil {
+					return err
+				}
 			}
 			if _, err := x.docker.ContainerUpdate(ctx, o.ID, client.ContainerUpdateOptions{RestartPolicy: &container.RestartPolicy{Name: o.Restart, MaximumRetryCount: o.Retries}}); err != nil {
 				return err
