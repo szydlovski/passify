@@ -8,6 +8,7 @@ import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
 import { ago, Crumbs, describeError, Dialog, Help, Icon, useToast } from "../ui";
 import { StorageCard } from "../storage";
+import { SkelRows, Waiting } from "../loading";
 
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
@@ -27,8 +28,7 @@ export function Backups() {
         <div className="title-row"><h1>Backups</h1></div>
         <div className="actions"><Link to="/settings/backups" className="btn">Storage, key and schedule</Link></div>
       </div>
-      {q.error && <div className="error-box">{describeError(q.error).title}</div>}
-      {d && (
+      {!d ? <Waiting q={q} what="the backups" skel={<SkelRows />} /> : (
         <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
           {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}. <Link to="/settings/backups">Add a storage location</Link></div>}
           {d.apps.warning && d.apps.warning !== d.system.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
@@ -57,7 +57,7 @@ export function BackupSettings() {
   return (
     <>
       <StorageCard />
-      {d && (
+      {!d ? <Waiting q={q} what="the backup schedule" /> : (
         <>
           <SystemSchedule info={d} />
           <AppDestination info={d} />

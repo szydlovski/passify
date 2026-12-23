@@ -7,7 +7,8 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type Service } from "./api";
 import { EnvEditor } from "./envEditor";
-import { describeError, Icon, useConfirm, useToast } from "./ui";
+import { Icon, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 export function SharedVariables({ project, env, services }: { project: string; env: string; services: Service[] }) {
   const qc = useQueryClient();
@@ -25,8 +26,7 @@ export function SharedVariables({ project, env, services }: { project: string; e
     return out.sort();
   }, [saved, cur]);
 
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!q.data) return <Waiting q={q} what="the variables" />;
   const usedBy = q.data.usedBy ?? {};
   const affected = [...new Set(changed.flatMap((k) => usedBy[k] ?? []))].sort();
 

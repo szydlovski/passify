@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ConnectedApp } from "../api";
-import { ago, Crumbs, describeError, Help, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, Help, useConfirm, useToast } from "../ui";
+import { Waiting } from "../loading";
 
 // Agents: where assistants connect (MCP over HTTP with OAuth) and the apps
 // that already did.
@@ -66,7 +67,7 @@ export function Agents({ embedded }: { embedded?: boolean } = {}) {
               <div className="card-title">Connected apps</div>
             </div>
           </div>
-          {q.error ? <div className="error-box">{describeError(q.error).title}</div> : !q.data ? null : q.data.apps.length === 0 ? (
+          {!q.data ? <Waiting q={q} what="the connected apps" /> : q.data.apps.length === 0 ? (
             <div className="muted" style={{ fontSize: 13 }}>No apps connected.</div>
           ) : (
             <div className="table-wrap">

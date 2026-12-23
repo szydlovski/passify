@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Waiting } from "./loading";
 import { api, type Domain, type Service } from "./api";
 import { describeError, Help, useConfirm, useReadOnly, useToast } from "./ui";
 import "./domainOptions.css";
@@ -179,7 +180,7 @@ function AccessPassword({ s, asked }: { s: Service; asked: boolean }) {
     }
     setBusy(false);
   };
-  if (!q.data) return q.error ? <span className="bad-text">{describeError(q.error).title}</span> : <span className="spinner" />;
+  if (!q.data) return <Waiting q={q} what="the protection" />;
   if (readOnly) return <span className="muted" style={{ fontSize: 13 }}>{has ? "Password set" : "No password yet, so nobody gets in"}</span>;
   return (
     <>

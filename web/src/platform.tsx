@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useDNS } from "./dns";
 import { describeError, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 export function PlatformDomainCard() {
   const q = useQuery({ queryKey: ["platform"], queryFn: api.platform, refetchInterval: (x) => (x.state.data?.issuing ? 3000 : false) });
@@ -14,7 +15,7 @@ export function PlatformDomainCard() {
   const ask = useConfirm();
   const [val, setVal] = useState<string | null>(null);
   const [renewing, setRenewing] = useState(false);
-  if (!q.data) return null;
+  if (!q.data) return <Waiting q={q} what="the platform domain" />;
   const v = q.data;
   const cur = v.domain;
   const next = (val ?? cur).trim().toLowerCase().replace(/^\*\./, "");

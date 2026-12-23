@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Service, type TrafficPoint, type TrafficReport } from "./api";
 import { bytes, Metric, type Point } from "./metrics";
-import { describeError } from "./ui";
+import { Waiting, type Waitable } from "./loading";
 
 export const TRAFFIC_RANGES = ["1h", "24h", "7d", "30d"] as const;
 export type TrafficRange = (typeof TRAFFIC_RANGES)[number];
@@ -46,14 +46,14 @@ export function TrafficTab({ s }: { s: Service }) {
   const q = useQuery({ queryKey: ["traffic", s.id, range], queryFn: () => api.traffic(s.id, range), refetchInterval: 30_000 });
   const routed = (s.spec?.domains?.length ?? 0) > 0 || s.kind === "static";
   return (
-    <TrafficView range={range} setRange={setRange} data={q.data} error={q.error}
+    <TrafficView range={range} setRange={setRange} data={q.data} q={q}
       empty={routed ? "No requests in this range yet. Traffic shows up here within half a minute of reaching the service's domains."
         : "This service has no domain, so the proxy sends it no requests. Workers, databases and TCP ports aren't counted."} />
   );
 }
 
-export function TrafficView({ range, setRange, data, error, empty, title, bare }: {
-  range: TrafficRange; setRange: (r: TrafficRange) => void; data?: TrafficReport; error: unknown; empty: string; title?: string;
+export function TrafficView({ range, setRange, data, q, empty, title, bare }: {
+  range: TrafficRange; setRange: (r: TrafficRange) => void; data?: TrafficReport; q: Waitable; empty: string; title?: string;
   // bare leaves out the range picker, for pages that have their own.
   bare?: boolean;
 }) {
@@ -63,8 +63,7 @@ export function TrafficView({ range, setRange, data, error, empty, title, bare }
       <div style={{ marginLeft: "auto" }}><RangeTabs range={range} set={setRange} /></div>
     </div>
   );
-  if (error) return <div className="stack-16">{head}<div className="error-box">{describeError(error).title}</div></div>;
-  if (!data) return <div className="stack-16">{head}<div className="muted"><span className="spinner" /> Loading traffic…</div></div>;
+  if (!data) return <div className="stack-16">{head}<Waiting q={q} what="the traffic" /></div>;
   const t = data.totals;
   const fmtT = when(range);
   const series = (pick: (p: TrafficPoint) => number): Point[] => data.series.map((p) => ({ t: p.t * 1000, v: pick(p) }));
@@ -205,7 +204,7 @@ export function ProjectTraffic({ project, env, services }: { project: string; en
     .sort((a, b) => b.o!.totals.requests - a.o!.totals.requests);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <TrafficView range={range} setRange={setRange} data={q.data?.report} error={q.error}
+      <TrafficView range={range} setRange={setRange} data={q.data?.report} q={q}
         empty={`No requests reached ${env} in this range yet.`} />
       {rows.length > 0 && (
         <div className="card table-wrap">

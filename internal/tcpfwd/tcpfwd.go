@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,9 @@ type Rule struct {
 	// Allow, when set, says whether a connection from this address may
 	// go through; the others are closed at once.
 	Allow func(from net.Addr) bool
+	// Elsewhere takes any free port of Host when Port is taken there. The
+	// caller sends traffic for Port to the one Status names.
+	Elsewhere bool
 }
 
 func (r Rule) key() string { return fmt.Sprintf("%s/%s/%d", r.Network, r.Host, r.Port) }
@@ -47,6 +51,7 @@ type Status struct {
 	ServiceID string `json:"serviceId"`
 	Label     string `json:"label"`
 	Listening bool   `json:"listening"`
+	Actual    int    `json:"actual,omitempty"` // the port it got instead, see Elsewhere
 	Error     string `json:"error,omitempty"`
 	Active    int64  `json:"active"`
 	Total     int64  `json:"total"`
@@ -55,6 +60,7 @@ type Status struct {
 type listener struct {
 	rule   Rule
 	ln     net.Listener
+	actual int // the port when it isn't the rule's
 	err    error
 	active atomic.Int64
 	total  atomic.Int64
@@ -111,6 +117,12 @@ func (f *Forwarder) Sync(rules []Rule) {
 			addr = net.JoinHostPort(r.Host, fmt.Sprint(r.Port))
 		}
 		ln, err := net.Listen(r.Network, addr)
+		if err != nil && r.Elsewhere && r.Host != "" && errors.Is(err, syscall.EADDRINUSE) {
+			if other, oerr := net.Listen(r.Network, net.JoinHostPort(r.Host, "0")); oerr == nil {
+				ln, err = other, nil
+				l.actual = other.Addr().(*net.TCPAddr).Port
+			}
+		}
 		if err != nil {
 			l.err, l.retry = err, time.Now().Add(30*time.Second)
 			if r.Network == "tcp6" && strings.Contains(err.Error(), "address family not supported") {
@@ -136,7 +148,7 @@ func (f *Forwarder) Statuses() []Status {
 	for _, l := range f.ls {
 		l.mu.Lock()
 		st := Status{Network: l.rule.Network, Host: l.rule.Host, Port: l.rule.Port, ServiceID: l.cur.ServiceID, Label: l.cur.Label,
-			Listening: l.ln != nil, Active: l.active.Load(), Total: l.total.Load()}
+			Listening: l.ln != nil, Actual: l.actual, Active: l.active.Load(), Total: l.total.Load()}
 		if l.err != nil {
 			st.Error = l.err.Error()
 		}

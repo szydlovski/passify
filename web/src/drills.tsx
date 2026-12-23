@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Drill, type DrillCheck } from "./api";
 import { ago, describeError, Dialog, Help, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -30,8 +31,7 @@ export function RestoreDrills() {
       toast({ title: describeError(e).title, body: describeError(e).body, bad: true });
     }
   };
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!d) return null;
+  if (!d) return <Waiting q={q} what="the restore drills" />;
   const last = d.drills.find((x) => x.state !== "running");
   return (
     <div className="card table-wrap">

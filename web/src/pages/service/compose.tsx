@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type Service } from "../../api";
 import { Icon, repoName } from "../../ui";
 import type { Edit } from "./draft";
+import { Skel, Waiting } from "../../loading";
 
 export function ComposeTab({ s, e }: { s: Service; e: Edit }) {
   const file = useQuery({ queryKey: ["service", s.id, "compose", s.deployedRevision], queryFn: () => api.composeFile(s.id) });
@@ -52,7 +53,7 @@ export function ComposeTab({ s, e }: { s: Service; e: Edit }) {
       </div>
       {file.data?.content ? (
         <pre className="diff code" style={{ maxHeight: 560, overflow: "auto", margin: 0, whiteSpace: "pre" }}>{file.data.content}</pre>
-      ) : (
+      ) : file.data === undefined && s.deployedRevision > 0 ? <Waiting q={file} what="the file" skel={<Skel h={120} />} /> : (
         <div className="muted" style={{ fontSize: 13 }}>Deploy once to fetch the file from the repository.</div>
       )}
       <div className="muted" style={{ fontSize: 12 }}>
