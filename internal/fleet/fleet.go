@@ -77,7 +77,13 @@ type Fleet struct {
 	pushed   map[string]nodeState // what each agent last accepted
 	keys     map[string]string    // control key → server id
 	ensured  time.Time
+	reach    map[string]*reachState // which servers answer over the mesh (Watch)
+	conns    map[string]*connSet    // open connections to each server's Docker
+	pushing  map[string]*sync.Mutex // one state push per server at a time
 	onReport func(serverID string)
+	// onReachable: see OnReachable.
+	onReachable func(serverID string)
+	ping        func(context.Context, store.RemoteServer) error
 }
 
 type remoteClient struct {
@@ -94,7 +100,8 @@ type nodeState struct {
 
 func New(st *store.Store, docker *client.Client, dataDir string, log *slog.Logger) *Fleet {
 	f := &Fleet{st: st, log: log, dataDir: dataDir, docker: docker,
-		clients: map[string]remoteClient{}, state: map[string]nodeState{}, pushed: map[string]nodeState{}, keys: map[string]string{}}
+		clients: map[string]remoteClient{}, state: map[string]nodeState{}, pushed: map[string]nodeState{}, keys: map[string]string{},
+		reach: map[string]*reachState{}, conns: map[string]*connSet{}, pushing: map[string]*sync.Mutex{}, ping: ping}
 	f.key, f.keyErr = mesh.LoadKey(filepath.Join(dataDir, "wireguard.key"))
 	return f
 }
@@ -427,20 +434,24 @@ func (f *Fleet) serveFront() {
 	go func() { _ = srv.Serve(ln) }()
 }
 
-// server reads a remote server and checks it can take calls.
+// server reads a remote server and checks it can take calls. It never
+// waits: a server known to be out of reach is refused at once.
 func (f *Fleet) server(ctx context.Context, id string) (store.RemoteServer, error) {
 	s, err := f.st.RemoteServer(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return s, fmt.Errorf("server %s no longer exists", id)
+		return s, &UnreachableError{ServerID: id, Name: id, Reason: "no longer exists"}
 	}
 	if err != nil {
 		return s, err
 	}
 	if time.Since(s.LastSeen) > OfflineAfter {
-		return s, fmt.Errorf("server %s is offline (last report %s)", s.Name, ago(s.LastSeen))
+		return s, &UnreachableError{ServerID: id, Name: s.Name, Reason: "is offline (last report " + ago(s.LastSeen) + ")"}
 	}
 	if s.ControlKey == "" {
 		return s, fmt.Errorf("server %s hasn't joined the mesh: update its agent to v0.9 and run it without -no-mesh", s.Name)
+	}
+	if r := f.Reach(id); r.Known && !r.OK {
+		return s, &UnreachableError{ServerID: id, Name: s.Name, Reason: fmt.Sprintf("can't be reached over the mesh (last answer %s: %s)", ago(r.LastOK), r.Err)}
 	}
 	return s, nil
 }
@@ -467,10 +478,15 @@ func (f *Fleet) Docker(ctx context.Context, serverID string) (*client.Client, er
 	if c, ok := f.clients[serverID]; ok && c.key == s.ControlKey && c.idx == s.MeshIndex {
 		return c.c, nil
 	}
+	conns := f.conns[serverID]
+	if conns == nil {
+		conns = &connSet{conns: map[*trackedConn]struct{}{}}
+		f.conns[serverID] = conns
+	}
 	c, err := client.New(
 		client.WithHost("tcp://"+net.JoinHostPort(mesh.NodeAddr(s.MeshIndex).String(), strconv.Itoa(mesh.ControlPort))),
 		client.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + s.ControlKey}),
-		client.WithDialContext((&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext),
+		client.WithDialContext(conns.dial),
 	)
 	if err != nil {
 		return nil, err
@@ -498,6 +514,8 @@ func (f *Fleet) DockerEnv(ctx context.Context, serverID string) ([]string, error
 		"DOCKER_CONFIG=" + dir}, nil
 }
 
+var callClient = &http.Client{Transport: &http.Transport{IdleConnTimeout: time.Minute, DialContext: dialMesh}}
+
 func (f *Fleet) call(ctx context.Context, s store.RemoteServer, method, path string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -511,7 +529,7 @@ func (f *Fleet) call(ctx context.Context, s store.RemoteServer, method, path str
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.ControlKey)
-	res, err := http.DefaultClient.Do(req)
+	res, err := callClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("server %s: %w", s.Name, err)
 	}
@@ -564,14 +582,39 @@ func (f *Fleet) SetState(ctx context.Context, serverID string, addrs []string, r
 		if err := f.Ensure(ctx); err != nil {
 			return err
 		}
-	} else {
-		s, err := f.server(ctx, serverID)
-		if err != nil {
-			return err
-		}
-		if err := f.call(ctx, s, "PUT", "/passify/state", map[string]any{"addrs": addrs, "relays": relays, "egress": egress}, nil); err != nil {
-			return err
-		}
+		f.mu.Lock()
+		f.pushed[""] = want
+		f.mu.Unlock()
+		return nil
+	}
+	return f.push(ctx, serverID)
+}
+
+// push sends a server its latest state, one push at a time: a slow push
+// of an older state never lands after a newer one.
+func (f *Fleet) push(ctx context.Context, serverID string) error {
+	f.mu.Lock()
+	lock := f.pushing[serverID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		f.pushing[serverID] = lock
+	}
+	f.mu.Unlock()
+	lock.Lock()
+	defer lock.Unlock()
+	f.mu.Lock()
+	want := f.state[serverID]
+	same := reflect.DeepEqual(f.pushed[serverID], want)
+	f.mu.Unlock()
+	if same {
+		return nil
+	}
+	s, err := f.server(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	if err := f.call(ctx, s, "PUT", "/passify/state", map[string]any{"addrs": want.Addrs, "relays": want.Relays, "egress": want.Egress}, nil); err != nil {
+		return err
 	}
 	f.mu.Lock()
 	f.pushed[serverID] = want

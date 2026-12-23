@@ -2,15 +2,18 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
 
+	"passify/internal/mesh"
 	"passify/internal/proxy"
 	"passify/internal/secret"
 	"passify/internal/spec"
@@ -106,6 +109,33 @@ func TestImagesToRemove(t *testing.T) {
 	want := "passify/a:r2,passify/a:r3,passify/gone:r1"
 	if strings.Join(got, ",") != want {
 		t.Fatalf("removing %v, want %s", got, want)
+	}
+}
+
+// An image shipped to another server has two names here: they count as one
+// and go together.
+func TestImagesToRemoveShipped(t *testing.T) {
+	var images []builtImage
+	for r := 1; r <= 5; r++ {
+		tag := fmt.Sprintf("passify/a:r%d", r)
+		images = append(images, builtImage{Tag: tag, Repo: "passify/a", Created: int64(r)},
+			builtImage{Tag: mesh.Registry + "/" + tag, Repo: "passify/a", Created: int64(r)})
+	}
+	var got []string
+	for _, r := range imagesToRemove(images, map[string]bool{mesh.Registry + "/passify/a:r5": true}, map[string]bool{"passify/a": true}, 2) {
+		got = append(got, strings.TrimPrefix(r.Tag, mesh.Registry+"/"))
+	}
+	sort.Strings(got)
+	if want := "passify/a:r1,passify/a:r1,passify/a:r2,passify/a:r2"; strings.Join(got, ",") != want {
+		t.Errorf("removing %v, want %s", got, want)
+	}
+}
+
+func TestTagsToForget(t *testing.T) {
+	got := tagsToForget(map[string][]string{"passify/a": {"r1", "r2"}, "passify/gone": {"r1"}, "other/x": {"v1"}},
+		map[string]bool{"passify/a:r2": true})
+	if want := "passify/a/_manifests/tags/r1,passify/gone/_manifests/tags/r1"; strings.Join(got, ",") != want {
+		t.Errorf("forgetting %v, want %s", got, want)
 	}
 }
 

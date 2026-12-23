@@ -253,7 +253,7 @@ func TestE2EStaticAndComposeElsewhere(t *testing.T) {
 	// Removing it takes the stack down where it runs.
 	stack, _ = st.Service(ctx, stack.ID)
 	runOp(t, runner, st, stack.ID, func(ctx context.Context, rep *ops.Reporter) error {
-		return e.Remove(ctx, rep, stack, stackSpec, true)
+		return e.Remove(ctx, rep, stack, stackSpec, true, false)
 	})
 	if out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project="+composeProject(stack)).Output(); strings.TrimSpace(string(out)) != "" {
 		t.Errorf("stack containers left: %s", out)

@@ -7,6 +7,7 @@ export interface ServerInfo {
   httpPort: number; httpsPort: number; github: boolean;
   remote?: boolean; lastSeen?: string; hostname?: string; version?: string;
   services?: number; mesh?: MeshInfo;
+  problem?: string; reachedAt?: string;
 }
 
 export interface MeshSettings { listenPort?: number; endpoint4?: string; endpoint6?: string; noIPv6?: boolean }
@@ -34,7 +35,7 @@ export interface MetricSample {
 }
 
 export interface ServerMetrics { range: string; step: number; points: MetricSample[]; latest: MetricSample | null; services: Record<string, string> }
-export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; errors?: string[] }
+export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; registryRemoved: number; registryReclaimed: number; errors?: string[] }
 
 export type SharedPostgres = {
   running: boolean; version: string; databases: number; sizeBytes: number;
@@ -53,7 +54,7 @@ export const dataApi = {
   servers: () => call<ServerInfo[]>("GET", "/servers"),
   addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string; install: string }>("POST", "/servers", { name }),
   setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),
-  removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
+  removeServer: (id: string, force = false) => call<void>("DELETE", `/servers/${id}${force ? "?force=1" : ""}`),
   renameServer: (id: string, name: string) =>
     call<{ id: string; name: string; services: number; warning?: string }>("PATCH", `/servers/${encodeURIComponent(id)}`, { name }),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),

@@ -61,6 +61,7 @@ export function ProjectPage() {
   const ops = useQuery({ queryKey: ["ops", "project", project], queryFn: () => api.operations({ project, limit: 100 }), enabled: tab === "activity" && feed === "deploys" });
   const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" && feed === "changes" });
   const removeEnv = useDeleteEnvironment();
+  const removeProject = useDeleteProject();
   const who = useWho();
   const readOnly = useReadOnly();
 
@@ -129,7 +130,7 @@ export function ProjectPage() {
             <Menu label="Environment actions" align="left" items={[
               { label: `New environment from ${envName}…`, onSelect: () => setAddingEnv(true) },
               "sep",
-              { label: current.preview ? "Remove preview…" : `Delete ${envName}…`, danger: true, onSelect: () => removeEnv(p.name, current) },
+              { label: current.preview ? "Remove preview…" : `Delete ${envName}…`, danger: true, onSelect: () => removeEnv(p.name, current, data.data.services.some((s) => s.environment === envName && s.status.state === "unreachable")) },
             ]} />
           )}
           </div>
@@ -292,10 +293,17 @@ export function ProjectPage() {
               <div className="section-label">Environment</div>
               <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "14px 20px" }}>
                 <span className="muted">{current.preview ? "Removes this preview's services and data." : `Removes every service in ${envName} with its data and shared variables.`}</span>
-                <button type="button" className="btn danger" onClick={() => removeEnv(p.name, current)}>{current.preview ? "Remove preview…" : `Delete ${envName}…`}</button>
+                <button type="button" className="btn danger" onClick={() => removeEnv(p.name, current, data.data.services.some((s) => s.environment === envName && s.status.state === "unreachable"))}>{current.preview ? "Remove preview…" : `Delete ${envName}…`}</button>
               </div>
             </div>
           )}
+          <div>
+            <div className="section-label">Project</div>
+            <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "14px 20px" }}>
+              <span className="muted">Removes {p.name} with every environment, service and their data.</span>
+              <button type="button" className="btn danger" onClick={() => removeProject(p.name, data.data.services)}>Delete {p.name}…</button>
+            </div>
+          </div>
         </section>
         </fieldset>
       )}
@@ -315,20 +323,45 @@ export function ProjectPage() {
   );
 }
 
+const AWAY = " Some of it is on a server that can't be reached: that part is removed when the server answers again.";
+
+function useDeleteProject() {
+  const ask = useConfirm();
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const toast = useToast();
+  return async (project: string, services: Service[]) => {
+    const away = services.some((s) => s.status.state === "unreachable");
+    const n = services.length;
+    const ok = await ask({
+      title: `Delete ${project}?`, confirmLabel: "Delete project", busyLabel: "Deleting", danger: true,
+      body: <>Stops and removes {n === 1 ? "its service" : n ? <>all <b>{n} services</b></> : "its environments"} with their volumes and data, and its variables. This can't be undone.{away && AWAY}</>,
+      run: async () => {
+        await api.deleteProject(project, true, away);
+        await qc.invalidateQueries({ queryKey: ["projects"] });
+      },
+    });
+    if (ok) {
+      toast({ title: n ? `Deleting ${project}` : `${project} deleted` });
+      nav("/projects");
+    }
+  };
+}
+
 function useDeleteEnvironment() {
   const ask = useConfirm();
   const qc = useQueryClient();
   const nav = useNavigate();
   const toast = useToast();
-  return async (project: string, env: Environment) => {
+  return async (project: string, env: Environment, away: boolean) => {
     const ok = await ask({
       title: `Delete ${env.name}?`, confirmLabel: env.preview ? "Remove preview" : "Delete environment", busyLabel: "Deleting", danger: true,
       body: env.preview
         ? <>Removes this preview's services, data and addresses. Pushing to the pull request again brings it back.</>
-        : <>Stops and removes every service in {env.name} with its volumes and data, and its shared variables. This can't be undone.</>,
+        : <>Stops and removes every service in {env.name} with its volumes and data, and its shared variables. This can't be undone.{away && AWAY}</>,
       run: async () => {
         if (env.preview) await api.deletePreview(project, env.preview.number);
-        else await api.deleteEnvironment(project, env.name, true);
+        else await api.deleteEnvironment(project, env.name, true, away);
         await qc.invalidateQueries({ queryKey: ["project", project] });
       },
     });
