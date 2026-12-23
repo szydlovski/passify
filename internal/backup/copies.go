@@ -217,10 +217,17 @@ func (r rules) of(k Kind, serviceID string) *Target {
 	if k == System {
 		return r.system
 	}
-	if t := findTarget(r.apps.Retired[serviceID], r.id); t != nil {
-		return t
+	old, until := r.before(serviceID)
+	if old != nil && until.IsZero() {
+		return old
 	}
-	return findTarget(r.apps.TargetsOf(serviceID), r.id)
+	return cmp.Or(findTarget(r.apps.TargetsOf(serviceID), r.id), old)
+}
+
+// before is the rule a service had of its own, for its copies made before
+// until (zero: for all).
+func (r rules) before(serviceID string) (t *Target, until time.Time) {
+	return findTarget(r.apps.Retired[serviceID], r.id), r.apps.RetiredUntil[serviceID]
 }
 
 // widest is the longest rule of all that name this location, nil when
@@ -668,15 +675,25 @@ func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule ru
 				times, good = append(times, f.at), append(good, f)
 			}
 		}
+		keepDays := rt.KeepDays
+		expired := rt.expired(times, now)
+		if old, until := rule.before(service[s]); k == Apps && old != nil {
+			keepDays = max(keepDays, old.KeepDays)
+			for i, x := range old.expired(times, now) {
+				if times[i].Before(until) && !x {
+					expired[i] = false
+				}
+			}
+		}
 		var gone []file
-		for i, x := range rt.expired(times, now) {
+		for i, x := range expired {
 			if x {
 				gone = append(gone, good[i])
 			}
 		}
 		for _, f := range files {
 			// Damaged ones go by age, once something better is there.
-			if !f.good && len(good) > 0 && good[0].run > f.run && f.at.Before(now.AddDate(0, 0, -rt.KeepDays)) {
+			if !f.good && len(good) > 0 && good[0].run > f.run && f.at.Before(now.AddDate(0, 0, -keepDays)) {
 				gone = append(gone, f)
 			}
 		}

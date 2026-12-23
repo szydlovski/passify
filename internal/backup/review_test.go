@@ -189,7 +189,7 @@ func TestDrillWhileFilesLeave(t *testing.T) {
 	w := twoTargets(t, true)
 	ctx := context.Background()
 	run, _ := w.m.RunNow(ctx, Apps, "test", nil)
-	ts, err := w.m.targets(ctx)
+	ts, _, err := w.m.targets(ctx)
 	if err != nil || !ts[0].item.Local {
 		t.Fatal(err)
 	}
