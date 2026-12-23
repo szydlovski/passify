@@ -11,17 +11,140 @@ import (
 	"strings"
 )
 
-// Storage locations are S3 buckets defined once (Settings → Integrations)
-// and picked by each backup system. Both systems may share one: their files
-// live under <prefix>system/ and <prefix>apps/.
+// Storage locations are places off this server, defined once (Settings →
+// Backups) and picked by each backup system: an S3 bucket, a folder where a
+// network share is mounted, or a folder reached over SFTP. Both systems may
+// share one: their files live under system/ and apps/ in it.
 
 const locationsKey = "storage.locations"
 
-// Location is a named S3 destination.
+// The types of storage location.
+const (
+	TypeS3     = "s3"
+	TypeFolder = "folder"
+	TypeSFTP   = "sftp"
+)
+
+// Location is a named place for copies. The S3 settings sit next to the
+// name, where versions before 2.0 put them.
 type Location struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	Type string `json:"type,omitempty"` // blank: s3
 	S3Config
+	Folder *FolderConfig `json:"folder,omitempty"`
+	SFTP   *SFTPConfig   `json:"sftp,omitempty"`
+}
+
+func (l Location) kind() string {
+	if l.Type == "" {
+		return TypeS3
+	}
+	return l.Type
+}
+
+// prepare cleans up a location's settings; blank secrets keep old's, as
+// long as they would go to the same place.
+func (l *Location) prepare(old *Location) error {
+	l.Name = strings.TrimSpace(l.Name)
+	l.Type = l.kind()
+	if old != nil && old.kind() != l.Type {
+		return errors.New("a location can't change its type; add a new one instead")
+	}
+	switch l.Type {
+	case TypeS3:
+		l.Folder, l.SFTP = nil, nil
+		var o *S3Config
+		if old != nil {
+			o = &old.S3Config
+		}
+		return prepareS3(&l.S3Config, o)
+	case TypeFolder:
+		l.S3Config, l.SFTP = S3Config{}, nil
+		if l.Folder == nil {
+			return errors.New("the folder is missing")
+		}
+		f := *l.Folder
+		f.Path = strings.TrimSpace(f.Path)
+		if len(f.Path) > 1 {
+			f.Path = strings.TrimRight(f.Path, "/")
+		}
+		l.Folder = &f
+		return f.Validate()
+	case TypeSFTP:
+		l.S3Config, l.Folder = S3Config{}, nil
+		if l.SFTP == nil {
+			return errors.New("the server is missing")
+		}
+		c := *l.SFTP
+		c.Host, c.User, c.HostKey = strings.TrimSpace(c.Host), strings.TrimSpace(c.User), strings.TrimSpace(c.HostKey)
+		c.Path = strings.TrimSpace(c.Path)
+		if len(c.Path) > 1 {
+			c.Path = strings.TrimRight(c.Path, "/")
+		}
+		if c.Port == 0 {
+			c.Port = 22
+		}
+		// The password never follows to another server.
+		if old != nil && old.SFTP != nil && old.SFTP.addr() == c.addr() {
+			if c.Password == "" && c.PrivateKey == "" && old.SFTP.User == c.User {
+				c.Password, c.PrivateKey = old.SFTP.Password, old.SFTP.PrivateKey
+			}
+			if c.HostKey == "" {
+				c.HostKey = old.SFTP.HostKey
+			}
+		}
+		l.SFTP = &c
+		return c.Validate()
+	}
+	return fmt.Errorf("%q is not a type of storage location; use s3, folder or sftp", l.Type)
+}
+
+// Prepare fills in and checks a location's settings the way saving it does.
+func (m *Manager) Prepare(ctx context.Context, l Location) (Location, error) {
+	var old *Location
+	if l.ID != "" {
+		o, err := m.Location(ctx, l.ID)
+		if err != nil {
+			return l, err
+		}
+		old = &o
+	}
+	return l, l.prepare(old)
+}
+
+// ErrHostKey means that nobody confirmed the SFTP server's key yet.
+var ErrHostKey = errors.New("confirm the server's host key first")
+
+// TestLocation proves that a location takes, lists, returns and deletes a
+// file. The folder is made ready for backups on the way.
+func (m *Manager) TestLocation(ctx context.Context, l Location) error {
+	if l.kind() == TypeSFTP && l.SFTP.HostKey == "" {
+		return ErrHostKey
+	}
+	t, err := m.open(l)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	if p, ok := t.(interface{ prepare(context.Context) error }); ok {
+		if err := p.prepare(ctx); err != nil {
+			return err
+		}
+	}
+	return t.Check(ctx)
+}
+
+func (m *Manager) locationNames(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	ls, err := m.Locations(ctx)
+	if err != nil {
+		return out
+	}
+	for _, l := range ls {
+		out[l.ID] = l.Name
+	}
+	return out
 }
 
 // ErrNoLocation means a storage location id names nothing.
@@ -60,8 +183,8 @@ func (m *Manager) Location(ctx context.Context, id string) (Location, error) {
 	return Location{}, ErrNoLocation
 }
 
-// SaveLocation creates (no ID) or changes a location. A blank secret keeps
-// the stored one while the access key stays the same.
+// SaveLocation creates (no ID) or changes a location. Blank secrets keep the
+// stored ones (see prepare).
 func (m *Manager) SaveLocation(ctx context.Context, l Location) (Location, error) {
 	m.storeMu.Lock()
 	defer m.storeMu.Unlock()
@@ -84,11 +207,11 @@ func (m *Manager) SaveLocation(ctx context.Context, l Location) (Location, error
 	if l.ID != "" && at < 0 {
 		return l, ErrNoLocation
 	}
-	var old *S3Config
+	var old *Location
 	if at >= 0 {
-		old = &ls[at].S3Config
+		old = &ls[at]
 	}
-	if err := prepareS3(&l.S3Config, old); err != nil {
+	if err := l.prepare(old); err != nil {
 		return l, err
 	}
 	if at >= 0 {
@@ -103,10 +226,14 @@ func (m *Manager) SaveLocation(ctx context.Context, l Location) (Location, error
 // UsedBy names the backup systems that keep files in a location.
 func (m *Manager) UsedBy(ctx context.Context, id string) []Kind {
 	var out []Kind
-	if c, err := m.SystemConfig(ctx); err == nil && c.Storage == id {
+	r, err := m.rulesFor(ctx, id)
+	if err != nil {
+		return nil
+	}
+	if r.system != nil {
 		out = append(out, System)
 	}
-	if c, err := m.AppConfig(ctx); err == nil && c.Storage == id {
+	if r.widest(Apps) != nil {
 		out = append(out, Apps)
 	}
 	return out
@@ -142,21 +269,6 @@ func newLocationID() string {
 	return "st_" + hex.EncodeToString(b)
 }
 
-// resolve fills d.S3 from its storage location.
-func (m *Manager) resolve(ctx context.Context, d *Destination) error {
-	d.S3 = nil
-	if d.Storage == "" {
-		return nil
-	}
-	l, err := m.Location(ctx, d.Storage)
-	if err != nil {
-		return fmt.Errorf("storage location %s: %w", d.Storage, err)
-	}
-	c := l.S3Config
-	d.S3 = &c
-	return nil
-}
-
 // migrateStorage moves S3 settings saved inside each backup system (before
 // v0.4) into storage locations, once. Identical settings become one location.
 func (m *Manager) migrateStorage(ctx context.Context) error {
@@ -185,7 +297,7 @@ func (m *Manager) migrateStorage(ctx context.Context) error {
 		}
 		id := ""
 		for _, l := range ls {
-			if l.S3Config == c {
+			if l.kind() == TypeS3 && l.S3Config == c {
 				id = l.ID
 			}
 		}
