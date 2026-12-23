@@ -30,7 +30,7 @@ export interface ComposeDB { service: string; engine: Engine; version: string; d
 // MovePlan: what moving a database out of a compose stack does.
 export interface MovePlan {
   service: string; name: string; engine: Engine; version: string; databases: string[]; host: string; inline: boolean;
-  edit: { file: string; changes: string[]; check?: string[] }; editProblem?: string; variables?: string[];
+  edit: { file: string; changes: string[]; check?: string[] }; editProblem?: string; variables?: string[]; lost?: string[];
 }
 
 export interface MetricSample {

@@ -121,7 +121,28 @@ volumes:
 		}
 	}
 
+	// Several on one line, and names that hold the host themselves.
+	for in, want := range map[string]string{
+		`- db_host=db`:               `- db_host=long-shop-db`,
+		`- "db_url=pg://db:5432/db"`: `- "db_url=pg://long-shop-db:5432/db"`,
+	} {
+		file := "services:\n  db:\n    image: postgres\n  web:\n    image: x\n    environment:\n      "
+		if got, err := composeWithout(file+in+"\n", "db", "long-shop-db"); err != nil {
+			t.Errorf("%s: %v", in, err)
+		} else if !strings.Contains(got.File, want+"\n") {
+			t.Errorf("%s: %s", in, got.File)
+		}
+	}
+	got, err = composeWithout("services:\n  web:\n    image: x\n    command: [\"db:5432\", \"ż\", \"db:5432\"]\n    environment: {A_HOST: db, B_HOST: db, ZÓŁW: ż, C_HOST: db}\n    build:\n      args: [\"H=db\"]\n  db:\n    image: postgres\n", "db", "storefront-db")
+	if err != nil || !strings.Contains(got.File, `["storefront-db:5432", "ż", "storefront-db:5432"]`) || !strings.Contains(got.File, "{A_HOST: storefront-db, B_HOST: storefront-db, ZÓŁW: ż, C_HOST: storefront-db}") {
+		t.Errorf("one line: %v\n%s", err, got.File)
+	}
+	if !slices.Contains(got.Check, "service web: build args") {
+		t.Errorf("check %v", got.Check)
+	}
+
 	for file, why := range map[string]string{
+		"services:\n  web:\n    image: x\n  db:\n    image: postgres\n---\nservices:\n  more:\n    image: x\n":         "more than one",
 		"services:\n  db:\n    image: postgres\n":                                                                      "only service",
 		"services:\n  db: &d\n    image: postgres\n  web:\n    <<: *d\n":                                               "automatically",
 		"services:\n  db:\n    image: postgres\n  web:\n    image: x\n    network_mode: service:db\n":                  "network_mode",

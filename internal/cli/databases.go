@@ -116,6 +116,7 @@ func (a *app) moveDatabase(ctx context.Context, c *mcp.Client, path string, body
 		Inline      bool     `json:"inline"`
 		EditProblem string   `json:"editProblem"`
 		Variables   []string `json:"variables"`
+		Lost        []string `json:"lost"`
 		Edit        struct {
 			File    string   `json:"file"`
 			Changes []string `json:"changes"`
@@ -135,6 +136,9 @@ func (a *app) moveDatabase(ctx context.Context, c *mcp.Client, path string, body
 	}
 	for _, l := range p.Edit.Check {
 		fmt.Fprintf(a.out, "  check by hand: %s mentions %s\n", l, p.Service)
+	}
+	for _, l := range p.Lost {
+		fmt.Fprintf(a.out, "  %s doesn't get %s\n", p.Name, l)
 	}
 	if p.EditProblem != "" {
 		fmt.Fprintf(a.out, "  change the compose file yourself (%s); the new host is %s\n", p.EditProblem, p.Host)

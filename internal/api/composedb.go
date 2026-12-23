@@ -167,16 +167,13 @@ func (s *Server) adoptComposeDatabase(w http.ResponseWriter, r *http.Request) er
 }
 
 func (s *Server) adoptPolicy(r *http.Request, v store.Service, name string, adopted bool) error {
-	ctx := r.Context()
-	cfg, err := s.backups.AppConfig(ctx)
+	return s.setComposePolicy(r.Context(), v, name, adopted)
+}
+
+func (s *Server) setComposePolicy(ctx context.Context, v store.Service, name string, adopted bool) error {
+	p, _, err := s.policyOf(ctx, v.ID)
 	if err != nil {
 		return err
-	}
-	p := backup.Policy{ServiceID: v.ID, Enabled: true, Hour: 2}
-	for _, x := range cfg.Policies {
-		if x.ServiceID == v.ID {
-			p = x
-		}
 	}
 	have, err := s.backups.BackupableOf(ctx, v)
 	if err != nil {
@@ -195,4 +192,60 @@ func (s *Server) adoptPolicy(r *http.Request, v store.Service, name string, adop
 	p.SQLite = slices.DeleteFunc(p.SQLite, func(f string) bool { _, _, err := have.SQLite(f); return err != nil })
 	_, err = s.backups.SetPolicy(ctx, p)
 	return err
+}
+
+// policyOf is a service's backup policy, and whether it has one.
+func (s *Server) policyOf(ctx context.Context, id string) (backup.Policy, bool, error) {
+	cfg, err := s.backups.AppConfig(ctx)
+	for _, p := range cfg.Policies {
+		if p.ServiceID == id {
+			return p, true, err
+		}
+	}
+	return backup.Policy{ServiceID: id, Enabled: true, Hour: 2}, false, err
+}
+
+// databaseMoved hands a stack's backups of a database on to the service the
+// database moved into, so that it doesn't go without.
+func (s *Server) databaseMoved(ctx context.Context, stackID, name, dbID string) {
+	if err := s.moveDatabasePolicy(ctx, stackID, name, dbID); err != nil {
+		s.log.Warn("backup policy after moving a database", "service", stackID, "compose", name, "err", err)
+	}
+	s.notify("backups")
+}
+
+func (s *Server) moveDatabasePolicy(ctx context.Context, stackID, name, dbID string) error {
+	stack, err := s.loadService(ctx, stackID)
+	if err != nil {
+		return err
+	}
+	adopted := slices.Contains(s.eng.Adopted(ctx, stackID), name)
+	if adopted {
+		if err := s.eng.SetAdopted(ctx, stack, name, false); err != nil {
+			return err
+		}
+	}
+	if s.backups == nil {
+		return nil
+	}
+	was, ok, err := s.policyOf(ctx, stackID)
+	if err != nil || !ok {
+		return err
+	}
+	// The new one first: a stack that can't be read now keeps its old
+	// policy, which then reports the missing database.
+	db, err := s.loadService(ctx, dbID)
+	if err != nil {
+		return err
+	}
+	have, err := s.backups.BackupableOf(ctx, db)
+	if err != nil {
+		return err
+	}
+	if adopted || len(was.Volumes) > 0 {
+		if _, err := s.backups.SetPolicy(ctx, backup.Policy{ServiceID: dbID, Enabled: was.Enabled, Hour: was.Hour, Databases: have.Databases}); err != nil {
+			return err
+		}
+	}
+	return s.setComposePolicy(ctx, stack, name, false)
 }

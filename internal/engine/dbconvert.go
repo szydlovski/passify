@@ -3,10 +3,13 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +17,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"passify/internal/ops"
@@ -51,8 +55,20 @@ type dbConvert struct {
 	NewRevision int `json:"newRevision,omitempty"`
 	// Waiting: everything is copied and the owner changes the file in Git.
 	Waiting bool `json:"waiting,omitempty"`
+	// Named: the new database answers to its name in the environment. Until
+	// then nothing can have used it.
+	Named bool `json:"named,omitempty"`
+	// Commit is what the stack ran from Git, FileSum the changed file kept
+	// in Passify: going back needs to know both.
+	Commit  string `json:"commit,omitempty"`
+	FileSum string `json:"fileSum,omitempty"`
 	// Back: only going back is left.
 	Back bool `json:"back,omitempty"`
+}
+
+func fileSum(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 type stoppedContainer struct {
@@ -111,7 +127,7 @@ func (e *Engine) Converting(ctx context.Context, stackID string) *Converting {
 // is under way; those that wait for the owner are fine as they are.
 func (e *Engine) UnfinishedConverts(ctx context.Context) []string {
 	all := e.converts(ctx)
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(id string) bool { return all[id].Waiting })
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(id string) bool { return all[id].Waiting && all[id].Named })
 }
 
 // ConvertUnreachable: the server a conversion runs on doesn't answer now.
@@ -159,6 +175,8 @@ type ConvertPlan struct {
 	EditProblem string `json:"editProblem,omitempty"`
 	// Variables of the stack that point to the new database afterwards.
 	Variables []string `json:"variables,omitempty"`
+	// Lost is what of the old container the new service doesn't get.
+	Lost []string `json:"lost,omitempty"`
 
 	Spec *spec.Service `json:"-"` // the new database service
 	Next *spec.Service `json:"-"` // the stack after it; nil for a file in Git
@@ -201,11 +219,6 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range in.Container.Mounts {
-		if m.Type == "volume" && hexName.MatchString(m.Name) && slices.Contains([]string{"/var/lib/mysql", "/var/lib/postgresql/data", "/var/lib/postgresql"}, m.Destination) {
-			return nil, fmt.Errorf("%s keeps its data in a volume without a name, which going back could lose: give it a named volume, or restore a backup into a new database instead", service)
-		}
-	}
 	db := d.db
 	switch d.Engine {
 	case spec.EnginePostgres:
@@ -215,6 +228,10 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 		}
 	default:
 		return nil, fmt.Errorf("%s can't be moved this way yet: create a database and restore a backup into it", db.EngineName())
+	}
+	end := dbEnd{x, d.ctr, db}
+	if err := dataOnVolume(ctx, end, in.Container); err != nil {
+		return nil, fmt.Errorf("%s: %w", service, err)
 	}
 	next := &spec.Service{Kind: spec.KindDatabase, Server: s.Spec.Server, Database: &spec.DB{
 		Engine: d.Engine, User: db.User, Password: db.Password, Database: db.Database}}
@@ -226,14 +243,9 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 		nd.CustomImage = in.Container.Config.Image
 	}
 	if d.Engine == spec.EnginePostgres {
-		for _, kv := range in.Container.Config.Env {
-			if v, ok := strings.CutPrefix(kv, "POSTGRES_PASSWORD="); ok {
-				nd.Password = v
-			}
+		if nd.Password, err = adminPassword(ctx, end, in.Container.Config.Env); err != nil {
+			return nil, fmt.Errorf("%s: %w", service, err)
 		}
-	}
-	if nd.Password == "" {
-		nd.Password = rand.Text()
 	}
 	next.Normalize(name)
 	if err := next.Validate(); err != nil {
@@ -241,19 +253,25 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	}
 	p := &ConvertPlan{Service: service, Name: name, Engine: d.Engine, Version: nd.Version, Databases: d.Databases, Host: name,
 		Inline: s.Spec.Compose.Inline != "", Spec: next, db: d}
+	p.Lost = carryOver(next, in.Container)
 	file, err := e.ComposeFile(ctx, s)
 	if err != nil {
 		return nil, err
 	}
 	if p.Edit, err = composeWithout(file.Content, service, name); err != nil {
 		p.EditProblem = err.Error()
-		p.Edit = ComposeEdit{Changes: []string{}}
+		p.Edit = ComposeEdit{Changes: []string{}, names: []string{service}}
+	} else if err := e.checkCompose(ctx, s, p.Edit.File); err != nil {
+		p.EditProblem = err.Error()
+		p.Edit = ComposeEdit{Changes: []string{}, names: p.Edit.names}
 	}
 	after := cloneSpec(s.Spec)
 	for _, k := range sortedKeys(after.Env) {
-		if v := newHosts(after.Env[k], k, []string{service}, name); v != after.Env[k] {
+		if v := newHosts(after.Env[k], k, p.Edit.names, name); v != after.Env[k] {
 			after.Env[k] = v
 			p.Variables = append(p.Variables, k)
+		} else if v != service && mentions(v, p.Edit.names) {
+			p.Edit.Check = append(p.Edit.Check, "variable "+k)
 		}
 	}
 	if p.Inline && p.EditProblem == "" {
@@ -261,6 +279,147 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	}
 	p.Next = after
 	return p, nil
+}
+
+// dataOnVolume makes sure the data is in a volume with a name or a
+// directory of the server: anything else goes with the container.
+func dataOnVolume(ctx context.Context, s dbEnd, in container.InspectResponse) error {
+	dir, err := dataDir(ctx, s)
+	if err != nil {
+		return err
+	}
+	under := func(path string) bool {
+		path = strings.TrimSuffix(path, "/")
+		return dir == path || strings.HasPrefix(dir, path+"/")
+	}
+	if in.HostConfig != nil {
+		for path := range in.HostConfig.Tmpfs {
+			if under(path) {
+				return errors.New("its data is in memory only")
+			}
+		}
+	}
+	at := -1
+	for i, m := range in.Mounts {
+		if under(m.Destination) && (at < 0 || len(m.Destination) > len(in.Mounts[at].Destination)) {
+			at = i
+		}
+	}
+	switch {
+	case at < 0, in.Mounts[at].Type != "volume" && in.Mounts[at].Type != "bind",
+		in.Mounts[at].Type == "volume" && hexName.MatchString(in.Mounts[at].Name):
+		return fmt.Errorf("its data (%s) isn't in a volume with a name, so going back could lose it: give it one, or restore a backup into a new database instead", dir)
+	}
+	return nil
+}
+
+// dataDir is where a running server keeps its data.
+func dataDir(ctx context.Context, s dbEnd) (string, error) {
+	env, ask, script := pgEnv(s.d, "template1"), "SHOW data_directory;", pgQuery
+	if s.d.Engine != spec.EnginePostgres {
+		env, ask, script = mysqlEnv(s.d), "SELECT @@datadir;", mysqlQuery
+	}
+	ls, err := s.lines(ctx, env, ask, script)
+	if err != nil {
+		return "", err
+	}
+	if len(ls) == 0 {
+		return "", errors.New("it doesn't say where its data is")
+	}
+	ls, err = s.lines(ctx, map[string]string{"PFY_D": ls[0]}, "", `readlink -f "$PFY_D"`)
+	if err != nil || len(ls) == 0 {
+		return "", fmt.Errorf("can't tell where its data is: %v", err)
+	}
+	return ls[0], nil
+}
+
+// adminPassword finds the Postgres admin's password and tries it over the
+// network, as the stack's services log in: they must get in afterwards.
+func adminPassword(ctx context.Context, s dbEnd, env []string) (string, error) {
+	pw := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "POSTGRES_PASSWORD="); ok && v != "" {
+			pw = v
+		} else if file, ok := strings.CutPrefix(kv, "POSTGRES_PASSWORD_FILE="); ok && file != "" {
+			ls, err := s.lines(ctx, map[string]string{"PFY_F": file}, "", `cat "$PFY_F"`)
+			if err != nil || len(ls) == 0 {
+				return "", fmt.Errorf("can't read its password from %s", file)
+			}
+			pw = ls[0]
+		}
+	}
+	login := func(pw string) error {
+		_, err := s.lines(ctx, map[string]string{"PFY_U": s.d.User, "PGPASSWORD": pw, "PGCONNECT_TIMEOUT": "5"}, "",
+			`set -- $(hostname -i); [ -n "$1" ] && exec psql -X -w -h "$1" -U "$PFY_U" -d template1 -Atc 'SELECT 1' 2>&1`)
+		return err
+	}
+	if login(rand.Text()) == nil {
+		return "", errors.New("it lets everyone in without a password; a database service always asks for one. Set a password first")
+	}
+	if pw == "" || login(pw) != nil {
+		return "", fmt.Errorf("the password of %s isn't the one in its environment: set POSTGRES_PASSWORD to the real one, deploy the stack, and try again", s.d.User)
+	}
+	return pw, nil
+}
+
+// carryOver gives the new service the server flags of the old container,
+// and lists what it doesn't get.
+func carryOver(sp *spec.Service, in container.InspectResponse) (lost []string) {
+	cmd := in.Config.Cmd
+	if len(cmd) > 1 || len(cmd) == 1 && strings.HasPrefix(cmd[0], "-") {
+		flags := strings.ToLower(strings.Join(cmd, " "))
+		own := cmd[0] == "postgres" || cmd[0] == "mysqld" || cmd[0] == "mariadbd" || strings.HasPrefix(cmd[0], "-")
+		if own && !regexp.MustCompile(`(^| )-d( |/|$)|_file|-file|datadir|data_directory|port|socket|ssl|tls`).MatchString(flags) {
+			sp.Command = slices.Clone(cmd)
+		} else {
+			lost = append(lost, "its command")
+		}
+	}
+	for _, m := range in.Mounts {
+		if m.Type == "bind" && !strings.HasPrefix(m.Destination, "/docker-entrypoint-initdb.d") && !strings.HasPrefix(m.Destination, "/var/lib/") {
+			lost = append(lost, "the mounted "+m.Destination)
+		}
+	}
+	if h := in.HostConfig; h != nil {
+		var ports []string
+		for port, to := range h.PortBindings {
+			if len(to) > 0 {
+				ports = append(ports, port.String())
+			}
+		}
+		if slices.Sort(ports); len(ports) > 0 {
+			lost = append(lost, "its published port "+strings.Join(ports, ", "))
+		}
+		if h.Resources.Memory > 0 || h.Resources.NanoCPUs > 0 {
+			lost = append(lost, "its CPU and memory limits")
+		}
+	}
+	return lost
+}
+
+// checkCompose has compose itself read a changed file, before anything is
+// stopped for it.
+func (e *Engine) checkCompose(ctx context.Context, s store.Service, file string) error {
+	dir, _, err := e.composePaths(s)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp("", "passify-compose-*.yml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(file)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if out, err := output(ctx, dir, nil, "docker", "compose", "-p", composeProject(s), "--project-directory", dir, "-f", f.Name(), "config", "-q"); err != nil {
+		return fmt.Errorf("compose refuses the changed file: %w: %s", err, lastLine(out))
+	}
+	return nil
 }
 
 // runningVersion is the image tag for a new server of the same version:
@@ -311,6 +470,12 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 		return err
 	}
 	c := dbConvert{StackID: s.ID, Server: x.server, Service: p.Service, DB: db.ID, Name: db.Name, Revision: s.DeployedRevision}
+	if p.Inline {
+		c.FileSum = fileSum(p.Edit.File)
+	} else if dir, _, err := e.composePaths(s); err == nil {
+		c.Commit, _ = output(ctx, dir, nil, "git", "rev-parse", "HEAD")
+		c.Commit = strings.TrimSpace(c.Commit)
+	}
 	if err := e.saveConvert(ctx, c); err != nil {
 		return err
 	}
@@ -332,7 +497,8 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 
 	rep.Step("New database")
 	rep.Logf("%s %s as %s", db.Spec.Database.EngineName(), db.Spec.Database.Version, db.Name)
-	if err := e.Deploy(own, rep, db, db.Spec, db.Revision); err != nil {
+	// The stack or others may use its name for the old database still.
+	if err := e.Deploy(context.WithValue(own, unnamedKey{}, true), rep, db, db.Spec, db.Revision); err != nil {
 		return fmt.Errorf("start %s: %w", db.Name, err)
 	}
 	src, dst := dbEnd{x, p.db.ctr, p.db.db}, dbEnd{x, e.Live(db.ID), db.Spec.Database}
@@ -412,6 +578,9 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 				return err
 			}
 		}
+		if err := x.nameDatabase(ctx, &c); err != nil {
+			return err
+		}
 		_ = e.st.SetDesired(ctx, s.ID, "stopped")
 		_ = e.SyncRoutes(ctx)
 		rep.Logf("all data is in %s. The stack stays stopped: change its compose file as shown under Databases and deploy it, or cancel the move to start it as it was", db.Name)
@@ -425,11 +594,40 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 	if err := e.saveConvert(ctx, c); err != nil {
 		return err
 	}
+	if err := x.nameDatabase(ctx, &c); err != nil {
+		return err
+	}
 	if err := e.Deploy(own, rep, saved, next, saved.Revision); err != nil {
 		return err
 	}
 	rep.Logf("%s runs on %s now. The old volume of %s is kept", s.Name, db.Name, p.Service)
 	return nil
+}
+
+// unnamedKey marks a deploy whose container doesn't take the service's name
+// in the environment yet; nameDatabase gives it.
+type unnamedKey struct{}
+
+// nameDatabase lets the environment reach the new database by its name.
+// The journal says already that it may be in use.
+func (x *Engine) nameDatabase(ctx context.Context, c *dbConvert) error {
+	if c.Named {
+		return nil
+	}
+	db, err := x.st.Service(ctx, c.DB)
+	if err != nil {
+		return err
+	}
+	net, ctr := envNetwork(db.EnvID), x.Live(db.ID)
+	if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ctr, Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	if _, err := x.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ctr,
+		EndpointConfig: &network.EndpointSettings{Aliases: []string{db.Name}}}); err != nil {
+		return fmt.Errorf("connect %s to the environment: %w", c.Name, err)
+	}
+	c.Named = true
+	return x.saveConvert(ctx, *c)
 }
 
 // convertDeployed ends a conversion once a file without the database runs:
@@ -451,6 +649,9 @@ func (x *Engine) convertDeployed(ctx context.Context, stackID string, services [
 	x.restorePolicies(ctx, c.Stopped)
 	if err := x.forgetConvert(ctx, stackID); err != nil {
 		x.log.Warn("end a database move", "service", stackID, "err", err)
+	}
+	if fn := x.main.moved; fn != nil {
+		fn(ctx, stackID, c.Service, c.DB)
 	}
 }
 
@@ -553,9 +754,14 @@ func (x *Engine) undoConvert(ctx context.Context, rep *ops.Reporter, c dbConvert
 		return err
 	}
 	own := context.WithValue(ctx, otherDataKey{}, true)
+	// The new database goes first: its copy may have filled the disk, and
+	// nothing may use it next to the old one.
+	left := x.retireNew(own, rep, c, untouched)
 	back := cloneSpec(s.Spec)
-	if was.Compose.Inline != "" {
-		back.Compose.Inline = was.Compose.Inline
+	if back.Compose == nil {
+		back.Compose = was.Compose
+	} else if c.FileSum != "" && fileSum(back.Compose.Inline) == c.FileSum {
+		back.Compose.Inline = was.Compose.Inline // not what someone saved meanwhile
 	}
 	for k, v := range was.Env {
 		if have, ok := back.Env[k]; ok && have != v && have == newHosts(v, k, []string{c.Service}, c.Name) {
@@ -567,20 +773,22 @@ func (x *Engine) undoConvert(ctx context.Context, rep *ops.Reporter, c dbConvert
 			return err
 		}
 	}
-	err = nil
-	if c.NewRevision <= 0 {
-		err = x.startStopped(ctx, rep, c.Stopped)
+	replaced, err := x.stopOthers(ctx, rep, s, c)
+	if err != nil {
+		return err
 	}
-	if c.NewRevision > 0 || err != nil {
-		// A deploy may have replaced some of them: run the file again.
-		if err != nil {
-			rep.Logf("%v; deploying the stack instead", err)
-		}
-		if err := e.Deploy(own, rep, s, s.Spec, s.Revision); err != nil {
+	if c.NewRevision > 0 || replaced {
+		// A deploy of the changed file replaced some of them: run the old
+		// one again, not what is in Git now.
+		if err := e.Deploy(context.WithValue(own, commitKey{}, c.Commit), rep, s, was, c.Revision); err != nil {
 			return err
 		}
 		x.restorePolicies(ctx, c.Stopped)
-	} else if s.Revision != s.DeployedRevision && spec.Diff(was, s.Spec).Effect != "none" {
+		s.DeployedRevision = c.Revision
+	} else if err := x.startStopped(ctx, rep, c.Stopped); err != nil {
+		return err
+	}
+	if s.Revision != s.DeployedRevision && spec.Diff(was, s.Spec).Effect != "none" {
 		// other changes wait for a deploy
 	} else if s.Revision != s.DeployedRevision {
 		if err := e.st.MarkDeployed(ctx, s.ID, s.Revision, s.LiveImage); err != nil {
@@ -588,19 +796,8 @@ func (x *Engine) undoConvert(ctx context.Context, rep *ops.Reporter, c dbConvert
 		}
 	}
 	_ = e.st.SetDesired(ctx, s.ID, "running")
-	if db, err := e.st.Service(ctx, c.DB); err == nil {
-		if untouched {
-			if err := e.Remove(own, rep, db, db.Spec, true, false); err != nil {
-				return fmt.Errorf("remove %s: %w", c.Name, err)
-			}
-			if err := e.st.DeleteService(ctx, db.ID); err != nil {
-				return err
-			}
-		} else {
-			rep.Logf("%s stays, with the data copied so far; delete it when you don't need it", c.Name)
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
+	if left != nil {
+		return left
 	}
 	if err := e.forgetConvert(ctx, c.StackID); err != nil {
 		return err
@@ -611,49 +808,104 @@ func (x *Engine) undoConvert(ctx context.Context, rep *ops.Reporter, c dbConvert
 	return nil
 }
 
-// startStopped starts what a conversion stopped, the database first.
-func (x *Engine) startStopped(ctx context.Context, rep *ops.Reporter, list []stoppedContainer) error {
-	for _, o := range list {
-		if _, err := x.docker.ContainerInspect(ctx, o.Name, client.ContainerInspectOptions{}); err != nil {
-			if cerrdefs.IsNotFound(err) {
-				return fmt.Errorf("container %s is gone", o.Name)
+// retireNew deletes the new database when nothing can have used it, and
+// stops it otherwise.
+func (x *Engine) retireNew(ctx context.Context, rep *ops.Reporter, c dbConvert, untouched bool) error {
+	db, err := x.st.Service(ctx, c.DB)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if !untouched {
+		rep.Logf("%s is stopped and keeps the data copied so far; delete it when you don't need it", c.Name)
+		if err := x.main.Stop(ctx, rep, db, db.Spec); err != nil && !errors.Is(err, errNoLive) && x.Live(db.ID) != "" {
+			if in, ierr := x.docker.ContainerInspect(ctx, x.Live(db.ID), client.ContainerInspectOptions{}); ierr != nil || in.Container.State.Running {
+				return fmt.Errorf("stop %s: %w", c.Name, err)
 			}
-			return err
+		}
+		return nil
+	}
+	if err := x.main.Remove(ctx, rep, db, db.Spec, true, false); err != nil {
+		return fmt.Errorf("remove %s: %w", c.Name, err)
+	}
+	return x.st.DeleteService(ctx, db.ID)
+}
+
+// stopOthers stops what a deploy of the changed file started, and says
+// whether containers from before are gone.
+func (x *Engine) stopOthers(ctx context.Context, rep *ops.Reporter, s store.Service, c dbConvert) (replaced bool, err error) {
+	if len(c.Stopped) == 0 {
+		return false, nil // it never got that far
+	}
+	list, err := x.stackContainers(ctx, s)
+	if err != nil {
+		return false, err
+	}
+	was := func(id string) bool {
+		return slices.ContainsFunc(c.Stopped, func(o stoppedContainer) bool { return o.ID == id })
+	}
+	for _, o := range c.Stopped {
+		if !slices.ContainsFunc(list, func(l container.Summary) bool { return l.ID == o.ID }) {
+			replaced = true
 		}
 	}
+	for _, l := range list {
+		if l.State == container.StateRunning && !was(l.ID) {
+			if err := x.stop(ctx, rep, strings.TrimPrefix(l.Names[0], "/"), 30); err != nil {
+				return replaced, err
+			}
+		}
+	}
+	return replaced, nil
+}
+
+// startStopped starts what a conversion stopped, the database first.
+func (x *Engine) startStopped(ctx context.Context, rep *ops.Reporter, list []stoppedContainer) error {
 	for _, db := range []bool{true, false} {
 		for _, o := range list {
 			if o.DB != db {
 				continue
 			}
-			if _, err := x.docker.ContainerUpdate(ctx, o.Name, client.ContainerUpdateOptions{RestartPolicy: &container.RestartPolicy{Name: o.Restart, MaximumRetryCount: o.Retries}}); err != nil {
+			if _, err := x.docker.ContainerUpdate(ctx, o.ID, client.ContainerUpdateOptions{RestartPolicy: &container.RestartPolicy{Name: o.Restart, MaximumRetryCount: o.Retries}}); err != nil {
 				return err
 			}
-			if _, err := x.docker.ContainerStart(ctx, o.Name, client.ContainerStartOptions{}); err != nil {
+			if _, err := x.docker.ContainerStart(ctx, o.ID, client.ContainerStartOptions{}); err != nil {
 				return fmt.Errorf("start %s: %w", o.Name, err)
 			}
 			rep.Logf("started %s", o.Name)
 			if db {
-				x.settle(ctx, o.Name)
+				if err := x.settle(ctx, o); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return nil
 }
 
-// settle waits a moment for a container's own health check, if it has one.
-func (x *Engine) settle(ctx context.Context, name string) {
-	for range 60 {
-		in, err := x.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
-		if err != nil || !in.Container.State.Running || in.Container.State.Health == nil || in.Container.State.Health.Status != container.Starting {
-			return
+// settle waits a moment until a database's container stays up, or its own
+// health check passes.
+func (x *Engine) settle(ctx context.Context, o stoppedContainer) error {
+	for i := range 120 {
+		in, err := x.docker.ContainerInspect(ctx, o.ID, client.ContainerInspectOptions{})
+		if err != nil {
+			return err
+		}
+		st := in.Container.State
+		switch {
+		case !st.Running && !st.Restarting:
+			return fmt.Errorf("%s exited with code %d: %s", o.Name, st.ExitCode, x.lastOutput(ctx, o.ID))
+		case st.Health == nil && i >= 3, st.Health != nil && st.Health.Status != container.Starting:
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
+	return nil // it is busy, but it runs
 }
 
 // CancelConvert starts a stack that waits for its file as it was.
@@ -674,7 +926,7 @@ func (e *Engine) CancelConvert(ctx context.Context, rep *ops.Reporter, stackID s
 func (e *Engine) ResumeConvert(ctx context.Context, rep *ops.Reporter, stackID string) error {
 	e = e.main
 	c, ok := e.converts(ctx)[stackID]
-	if !ok || c.Waiting {
+	if !ok || c.Waiting && c.Named {
 		return nil
 	}
 	x, err := e.on(ctx, c.Server)
@@ -691,6 +943,13 @@ func (e *Engine) ResumeConvert(ctx context.Context, rep *ops.Reporter, stackID s
 		return err
 	}
 	rep.Logf("Passify stopped while it moved %s out of the stack", c.Service)
+	if c.Waiting {
+		if err := x.removeUpgradeContainers(ctx, stackID); err != nil {
+			return err
+		}
+		_ = e.st.SetDesired(ctx, stackID, "stopped")
+		return x.nameDatabase(ctx, &c)
+	}
 	if !c.Back && c.NewRevision > 0 {
 		if s.DeployedRevision >= c.NewRevision {
 			x.convertDeployed(ctx, stackID, nil)
@@ -702,6 +961,9 @@ func (e *Engine) ResumeConvert(ctx context.Context, rep *ops.Reporter, stackID s
 			return err
 		}
 		if err = x.removeUpgradeContainers(ctx, stackID); err == nil {
+			err = x.nameDatabase(ctx, &c)
+		}
+		if err == nil {
 			err = e.Deploy(context.WithValue(ctx, otherDataKey{}, true), rep, s, next, c.NewRevision)
 		}
 		if err == nil {

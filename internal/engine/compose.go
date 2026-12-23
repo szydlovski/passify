@@ -68,6 +68,9 @@ func (e *Engine) composePaths(s store.Service) (string, string, error) {
 	return filepath.Dir(file), file, nil
 }
 
+// commitKey holds the commit a stack is deployed at instead of its branch.
+type commitKey struct{}
+
 func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	root := e.composeRoot(s)
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -86,6 +89,16 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 	env := e.gitEnv(ctx, url)
 	w := rep.Writer()
 	defer w.Flush()
+	if sha, _ := ctx.Value(commitKey{}).(string); sha != "" {
+		// Going back to what ran before, whatever is on the branch now.
+		rep.Logf("going back to commit %.12s", sha)
+		if err := run(ctx, w, repo, env, "git", "cat-file", "-e", sha+"^{commit}"); err != nil {
+			if err := run(ctx, w, repo, env, "git", "fetch", "--depth", "1", "origin", sha); err != nil {
+				return err
+			}
+		}
+		return run(ctx, w, repo, env, "git", "reset", "--hard", sha)
+	}
 	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
 		rep.Logf("git clone %s (%s)", sp.Git.Repo, sp.Git.Branch)
 		if err := run(ctx, w, "", env, "git", "clone", "--depth", "1", "--branch", sp.Git.Branch, "--single-branch", url, repo); err != nil {

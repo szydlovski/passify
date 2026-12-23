@@ -236,6 +236,26 @@ func TestE2EConvertComposeGit(t *testing.T) {
 		t.Error("the restart policy isn't back")
 	}
 
+	// A changed file that starts only in part, and then a cancel: all of
+	// the stack is back on the old database, whatever the branch has now.
+	s = b.service(s.ID)
+	half, p, job := b.convert(s, "shop-half")
+	b.must(s.ID, job)
+	push(p.Edit.File + "\n") // web, then a service that can't start
+	push(strings.Replace(p.Edit.File, "services:\n", "services:\n  broken:\n    image: postgres:16-alpine\n    entrypoint: [/none]\n    depends_on: [web]\n", 1))
+	if op, log := b.op(s.ID, deploy); op.State != "failed" || !strings.Contains(log, "broken") {
+		t.Fatalf("half a deploy: %s\n%s", op.State, log)
+	}
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.CancelConvert(ctx, rep, s.ID) })
+	b.serves(oldDB)
+	if out, _ := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", b.e.Live(half.ID)).Output(); strings.TrimSpace(string(out)) != "false" {
+		t.Error("the new database runs next to the old one")
+	}
+	if out, _ := exec.Command("docker", "inspect", "-f", "{{.Config.Env}}", web).Output(); !strings.Contains(string(out), "@db:5432") {
+		t.Errorf("web isn't on the old file: %s", out)
+	}
+	push(shopFile)
+
 	s = b.service(s.ID)
 	db, p, job := b.convert(s, "shop-db2")
 	b.must(s.ID, job)
@@ -247,6 +267,30 @@ func TestE2EConvertComposeGit(t *testing.T) {
 	}
 	if exec.Command("docker", "volume", "inspect", proj+"_data").Run() != nil {
 		t.Error("the old volume is gone")
+	}
+}
+
+// What a move would lose or lock out is refused before anything stops.
+func TestE2EConvertRefused(t *testing.T) {
+	image(t, "postgres:16-alpine")
+	b := openBench(t, t.TempDir(), "convno")
+	for name, c := range map[string]struct{ file, why string }{
+		"outside":  {strings.Replace(shopFile, "POSTGRES_USER: shop\n", "POSTGRES_USER: shop\n      PGDATA: /elsewhere\n", 1), "isn't in a volume"},
+		"trusting": {strings.Replace(shopFile, "POSTGRES_USER: shop\n", "POSTGRES_USER: shop\n      POSTGRES_HOST_AUTH_METHOD: trust\n", 1), "without a password"},
+	} {
+		s := b.stack(name, c.file)
+		if _, err := b.e.PlanConvert(context.Background(), s, "db", "new-db"); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	s := b.stack("changed", strings.Replace(shopFile, "    healthcheck:", "    command: [postgres, -c, max_connections=33]\n    ports: ['127.0.0.1::5432']\n    healthcheck:", 1))
+	p, err := b.e.PlanConvert(context.Background(), s, "db", "new-db")
+	if err != nil || len(p.Spec.Command) != 3 || len(p.Lost) != 1 || p.EditProblem != "" {
+		t.Errorf("plan %+v %v", p, err)
+	}
+	b.in(composeProject(s)+"-db-1", "ALTER ROLE shop PASSWORD 'new'")
+	if _, err := b.e.PlanConvert(context.Background(), s, "db", "new-db"); err == nil || !strings.Contains(err.Error(), "isn't the one") {
+		t.Errorf("another password: %v", err)
 	}
 }
 

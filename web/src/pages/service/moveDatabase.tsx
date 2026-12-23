@@ -97,6 +97,7 @@ function PlanView({ p, stack }: { p: MovePlan; stack: string }) {
           </ul>
         </div>
         {!!p.edit.check?.length && <div style={{ fontSize: 13, color: "var(--warn)" }}>Check by hand, {p.service} is mentioned there: {p.edit.check.join("; ")}.</div>}
+        {!!p.lost?.length && <div style={{ fontSize: 13, color: "var(--warn)" }}>The new service doesn't get {p.lost.join(", ")}. Set what you need on it afterwards.</div>}
         <details>
           <summary style={{ fontSize: 13, cursor: "pointer" }}>Show the new file</summary>
           <pre className="diff code" style={{ maxHeight: 320, overflow: "auto", margin: "8px 0 0", whiteSpace: "pre" }}>{p.edit.file}</pre>

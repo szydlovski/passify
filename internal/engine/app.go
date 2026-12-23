@@ -372,6 +372,9 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
 	// The proxy reaches a routed app on this network too (see edge.go).
 	nets := map[string]*network.EndpointSettings{envNetwork(s.EnvID): {Aliases: append([]string{s.Name}, sp.Aliases...)}}
+	if ctx.Value(unnamedKey{}) != nil {
+		nets[envNetwork(s.EnvID)] = &network.EndpointSettings{}
+	}
 	for _, n := range sp.Networks {
 		nets[n] = &network.EndpointSettings{Aliases: append([]string{}, sp.Aliases...)}
 	}

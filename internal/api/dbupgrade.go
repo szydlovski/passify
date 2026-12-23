@@ -52,6 +52,7 @@ func (s *Server) upgradeDatabase(w http.ResponseWriter, r *http.Request) error {
 // the link to a server, interrupted, and deletes old copies whose time is
 // over. Runs until ctx ends.
 func (s *Server) WatchUpgrades(ctx context.Context) {
+	s.eng.OnDatabaseMoved(s.databaseMoved)
 	type retry struct {
 		at   time.Time
 		wait time.Duration

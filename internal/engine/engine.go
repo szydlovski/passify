@@ -115,6 +115,8 @@ type shared struct {
 	// lists: the containers of each remote server, as last read.
 	lists map[string]*remoteList
 
+	// moved follows a database's move out of a stack (OnDatabaseMoved).
+	moved func(ctx context.Context, stackID, composeService, db string)
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
@@ -150,6 +152,12 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 
 // Docker is the main server's Docker client.
 func (e *Engine) Docker() *client.Client { return e.main.docker }
+
+// OnDatabaseMoved installs what follows once a compose stack runs without
+// the database that moved into the service db.
+func (e *Engine) OnDatabaseMoved(fn func(ctx context.Context, stackID, composeService, db string)) {
+	e.main.moved = fn
+}
 
 // SetRouteHook installs a function that adjusts routes before they load.
 func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Route) {
@@ -312,8 +320,8 @@ func (e *Engine) waitCaddy(ctx context.Context) error {
 }
 
 // discoverLive rebuilds the live map from Docker: for each service the
-// newest running container wins. A stopped service has none, so the container
-// of its deployed revision counts too: without it the service couldn't be
+// newest running container wins. A stopped service has none, so the newest one
+// up to its deployed revision counts too: without it the service couldn't be
 // started again after Passify itself restarts.
 func (e *Engine) discoverLive(ctx context.Context) error {
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
@@ -356,7 +364,8 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		id := c.Labels[LabelService]
 		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
 		// A container that never ran is what an interrupted deploy leaves.
-		if !up && (c.State != container.StateExited || rev != deployed[id]) {
+		// Settings that need no new container leave it at an older revision.
+		if !up && (c.State != container.StateExited || rev > deployed[id]) {
 			continue
 		}
 		cur := cand{strings.TrimPrefix(c.Names[0], "/"), up, rev, c.Created}

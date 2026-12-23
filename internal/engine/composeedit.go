@@ -3,6 +3,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,11 +25,28 @@ type ComposeEdit struct {
 	Changes []string `json:"changes"`
 	// Check are places that still mention the service and may need a look.
 	Check []string `json:"check,omitempty"`
+	// names are the hosts the service was known by.
+	names []string
 }
 
+// lineEdit collects changes by line. Replacements name the bytes of the
+// original line, so several on one line don't disturb each other. Every
+// change is made to the parsed file too: at the end both must say the same.
 type lineEdit struct {
 	drop map[int]bool
-	text map[int]string
+	text map[int][]span
+}
+
+type span struct {
+	from, to int
+	text     string
+}
+
+func (ed lineEdit) line(n int, l string) string {
+	for _, s := range slices.Backward(slices.SortedFunc(slices.Values(ed.text[n]), func(a, b span) int { return a.from - b.from })) {
+		l = l[:s.from] + s.text + l[s.to:]
+	}
+	return l
 }
 
 // composeWithout takes service out of a compose file; host is where the
@@ -53,10 +72,12 @@ func composeWithout(file, service, host string) (ComposeEdit, error) {
 		return out, errors.New("the services are written on one line: give each its own block first")
 	}
 	lines := strings.Split(file, "\n")
-	ed := lineEdit{drop: map[int]bool{}, text: map[int]string{}}
+	ed := lineEdit{drop: map[int]bool{}, text: map[int][]span{}}
 	names := hostNames(service, gone)
 
+	count := len(services.Content)
 	ed.dropKey(root, services, service, lines)
+	deleteKey(services, service)
 	out.Changes = append(out.Changes, "service "+service+" is taken out")
 	for i := 0; i+1 < len(services.Content); i += 2 {
 		name, svc := services.Content[i].Value, services.Content[i+1]
@@ -98,6 +119,17 @@ func composeWithout(file, service, host string) (ComposeEdit, error) {
 		for _, k := range []string{"environment", "command", "entrypoint", "healthcheck", "labels"} {
 			ed.hosts(mapValue(svc, k), "service "+name+": "+k, "", names, host, lines, &out)
 		}
+		// Not changed: values baked into an image, and files that may be
+		// used for more than this.
+		if b := mapValue(svc, "build"); b != nil && nodeMentions(mapValue(b, "args"), names) {
+			out.Check = append(out.Check, "service "+name+": build args")
+		}
+		if mapValue(svc, "env_file") != nil {
+			out.Check = append(out.Check, "service "+name+": env_file")
+		}
+		if v := mapValue(svc, "network_mode"); v != nil && v.Value == "host" {
+			out.Check = append(out.Check, "service "+name+": network_mode host")
+		}
 	}
 	// Shared blocks (x-…) that services pull in with an anchor.
 	for i := 0; i+1 < len(root.Content); i += 2 {
@@ -107,29 +139,52 @@ func composeWithout(file, service, host string) (ComposeEdit, error) {
 	}
 	var kept []string
 	for i, l := range lines {
-		if ed.drop[i+1] {
-			continue
+		if !ed.drop[i+1] {
+			kept = append(kept, ed.line(i+1, l))
 		}
-		if t, ok := ed.text[i+1]; ok {
-			l = t
-		}
-		kept = append(kept, l)
 	}
-	out.File = strings.Join(kept, "\n")
+	out.File, out.names = strings.Join(kept, "\n"), names
 	after, err := composeRootNode(out.File)
 	if err != nil {
 		return out, fmt.Errorf("the file can't be changed automatically (%v)", err)
 	}
-	if left := mapValue(after, "services"); left == nil || mapValue(left, service) != nil || len(left.Content) != len(services.Content)-2 {
+	var want, got any
+	if err := root.Decode(&want); err != nil {
+		return out, fmt.Errorf("the file can't be changed automatically (%v)", err)
+	}
+	if err := after.Decode(&got); err != nil {
+		return out, fmt.Errorf("the file can't be changed automatically (%v)", err)
+	}
+	if left := mapValue(after, "services"); left == nil || len(left.Content) != count-2 || !reflect.DeepEqual(want, got) {
 		return out, errors.New("the file can't be changed automatically: take the service out by hand")
 	}
 	return out, nil
 }
 
+func deleteKey(m *yaml.Node, key string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = slices.Delete(m.Content, i, i+2)
+			return
+		}
+	}
+}
+
+func nodeMentions(n *yaml.Node, names []string) bool {
+	if n == nil {
+		return false
+	}
+	return n.Kind == yaml.ScalarNode && mentions(n.Value, names) || slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return nodeMentions(c, names) })
+}
+
 func composeRootNode(file string) (*yaml.Node, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(file), &doc); err != nil {
+	var doc, more yaml.Node
+	dec := yaml.NewDecoder(strings.NewReader(file))
+	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("the compose file can't be read: %w", err)
+	}
+	if err := dec.Decode(&more); err != io.EOF {
+		return nil, errors.New("the file holds more than one document (---)")
 	}
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("the compose file is empty")
@@ -255,13 +310,16 @@ func (ed lineEdit) dropItem(svc *yaml.Node, key, service string, lines []string)
 				ed.drop[l+1] = true
 			}
 		}
+		deleteKey(svc, key)
 		return true
 	}
 	if v.Style&yaml.FlowStyle != 0 {
 		if v.Kind == yaml.SequenceNode && v.Line == keyLine && lastLineOf(v) == keyLine {
 			l := lines[keyLine-1]
-			if i := strings.Index(l, "["); i >= 0 {
-				ed.text[keyLine] = l[:i] + "[" + strings.Join(rest, ", ") + "]"
+			i := byteColumn(l, v.Column)
+			if j := strings.IndexByte(l[i:], ']'); j > 0 && l[i] == '[' {
+				ed.text[keyLine] = append(ed.text[keyLine], span{i, i + j + 1, "[" + strings.Join(rest, ", ") + "]"})
+				v.Content = slices.Delete(v.Content, at, at+1)
 				return true
 			}
 		}
@@ -271,7 +329,19 @@ func (ed lineEdit) dropItem(svc *yaml.Node, key, service string, lines []string)
 	for l := v.Content[at].Line; l <= end; l++ {
 		ed.drop[l] = true
 	}
+	v.Content = slices.Delete(v.Content, at, at+step)
 	return true
+}
+
+// byteColumn turns a YAML column, counted in characters from 1, into an
+// offset in the line.
+func byteColumn(l string, col int) int {
+	for i := range l {
+		if col--; col == 0 {
+			return i
+		}
+	}
+	return len(l)
 }
 
 var hostKey = regexp.MustCompile(`(?i)(host|hostname|server|addr|address|endpoint|_url)$`)
@@ -325,9 +395,9 @@ func (ed lineEdit) hosts(n *yaml.Node, where, key string, names []string, host s
 	default:
 		return // an alias: changed where its anchor is
 	}
-	value := n.Value
+	value, before := n.Value, ""
 	if k, v, ok := strings.Cut(value, "="); ok && key == "" && regexp.MustCompile(`^\w+$`).MatchString(k) {
-		key, value, where = k, v, where+" "+k // the list form of environment
+		key, value, before, where = k, v, k+"=", where+" "+k // the list form of environment
 	}
 	want := newHosts(value, key, names, host)
 	if want == value {
@@ -336,21 +406,17 @@ func (ed lineEdit) hosts(n *yaml.Node, where, key string, names []string, host s
 		}
 		return
 	}
-	cur, ok := ed.text[n.Line]
-	if !ok {
-		cur = lines[n.Line-1]
-	}
-	// The value as it is written, quotes and escapes included.
-	i := -1
-	if n.Column-1 <= len(cur) {
-		i = strings.Index(cur[n.Column-1:], value)
-	}
-	if i < 0 || ed.drop[n.Line] {
+	// The value as it is written, after the anchor or quote it may have.
+	l := lines[n.Line-1]
+	i := byteColumn(l, n.Column)
+	j := strings.Index(l[i:], before+value)
+	if j < 0 || ed.drop[n.Line] {
 		out.Check = append(out.Check, where)
 		return
 	}
-	i += n.Column - 1
-	ed.text[n.Line] = cur[:i] + want + cur[i+len(value):]
+	i += j + len(before)
+	ed.text[n.Line] = append(ed.text[n.Line], span{i, i + len(value), want})
+	n.Value = before + want
 	out.Changes = append(out.Changes, where+" points to "+host)
 	if mentions(want, names) {
 		out.Check = append(out.Check, where)
