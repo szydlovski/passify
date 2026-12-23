@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -655,24 +656,36 @@ func (s *Store) Services(ctx context.Context, f ServiceFilter) ([]Service, error
 	return out, rows.Err()
 }
 
-// AllWithSpecs returns every service with its deployed spec, which is what
+// WithSpecs loads the spec of the revision rev picks for each service of a
+// list. A service deleted since the list was read is left out: one that goes
+// must not fail what is asked about the others.
+func (s *Store) WithSpecs(ctx context.Context, list []Service, rev func(Service) int) ([]Service, error) {
+	out := make([]Service, 0, len(list))
+	for _, v := range list {
+		sp, err := s.Spec(ctx, v.ID, rev(v))
+		if errors.Is(err, ErrNotFound) {
+			if _, gone := s.Service(ctx, v.ID); errors.Is(gone, ErrNotFound) {
+				continue
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		v.Spec = sp
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// AllDeployed returns every service with its deployed spec, which is what
 // the proxy routes must reflect (not unapplied edits).
 func (s *Store) AllDeployed(ctx context.Context) ([]Service, error) {
 	all, err := s.Services(ctx, ServiceFilter{})
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for _, v := range all {
-		if v.DeployedRevision == 0 {
-			continue
-		}
-		if v.Spec, err = s.Spec(ctx, v.ID, v.DeployedRevision); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, nil
+	all = slices.DeleteFunc(all, func(v Service) bool { return v.DeployedRevision == 0 })
+	return s.WithSpecs(ctx, all, func(v Service) int { return v.DeployedRevision })
 }
 
 func (s *Store) MarkDeployed(ctx context.Context, id string, rev int, image string) error {

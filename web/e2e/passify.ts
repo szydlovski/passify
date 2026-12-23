@@ -44,21 +44,27 @@ export class Api {
 
 // The status and body of a domain, asked for through Passify's proxy.
 export async function visit(request: APIRequestContext, host: string, path = "/", headers: Record<string, string> = {}) {
-  const r = await request.get(`http://${new URL(server).hostname}${path}`, { headers: { Host: host, ...headers }, maxRedirects: 0 });
+  // The proxy drops a connection now and then while it loads new routes
+  // (a few in a thousand under load), so one that is cut is asked again.
+  const r = await request.get(`http://${new URL(server).hostname}${path}`, { headers: { Host: host, ...headers }, maxRedirects: 0, maxRetries: 1 });
   return { status: r.status(), body: await r.text(), headers: r.headers() };
 }
 
-// Runs a query in a database service's container.
-export function sql(project: string, service: string, query: string, database = service): string {
-  const inside = (...args: string[]) => execFileSync("docker", ["exec", main, "docker", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
-  const container = inside("ps", "-q", "--filter", `name=^${project}-production-${service}-`).split("\n")[0];
+// Runs a command on the server.
+export const onServer = (...command: string[]) => execFileSync("docker", ["exec", main, ...command], { encoding: "utf8", stdio: "pipe" }).trim();
+
+// Runs a query in a database service's container, or in a compose stack's.
+export function sql(project: string, service: string, query: string, database = service, part?: string): string {
+  const inside = (...args: string[]) => onServer("docker", ...args);
+  const inStack = part ? ["--filter", `label=com.docker.compose.service=${part}`] : [];
+  const container = inside("ps", "-q", "--filter", `name=^${project}-production-${service}-`, ...inStack).split("\n")[0];
   return inside("exec", container, "sh", "-c", 'psql -qtAX -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1" -c "$2"', "sh", database, query);
 }
 
 // Any console error, console warning or uncaught exception on any page.
 function listen(context: BrowserContext, problems: string[]) {
   context.on("console", (m) => {
-    if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()} on ${m.page()?.url()}: ${m.text()}`);
+    if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()} on ${m.page()?.url()}: ${m.text()} (${m.location().url})`);
   });
   context.on("weberror", (e) => problems.push(`exception on ${e.page()?.url()}: ${e.error().stack ?? e.error()}`));
 }

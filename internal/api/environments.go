@@ -54,16 +54,12 @@ func (s *Server) baseServices(ctx context.Context, envID string) ([]store.Servic
 	if err != nil {
 		return nil, err
 	}
-	for i := range list {
-		rev := list[i].DeployedRevision
-		if rev == 0 {
-			rev = list[i].Revision
+	return s.st.WithSpecs(ctx, list, func(v store.Service) int {
+		if v.DeployedRevision == 0 {
+			return v.Revision
 		}
-		if list[i].Spec, err = s.st.Spec(ctx, list[i].ID, rev); err != nil {
-			return nil, err
-		}
-	}
-	return list, nil
+		return v.DeployedRevision
+	})
 }
 
 func copySpec(sp *spec.Service) *spec.Service {

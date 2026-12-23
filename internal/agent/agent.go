@@ -84,6 +84,8 @@ type Agent struct {
 
 	mainVersion string    // the main server's version, from its replies
 	triedUpdate time.Time // the last self-update attempt
+	triedFor    string    // the version it was for
+	tries       int       // attempts for that version so far
 }
 
 // buffered samples kept while the main server can't be reached: an hour.
@@ -172,14 +174,19 @@ func (a *Agent) flush(ctx context.Context) {
 	a.mu.Lock()
 	a.pending = a.pending[min(len(batch), len(a.pending)):]
 	want := a.mainVersion
-	due := time.Since(a.triedUpdate) > time.Hour
+	due := want != a.triedFor || time.Since(a.triedUpdate) >= updateWait(a.tries)
 	a.mu.Unlock()
 	if ShouldUpdate(a.Version, want) && due && os.Getenv("INVOCATION_ID") != "" {
 		a.mu.Lock()
+		if want != a.triedFor {
+			a.triedFor, a.tries = want, 0
+		}
 		a.triedUpdate = time.Now()
+		a.tries++
+		wait := updateWait(a.tries)
 		a.mu.Unlock()
 		if err := a.selfUpdate(ctx, want); err != nil {
-			a.Log.Warn("self-update failed; trying again in an hour", "to", want, "err", err)
+			a.Log.Warn("self-update failed; trying again later", "to", want, "in", wait, "err", err)
 		}
 	}
 }

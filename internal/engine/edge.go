@@ -113,8 +113,9 @@ func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 // network (an older Passify put routed services there). It returns the
 // networks the proxy has no more use for; leave them (leaveNetworks) once it
 // has the new routes. Left earlier, requests to a route on its way out would
-// wait for an answer that can't come.
-func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) []string {
+// wait for an answer that can't come. moved says that a container here left a
+// network: the proxy may still hold connections to it there, which hang.
+func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) (unused []string, moved bool) {
 	envs := map[string]bool{}
 	slow := map[string]bool{}                // servers that didn't answer: asked again next time
 	here := map[string][]container.Summary{} // this server's, by service
@@ -122,6 +123,8 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) []string {
 	for _, c := range list {
 		here[c.Labels[LabelService]] = append(here[c.Labels[LabelService]], c)
 	}
+	// The proxy joins their networks before containers here leave another one.
+	var local []func()
 	for _, s := range svcs {
 		if s.Kind == spec.KindStatic {
 			continue
@@ -156,27 +159,41 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) []string {
 			e.log.Warn("edge network: list containers", "service", s.ID, "err", err)
 			continue
 		}
+		if x == e {
+			for _, ch := range edgeChanges(s, cs) {
+				local = append(local, func() {
+					left, err := e.applyEdgeChange(ctx, s, ch)
+					moved = moved || left
+					if err != nil {
+						e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "err", err)
+					}
+				})
+			}
+			continue
+		}
 		ok := true
 		for _, ch := range edgeChanges(s, cs) {
-			cctx, cancel := ctx, context.CancelFunc(func() {})
-			if x != e {
-				cctx, cancel = context.WithTimeout(ctx, 15*time.Second)
-			}
-			err := x.applyEdgeChange(cctx, s, ch)
+			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, err := x.applyEdgeChange(cctx, s, ch)
 			cancel()
 			if err != nil {
 				ok = false
 				e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "err", err)
 			}
 		}
-		if ok && x != e {
+		if ok {
 			e.setEdgeDone(s.ID, x.server)
 		}
 	}
-	return e.syncProxyNetworks(ctx, envs)
+	unused = e.syncProxyNetworks(ctx, envs)
+	for _, change := range local {
+		change()
+	}
+	return unused, moved
 }
 
-func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeChange) error {
+// applyEdgeChange reports whether the container left a network on the way.
+func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeChange) (left bool, err error) {
 	if ch.Alias != "" {
 		if _, ok := x.aliased.Load(ch.ID + " " + ch.Alias); ok && !ch.Off {
 			return x.leaveEdge(ctx, ch)
@@ -184,7 +201,7 @@ func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeCh
 		net := envNetwork(s.EnvID)
 		in, err := x.docker.ContainerInspect(ctx, ch.ID, client.ContainerInspectOptions{})
 		if err != nil {
-			return err
+			return left, err
 		}
 		var aliases []string
 		if in.Container.NetworkSettings != nil {
@@ -200,8 +217,9 @@ func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeCh
 				}
 				// Docker can't add an alias to a live endpoint: rejoin with it.
 				if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
-					return err
+					return left, err
 				}
+				left = true
 			} else if c := in.Container.Config; c != nil {
 				name := c.Labels[composeServiceLabel]
 				aliases = append(StackAliases(s.Name, name, ch.Of), name)
@@ -209,19 +227,20 @@ func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeCh
 		}
 		if _, err := x.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ch.ID,
 			EndpointConfig: &network.EndpointSettings{Aliases: append(aliases, ch.Alias)}}); err != nil {
-			return err
+			return left, err
 		}
 	}
-	return x.leaveEdge(ctx, ch)
+	off, err := x.leaveEdge(ctx, ch)
+	return left || off, err
 }
 
-func (x *Engine) leaveEdge(ctx context.Context, ch edgeChange) error {
+func (x *Engine) leaveEdge(ctx context.Context, ch edgeChange) (bool, error) {
 	if ch.LeaveEdge {
 		if _, err := x.docker.NetworkDisconnect(ctx, EdgeNetwork, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return ch.LeaveEdge, nil
 }
 
 // syncProxyNetworks connects the proxy to the environment networks in want

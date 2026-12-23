@@ -174,6 +174,9 @@ func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, w
 		return err
 	}
 	if next, secrets, ok := steadyPlan(raw, env); ok {
+		// Beside Railpack's own, which belongs to its container's root: a
+		// Passify that doesn't run as root can read that, not change it.
+		plan = filepath.Join(work, "steady.json")
 		if err := os.WriteFile(plan, next, 0o600); err != nil {
 			return err
 		}

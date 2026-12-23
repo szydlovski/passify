@@ -34,10 +34,32 @@ test("every page opens without errors, also on a phone", async ({ signedIn: page
   const wide: string[] = [];
   for (const path of pages) {
     await look(phone, path);
-    const over = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    if (over > 0) wide.push(`${path}: ${over} px`);
+    const over = await phone.evaluate(() => {
+      const px = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      if (px <= 0) return "";
+      const out = [...document.querySelectorAll(".main *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1);
+      return `${px} px, by ${out.slice(0, 4).map((e) => `<${e.tagName.toLowerCase()} class="${e.className}">`).join(" ")} ${out.at(-1)?.textContent?.slice(0, 200)}`;
+    });
+    if (over) wide.push(`${path}: ${over}`);
   }
   expect(wide, "pages wider than the phone").toEqual([]);
+});
+
+test("a long word in a failure doesn't widen the phone's overview", async ({ another, api }) => {
+  await api.project("long");
+  await api.service("long", "web", { kind: "app", image: "nginx:alpine" });
+  const context = await another({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+  await signIn(context);
+  const phone = await context.newPage();
+  const word = "ghcr.io/someone/" + "a-name-without-an-end-".repeat(5) + ":1";
+  await phone.route(/\/api\/v1\/operations(\?|$)/, async (route) => {
+    const answer = await route.fetch();
+    const [op] = await answer.json();
+    await route.fulfill({ response: answer, json: [{ ...op, kind: `deploy ${word}`, state: "failed", error: `${word}: not found` }] });
+  });
+  await phone.goto("/");
+  await expect(phone.getByText(`${word}: not found`)).toBeVisible();
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
 
 test("a read-only sign-in sees everything, changes nothing and gets no secret", async ({ signedIn: page, another, api }) => {

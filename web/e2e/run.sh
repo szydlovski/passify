@@ -15,7 +15,7 @@ fleet=../scripts/e2e-fleet/fleet.sh
 if [ -z "${REUSE:-}" ]; then
   "$fleet" down
   [ -n "${KEEP:-}" ] || trap '"$fleet" down' EXIT
-  "$fleet" up "$bin" nginx:alpine alpine:3 postgres:17-alpine
+  "$fleet" up "$bin" nginx:alpine alpine:3 postgres:17-alpine postgres:18-alpine dxflrs/garage:v2.6.0
 fi
 eval "$("$fleet" env)"
 pnpm exec playwright test --trace off "$@"
