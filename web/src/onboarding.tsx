@@ -31,8 +31,8 @@ export function GetStarted() {
     },
     {
       title: "Add backup storage",
-      desc: "An S3-compatible bucket, so backups leave this server.",
-      done: storage.data.locations.length > 0 && !!backups.data.system.storage,
+      desc: "A bucket or a NAS, so backups leave this server.",
+      done: storage.data.locations.length > 0 && backups.data.system.targets.length > 0,
       to: "/settings/backups",
       action: storage.data.locations.length > 0 ? "Use it for backups" : "Add storage",
     },

@@ -128,6 +128,15 @@ func (w *watchdog) touch() {
 	}
 }
 
+// alive reports progress the caller didn't see itself; it ends no pause.
+func (w *watchdog) alive() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.fired && !w.off {
+		w.t.Reset(w.d)
+	}
+}
+
 // pause stops the clock until the next touch.
 func (w *watchdog) pause() {
 	w.mu.Lock()

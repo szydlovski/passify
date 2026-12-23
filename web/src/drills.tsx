@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Drill, type DrillCheck } from "./api";
+import { api, type Drill, type DrillCheck, type DrillCopies } from "./api";
 import { ago, describeError, Dialog, Help, useToast } from "./ui";
 import { Waiting } from "./loading";
 
@@ -40,8 +40,8 @@ export function RestoreDrills() {
           <div>
             <div className="card-title">Restore drills</div>
             <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
-              {d.config.enabled ? `Every ${DAYS[d.config.weekday]} at ${hh(d.config.hour)}` : "Off"}: the newest copy of every backup is read
-              (from S3 when it went offsite), decrypted and restored into throwaway containers with no network, then checked and removed.
+              {d.config.enabled ? `Every ${DAYS[d.config.weekday]} at ${hh(d.config.hour)}` : "Off"}: the newest of every backup is
+              restored into throwaway containers with no network and checked. Copies in every storage location are checked too.
             </div>
           </div>
           <div className="actions" style={{ flexWrap: "nowrap" }}>
@@ -81,15 +81,38 @@ export function RestoreDrills() {
   );
 }
 
+const LABEL = { passed: "Passed", failed: "Failed", skipped: "Skipped", unreachable: "Unreachable" } as const;
+
+function Row({ name, sub, tone, state, children }: { name: string; sub: string; tone: string; state: string; children: React.ReactNode }) {
+  return (
+    <div style={{ padding: "12px 0", borderTop: "1px solid var(--line)", fontSize: 13, overflowWrap: "anywhere" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+        <div style={{ minWidth: 0 }}><div className="svc-name">{name}</div><div className="faint mono" style={{ fontSize: 12 }}>{sub}</div></div>
+        <span className={`pill ${tone}`}>{state}</span>
+      </div>
+      <div style={{ marginTop: 6 }}>{children}</div>
+    </div>
+  );
+}
+
 function CheckRow({ c }: { c: DrillCheck }) {
   const what = c.kind === "data" ? "Passify's data" : c.kind === "volume" ? "Volume" : c.kind === "sqlite" ? "SQLite database" : c.kind === "mariadb" || c.kind === "mysql" ? "MySQL dump" : c.kind === "mongo" ? "MongoDB dump" : "Postgres dump";
   return (
-    <tr>
-      <td><div className="svc-name">{what}{c.service ? ` · ${c.service}` : ""}</div><div className="svc-sub mono" style={{ overflowWrap: "anywhere" }}>{c.file}</div></td>
-      <td><span className={`pill ${c.state === "passed" ? "ok" : c.state === "failed" ? "bad" : "idle"}`}><span className="dot" />{c.state}</span></td>
-      <td style={{ fontSize: 13 }}>{c.result ?? <span style={{ color: "var(--bad-text)" }}>{c.error}</span>}
-        <div className="faint" style={{ fontSize: 12 }}>backed up {ago(c.backedUpAt)} · read from {c.source === "s3" ? "S3" : "this server"} · {c.seconds.toFixed(1)} s</div></td>
-    </tr>
+    <Row name={what + (c.service ? ` · ${c.service}` : "")} sub={c.file} tone={c.state === "passed" ? "ok" : c.state === "failed" ? "bad" : "idle"} state={LABEL[c.state]}>
+      {c.result ?? <span style={{ color: "var(--bad-text)" }}>{c.error}</span>}
+      <div className="faint" style={{ fontSize: 12 }}>Backed up {ago(c.backedUpAt)} · read from {c.from || (c.source === "s3" ? "S3" : "this server")} · {c.seconds.toFixed(1)} s</div>
+    </Row>
+  );
+}
+
+// CopiesRow is one storage location: are its copies there and intact?
+function CopiesRow({ c }: { c: DrillCopies }) {
+  const tone = { passed: "ok", failed: "bad", unreachable: "warn", skipped: "idle" }[c.state];
+  return (
+    <Row name={c.name} sub={`${c.files} ${c.files === 1 ? "copy" : "copies"}`} tone={tone} state={LABEL[c.state]}>
+      {c.error ? <span style={{ color: c.state === "failed" ? "var(--bad-text)" : undefined }}>{c.error}</span> : "All there"}
+      {c.sample && c.state === "passed" && <div className="faint" style={{ fontSize: 12 }}>Downloaded and compared: <span className="mono">{c.sample}</span></div>}
+    </Row>
   );
 }
 
@@ -100,7 +123,10 @@ function DrillDialog({ d, onClose }: { d: Drill; onClose: () => void }) {
         <div><DrillState d={d} /></div>
         {d.error && <div className="error-box">{d.error}</div>}
         {d.checks.length > 0 && (
-          <div className="table-wrap"><table className="t"><tbody>{d.checks.map((c) => <CheckRow key={c.file} c={c} />)}</tbody></table></div>
+          <div>{d.checks.map((c) => <CheckRow key={c.file} c={c} />)}</div>
+        )}
+        {!!d.copies?.length && (
+          <div>{d.copies.map((c) => <CopiesRow key={c.storage} c={c} />)}</div>
         )}
       </div>
     </Dialog>
