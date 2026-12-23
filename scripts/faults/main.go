@@ -33,7 +33,7 @@ var cases = []kase{
 	{"delete", "kill while a service is deleted with its data", 1, []string{appImage}, killDelete},
 	{"backup", "kill during a backup of a database and a volume, and of Passify itself", 1, []string{appImage, dbImage, "alpine:3"}, killBackup},
 	{"restore", "kill during the restore of a database and of a volume", 1, []string{appImage, dbImage, "alpine:3"}, killRestore},
-	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{dbImage, newDBImage}, killUpgrade},
+	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{dbImage, newDBImage, "alpine:3"}, killUpgrade},
 	{"docker", "restart Docker, and stop it for a while, alone and during a deploy", 1, []string{appImage, dbImage}, dockerGone},
 	{"disk", "fill the disk Passify's data is on", 1, []string{appImage}, diskFull},
 	{"proxy", "remove the proxy container", 1, []string{appImage}, proxyRemoved},

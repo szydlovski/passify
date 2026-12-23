@@ -94,7 +94,7 @@ func diskFull(l *lab) error {
 	if _, err := l.Fleet("stop", "main"); err != nil {
 		return err
 	}
-	if _, err := l.Sh("main", `mv /data /data.was && mkdir /data && mount -t tmpfs -o size=60m tmpfs /data && cp -a /data.was/. /data/`); err != nil {
+	if _, err := l.Sh("main", `mv /data /data.was && mkdir /data && mount -t tmpfs -o size=60m tmpfs /data && cp -a /data.was/. /data/ && docker rm -f passify-caddy`); err != nil {
 		return err
 	}
 	if _, err := l.Fleet("start", "main"); err != nil {

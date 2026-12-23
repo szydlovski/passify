@@ -8,7 +8,7 @@ import (
 
 type backupRun struct {
 	ID, State, Error string
-	Items            []struct{ File, Name, Kind string }
+	Items            []struct{ Name string } // the file's name
 }
 
 func (l *lab) runs(kind string) ([]backupRun, error) {
@@ -23,6 +23,16 @@ func (l *lab) runs(kind string) ([]backupRun, error) {
 		return raw.System.Runs, err
 	}
 	return raw.Apps.Runs, err
+}
+
+// runningBackup is the run that is really in progress, if any.
+func (l *lab) runningBackup(kind string) string {
+	var a struct{ System, Apps struct{ Running string } }
+	_ = l.API("GET", "/backups", nil, &a)
+	if kind == "system" {
+		return a.System.Running
+	}
+	return a.Apps.Running
 }
 
 // startBackup begins a backup and returns the newest run before it.
@@ -134,10 +144,15 @@ func killBackup(l *lab) error {
 			}
 			if err := within(5*time.Second, func() error {
 				rs, err := l.runs(kind)
-				if err == nil && len(rs) > 0 && rs[0].State == "running" {
-					err = fmt.Errorf("it stays running")
+				if err != nil {
+					return err
 				}
-				return err
+				for _, r := range rs {
+					if r.ID > last && r.State == "running" && r.ID != l.runningBackup(kind) {
+						return fmt.Errorf("run %s is shown as running for ever", r.ID)
+					}
+				}
+				return nil
 			}); err != nil {
 				l.problem("%s: %v", when, err)
 			}
@@ -188,10 +203,10 @@ func killRestore(l *lab) error {
 	}
 	file := map[string]string{}
 	for _, it := range run.Items {
-		if strings.HasPrefix(it.File, "vol-") {
-			file["volume"] = it.File
+		if strings.HasPrefix(it.Name, "vol-") {
+			file["volume"] = it.Name
 		} else {
-			file["database"] = it.File
+			file["database"] = it.Name
 		}
 	}
 	// What was there before a restore must survive one that is cut short,
@@ -228,11 +243,23 @@ func killRestore(l *lab) error {
 		}); err != nil {
 		return err
 	}
+	// A volume can only be restored while its app is stopped.
 	return l.killEverywhere("volume restore", app,
-		func(int) error { return l.inApp(app, "echo changed > /data/file") }, restoreVol,
+		func(int) error {
+			if err := l.inApp(app, "echo changed > /data/file"); err != nil {
+				return err
+			}
+			op, err := l.begin("POST", "/services/"+app+"/stop", nil)
+			if err == nil {
+				_, err = l.Follow(op, time.Minute)
+			}
+			return err
+		}, restoreVol,
 		func(when string) error {
-			l.serves(when, app, 30*time.Second, l.says("web.faults.test", "here."))
 			again(when, restoreVol)
+			if err := l.Deploy(app); err != nil {
+				l.problem("%s, then restored again: the app doesn't deploy: %v", when, err)
+			}
 			l.serves(when+", then restored again", app, 30*time.Second, l.says("web.faults.test", "here."))
 			if err := l.inApp(app, "grep -q kept /data/file && [ $(wc -c < /data/big) = 100000000 ]"); err != nil {
 				l.problem("%s, then restored again: the volume isn't as it was: %v", when, err)

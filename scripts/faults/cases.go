@@ -376,6 +376,9 @@ func killLifecycle(l *lab) error {
 				if s.Status.State != "running" {
 					if err := do("start"); err != nil {
 						l.problem("%s: starting it fails: %v", when, err)
+						if err := l.Deploy(id); err != nil {
+							return err
+						}
 					}
 				}
 				l.serves(when+", then started", id, 15*time.Second, l.says("web.faults.test", "here."))
@@ -390,6 +393,10 @@ func killLifecycle(l *lab) error {
 
 func killDelete(l *lab) error {
 	if err := l.project(); err != nil {
+		return err
+	}
+	// The project's network stays for its next service.
+	if _, err := l.create("stays", web("stays.faults.test", "here.")); err != nil {
 		return err
 	}
 	before, err := l.stuff()
