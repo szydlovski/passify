@@ -284,6 +284,25 @@ networks:
 	}
 }
 
+// Docker Compose warns about these files, but runs them.
+func TestComposeCheckReadsPastWarnings(t *testing.T) {
+	needComposeCLI(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "docker-compose.yml")
+	for yml, want := range map[string]string{
+		"version: \"3\"\nservices: {a: {image: \"nginx:${UNSET}\"}}\n":                   "",
+		"version: \"3\"\nservices: {a: {image: \"nginx:${UNSET}\", privileged: true}}\n": "a: privileged",
+	} {
+		if err := os.WriteFile(file, []byte(yml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := checkComposeFile(t.Context(), dir, file, "pfy-test", nil)
+		if err != nil || strings.Join(got, "; ") != want {
+			t.Errorf("%s: %q %v, want %q", yml, got, err, want)
+		}
+	}
+}
+
 // TestComposeCheckSafeFiles: ordinary stacks still pass.
 func TestComposeCheckSafeFiles(t *testing.T) {
 	needComposeCLI(t)

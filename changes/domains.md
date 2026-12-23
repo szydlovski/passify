@@ -11,6 +11,7 @@
 - `passify.json` refuses unknown fields inside `domains`, because a misspelled `access` would leave a domain open.
 - A domain listed by name now always wins over a wildcard that covers it. Before, `*.example.com` could answer for `app.example.com`.
 - A compose stack whose one-shot container (a migration, say) finished well shows **Running** instead of partly running. A container with a restart policy that was stopped by hand still counts as missing.
+- A compose file that Docker Compose only warns about (an old `version` line, a variable without a value) deploys. Before, the warning made the deploy fail.
 - On a server that is itself a container on a shared host (LXC, OpenVZ), the metrics say that load, CPU and disk activity may include other customers.
 
 - A sign-in to a protected domain counts for that host only. Under a wildcard domain, people sign in on each host once.

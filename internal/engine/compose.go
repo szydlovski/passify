@@ -303,11 +303,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 
 // composeImages lists the images a compose file names (best effort).
 func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env []string) []string {
-	out, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--images")
+	out, err := composeRead(ctx, dir, env, "-p", proj, "-f", file, "config", "--images")
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(out)
+	return strings.Fields(string(out))
 }
 
 // triedOn: a first deploy that failed left containers on a server.
@@ -588,14 +588,24 @@ func checkComposeFile(ctx context.Context, dir, file, proj string, env []string)
 	return composeHostAccess(raw, proj, stackPlace{dir: filepath.Dir(file)})
 }
 
+// composeRead is what a docker compose command prints, without its warnings
+// (an old "version" line, a variable without a value).
+func composeRead(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	var out, warnings bytes.Buffer
+	if err := runTo(ctx, &out, &warnings, dir, env, "docker", append([]string{"compose"}, args...)...); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, lastLine(warnings.String()))
+	}
+	return out.Bytes(), nil
+}
+
 // composeConfig is a compose file as JSON, the way a deploy runs it.
 func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([]byte, error) {
 	read := func(more ...string) ([]byte, error) {
-		raw, err := output(ctx, dir, env, "docker", append([]string{"compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
+		raw, err := composeRead(ctx, dir, env, append([]string{"-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
 		if err != nil {
-			return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+			return nil, fmt.Errorf("compose config: %w", err)
 		}
-		return []byte(raw), nil
+		return raw, nil
 	}
 	raw, err := read()
 	if err != nil {
@@ -1090,7 +1100,7 @@ func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string 
 	if err != nil || !fileExists(file) {
 		return nil
 	}
-	raw, err := output(ctx, dir, nil, "docker", "compose", "-f", file, "config", "--format", "json")
+	raw, err := composeRead(ctx, dir, nil, "-f", file, "config", "--format", "json")
 	if err != nil {
 		return nil
 	}
@@ -1102,7 +1112,7 @@ func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string 
 			} `json:"volumes"`
 		} `json:"services"`
 	}
-	if json.Unmarshal([]byte(raw), &doc) != nil {
+	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
 	seen := map[string]bool{}
