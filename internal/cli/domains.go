@@ -204,9 +204,15 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 	}
 	var res struct {
 		Operation *operation `json:"operation"`
+		Plan      struct {
+			Warnings []string `json:"warnings"`
+		} `json:"plan"`
 	}
 	if err := c.JSON(ctx, "PUT", "/services/"+svc+"/spec", url.Values{"deploy": {"1"}}, map[string]any{"spec": cur.Spec, "revision": cur.Revision}, &res); err != nil {
 		return err
+	}
+	for _, w := range res.Plan.Warnings {
+		fmt.Fprintln(a.out, "Note:", w)
 	}
 	if res.Operation == nil {
 		fmt.Fprintln(a.out, "Saved; nothing to deploy.")

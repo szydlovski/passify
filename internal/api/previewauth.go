@@ -74,7 +74,7 @@ func (s *Server) previewRoutes(ctx context.Context, routes []proxy.Route) []prox
 		platform := s.eng.PlatformDomain(ctx)
 		for i := range routes {
 			_, known := byService[routes[i].ServiceID]
-			if known || len(byService) == 0 && engine.UnderPlatform(routes[i].Host, platform) {
+			if known || len(byService) == 0 && (routes[i].Generated || engine.UnderPlatform(routes[i].Host, platform)) {
 				routes[i].Handle = proxy.Refuse()
 			}
 		}
@@ -142,9 +142,9 @@ func (s *Server) previewFront(w http.ResponseWriter, r *http.Request, ph preview
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.URL.Path {
 	case previewPath + "/check":
-		s.gateCheck(w, r, s.previewGate(ph).on(host), host)
+		s.gateCheck(w, r, s.previewGate(r.Context(), ph).on(host), host)
 	case previewPath + "/auth":
-		s.gateAuth(w, r, s.previewGate(ph).on(host), host)
+		s.gateAuth(w, r, s.previewGate(r.Context(), ph).on(host), host)
 	default:
 		s.previewWaking(w, r, ph)
 	}
@@ -152,14 +152,20 @@ func (s *Server) previewFront(w http.ResponseWriter, r *http.Request, ph preview
 
 // previewGate is the protection a project set for its previews; cookies
 // are good for one preview environment.
-func (s *Server) previewGate(ph previewHost) gate {
-	g := gate{base: previewPath, cookie: previewCookie, scope: ph.envID, what: "preview",
-		password: func(ctx context.Context, got string) bool {
-			cfg, err := s.previewSettings(ctx, ph.projectID)
-			return err == nil && cfg.passwordOK(got)
-		}}
+func (s *Server) previewGate(ctx context.Context, ph previewHost) gate {
+	cfg, err := s.previewSettings(ctx, ph.projectID)
+	g := gate{base: previewPath, cookie: previewCookie, what: "preview",
+		scope:    strings.Join([]string{"preview", ph.envID, ph.protection}, ":"),
+		password: func(_ context.Context, got string) bool { return err == nil && cfg.passwordOK(got) }}
 	if ph.protection == "signin" || ph.protection == "password" {
 		g.mode = ph.protection
+	}
+	if g.mode == "password" {
+		// A new password ends the sign-ins with the old one.
+		g.scope += ":" + hashSecret(cfg.PasswordHash + "|" + cfg.Password)[:16]
+	}
+	if err != nil {
+		g.scope = "unknown:" + randomString(16) // nobody is signed in to it
 	}
 	return g
 }

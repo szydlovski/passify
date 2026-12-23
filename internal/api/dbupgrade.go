@@ -113,6 +113,7 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 			s.resume(ctx, id, engine.CleanUpKind, s.eng.CleanUp)
 		}
 		s.redeployCallers(ctx)
+		s.runLater(ctx)
 		s.eng.KeepProxy(ctx)
 		if time.Since(expire) > time.Hour {
 			expire = time.Now()

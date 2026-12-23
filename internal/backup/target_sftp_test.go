@@ -386,3 +386,22 @@ func TestSFTPConfig(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A saved password and host key stay with the server they were given for.
+func TestSFTPSecretsStayWithTheirServer(t *testing.T) {
+	old := Location{Type: TypeSFTP, SFTP: &SFTPConfig{Host: "nas.example.com", Port: 22, User: "u", Password: "saved", Path: "b"}}
+	same := Location{Type: TypeSFTP, SFTP: &SFTPConfig{Host: "nas.example.com", User: "u", Path: "c"}}
+	if err := same.prepare(&old); err != nil || same.SFTP.Password != "saved" {
+		t.Errorf("the same server: %v %+v", err, same.SFTP)
+	}
+	for name, c := range map[string]SFTPConfig{
+		"host": {Host: "other.example.com", User: "u", Path: "b"},
+		"port": {Host: "nas.example.com", Port: 2222, User: "u", Path: "b"},
+		"user": {Host: "nas.example.com", User: "v", Path: "b"},
+	} {
+		l := Location{Type: TypeSFTP, SFTP: &c}
+		if err := l.prepare(&old); err == nil || l.SFTP.Password != "" {
+			t.Errorf("another %s got the password: %v", name, err)
+		}
+	}
+}

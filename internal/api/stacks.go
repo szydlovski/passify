@@ -157,7 +157,7 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 			if c.cur != nil {
 				selfID = c.cur.ID
 			}
-			err = s.domainClash(ctx, selfID, sp)
+			err = s.domainClash(context.WithValue(ctx, stackEnvKey{}, env.ID), selfID, sp)
 		}
 		if err != nil {
 			c.Action, c.Error = "error", errorText(err)
@@ -623,12 +623,13 @@ func (s *Server) serviceEnv(w http.ResponseWriter, r *http.Request) error {
 
 // syncStacksOnPush applies the stack file of every environment that
 // follows repo@branch with auto on, when the push changed the file. It
-// returns the services that changed, to deploy with the push.
-func (s *Server) syncStacksOnPush(ctx context.Context, repo, branch string, changed []string) map[string]bool {
-	out := map[string]bool{}
+// returns the services that changed, to deploy with the push, and whether
+// every file was applied.
+func (s *Server) syncStacksOnPush(ctx context.Context, repo, branch string, changed []string) (map[string]bool, bool) {
+	out, ok := map[string]bool{}, true
 	projects, err := s.st.Projects(ctx)
 	if err != nil {
-		return out
+		return out, false
 	}
 	for _, p := range projects {
 		for _, env := range p.Environments {
@@ -644,12 +645,14 @@ func (s *Server) syncStacksOnPush(ctx context.Context, repo, branch string, chan
 			raw, sha, err := s.readStack(ctx, src)
 			if err != nil {
 				s.stackFailed(ctx, env, err)
+				ok = false
 				continue
 			}
 			src.SHA = sha
 			f, err := stack.Parse(raw)
 			if err != nil {
 				s.stackFailed(ctx, env, err)
+				ok = false
 				continue
 			}
 			plan, err := s.planStack(ctx, p, env, f, src, nil)
@@ -663,11 +666,12 @@ func (s *Server) syncStacksOnPush(ctx context.Context, repo, branch string, chan
 			}
 			if err != nil {
 				s.stackFailed(ctx, env, err)
+				ok = false
 				s.log.Warn("stack: apply on push", "project", p.Name, "environment", env.Name, "err", err)
 			}
 		}
 	}
-	return out
+	return out, ok
 }
 
 // previewStack is the stack file a pull request's preview follows: the

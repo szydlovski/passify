@@ -160,10 +160,12 @@ type applyAnswer struct {
 			Action  string `json:"action"`
 			Error   string `json:"error"`
 			Plan    *struct {
-				Summary string `json:"summary"`
+				Summary  string   `json:"summary"`
+				Warnings []string `json:"warnings"`
 			} `json:"plan"`
 		} `json:"changes"`
-		Inputs []struct {
+		Problems []string `json:"problems"`
+		Inputs   []struct {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 			Set         bool   `json:"set"`
@@ -172,6 +174,21 @@ type applyAnswer struct {
 	} `json:"plan"`
 	Deploying []string            `json:"deploying"`
 	Waiting   map[string][]string `json:"waiting"`
+}
+
+// refused is an error when the plan can't be applied, so that a script
+// checking a file with it fails.
+func (r applyAnswer) refused() error {
+	n := len(r.Plan.Problems)
+	for _, ch := range r.Plan.Changes {
+		if ch.Action == "error" {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return errors.New("this file can't be applied until that is fixed")
 }
 
 func (a *app) cmdUp(ctx context.Context, c *mcp.Client, args []string) error {
@@ -229,7 +246,7 @@ func (a *app) cmdUp(ctx context.Context, c *mcp.Client, args []string) error {
 		var res applyAnswer
 		_ = json.Unmarshal([]byte(`{"plan":`+string(plan)+`}`), &res)
 		a.printApply(res, false)
-		return nil
+		return res.refused()
 	}
 	started := time.Now().UTC().Add(-2 * time.Second)
 	var res applyAnswer
@@ -256,6 +273,14 @@ func (a *app) printApply(res applyAnswer, applied bool) {
 			line += ": " + ch.Plan.Summary
 		}
 		fmt.Fprintf(a.err, "  %-16s %s\n", ch.Service, line)
+		if ch.Plan != nil {
+			for _, w := range ch.Plan.Warnings {
+				fmt.Fprintf(a.err, "! %s: %s\n", ch.Service, w)
+			}
+		}
+	}
+	for _, p := range res.Plan.Problems {
+		fmt.Fprintln(a.err, "error:", p)
 	}
 	for _, in := range res.Plan.Inputs {
 		if !in.Set && !in.Generate {
@@ -270,6 +295,9 @@ func (a *app) printApply(res applyAnswer, applied bool) {
 	}
 }
 
+// quietWait is how long to wait for a deploy while nothing runs at all.
+var quietWait = 2 * time.Minute
+
 // followDeploys prints the deploys an apply started, prefixed by service,
 // until all have finished.
 func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []string, since time.Time) error {
@@ -279,14 +307,23 @@ func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []
 	}
 	seen := map[string]int{} // op id -> log lines printed
 	done := map[string]operation{}
+	waits := map[string]bool{} // services said to wait for another operation
 	deadline := time.Now().Add(time.Hour)
-	for len(done) < len(want) && time.Now().Before(deadline) {
+	active := time.Now()
+	for len(done) < len(want) && time.Now().Before(deadline) && time.Since(active) < quietWait {
 		var ops []operation
 		if err := c.JSON(ctx, "GET", "/operations", url.Values{"project": {l.Project}, "limit": {"100"}}, nil, &ops); err != nil {
 			return err
 		}
 		for _, op := range ops {
+			if want[op.Target] && (op.State == "running" || op.State == "queued") {
+				active = time.Now()
+			}
 			t, err := time.Parse(time.RFC3339Nano, op.CreatedAt)
+			if want[op.Target] && op.State == "running" && err == nil && t.Before(since) && !waits[op.Target] {
+				waits[op.Target] = true
+				fmt.Fprintf(a.err, "%s deploys when what runs there now (%s) has finished.\n", op.Target, op.Kind)
+			}
 			if !want[op.Target] || op.Kind != "deploy" || err != nil || t.Before(since) {
 				continue
 			}
@@ -319,10 +356,12 @@ func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []
 			failed = append(failed, t+": "+firstOf(op.Error, op.State))
 		}
 	}
-	sort.Strings(failed)
-	if len(done) < len(want) {
-		failed = append(failed, "timed out waiting for the deploys")
+	for t := range want {
+		if _, ok := done[t]; !ok {
+			failed = append(failed, t+": no deploy finished; see its Deployments page")
+		}
 	}
+	sort.Strings(failed)
 	if len(failed) > 0 {
 		return errors.New("deploy failed:\n  " + strings.Join(failed, "\n  "))
 	}
@@ -724,14 +763,16 @@ func (a *app) cmdStack(ctx context.Context, c *mcp.Client, args []string) error 
 			if err := c.JSON(ctx, "POST", at+"/plan", nil, body, &plan); err != nil {
 				return err
 			}
-			if a.json {
-				_, err := a.out.Write(append(plan, '\n'))
-				return err
-			}
 			var res applyAnswer
 			_ = json.Unmarshal([]byte(`{"plan":`+string(plan)+`}`), &res)
+			if a.json {
+				if _, err := a.out.Write(append(plan, '\n')); err != nil {
+					return err
+				}
+				return res.refused()
+			}
 			a.printApply(res, false)
-			return nil
+			return res.refused()
 		}
 		if *noDeploy {
 			body["deploy"] = false

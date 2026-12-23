@@ -8,6 +8,7 @@
 
 **Changed**
 - **Settings → Alerts** has a test button for the webhook too.
+- `PUT /api/v1/system/alerts` (also through the CLI and MCP) changes only what you send. Before, leaving out email, the webhook, failed operations or disk space reset them. To turn one off, send `null`, an empty address, `false` or 0.
 
 **To do by hand:** the alerts for servers and certificates are off. Tick them in **Settings → Alerts**.
 

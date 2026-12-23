@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -752,4 +753,73 @@ func TestMoveDatabase(t *testing.T) {
 	contains(t, "plan", out, "shop-db", "service db is taken out", "check by hand: service web: command")
 	f.on("DELETE /services/acme.production.shop/databases/db/move", f.op("op_c", "cancel moving db", "acme.production.shop", "succeeded", ""))
 	mustCLI(t, "db", "move", "acme.production.shop", "db", "--cancel")
+}
+
+func TestDomainsShowsWarnings(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET /services/acme.production.web", `{"revision":1,"spec":{"kind":"app","image":"nginx"}}`)
+	f.on("PUT /services/acme.production.web/spec", `{"plan":{"warnings":["no password is set"]}}`)
+	out := mustCLI(t, "domains", "add", "acme.production.web", "web.acme.dev", "--port", "80", "--access", "password")
+	contains(t, "domains add", out, "Note: no password is set")
+}
+
+// A script that checks a file with the plan has to see it fail.
+func TestStackPlanFailsForABadFile(t *testing.T) {
+	f := newFakeAPI(t)
+	const route = "POST /projects/acme/environments/production/stack/plan"
+	plan := func(more ...string) (string, string, error) {
+		return cli(append(more, "stack", "plan", "--project", "acme", "--env", "production")...)
+	}
+	f.on(route, `{"changes":[{"service":"web","action":"update","plan":{"summary":"new image","warnings":["the data stays behind"]}}]}`)
+	if _, errOut, err := plan(); err != nil || !strings.Contains(errOut, "! web: the data stays behind") {
+		t.Errorf("a good file: %v\n%s", err, errOut)
+	}
+	for _, bad := range []string{
+		`{"problems":["unknown input X"],"changes":[]}`,
+		`{"changes":[{"service":"web","action":"error","error":"unknown input X"}]}`,
+	} {
+		f.on(route, bad)
+		if _, errOut, err := plan(); err == nil || !strings.Contains(errOut, "unknown input X") {
+			t.Errorf("%s: %v\n%s", bad, err, errOut)
+		}
+		if out, _, err := plan("--json"); err == nil || !strings.Contains(out, "unknown input X") {
+			t.Errorf("--json %s: %v\n%s", bad, err, out)
+		}
+	}
+
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "passify.json"), []byte(`{"services":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.on("GET /projects/acme", `{"name":"acme","environments":[{"name":"production"}]}`)
+	f.on("POST /uploads", `{"id":"up_1"}`)
+	if _, errOut, err := cli("up", folder, "--plan", "--project", "acme", "--env", "production"); err == nil || !strings.Contains(errOut, "unknown input X") {
+		t.Errorf("up --plan: %v\n%s", err, errOut)
+	}
+}
+
+// An apply whose deploy never comes ends with an error; one that waits for
+// another operation says so.
+func TestApplyDoesNotHang(t *testing.T) {
+	old := quietWait
+	quietWait = 100 * time.Millisecond
+	t.Cleanup(func() { quietWait = old })
+	f := newFakeAPI(t)
+	f.on("POST /projects/acme/environments/production/stack/plan", `{"changes":[{"service":"web","action":"update"}]}`)
+	f.on("POST /projects/acme/environments/production/stack/apply", `{"plan":{"changes":[{"service":"web","action":"update"}]},"deploying":["web"]}`)
+	polls := 0
+	f.handle("GET /operations", func(w http.ResponseWriter, _ *http.Request) {
+		if polls++; polls > 2 {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"id":"op_1","kind":"restart","state":"running","target":"acme.production.web","createdAt":"2026-01-01T00:00:00Z"}]`)
+	})
+	_, stderr, err := cli("stack", "apply", "--project", "acme", "--env", "production")
+	if err == nil || !strings.Contains(err.Error(), "no deploy finished") {
+		t.Errorf("ended with %v", err)
+	}
+	if !strings.Contains(stderr, "(restart) has finished") {
+		t.Errorf("doesn't say what it waits for: %s", stderr)
+	}
 }

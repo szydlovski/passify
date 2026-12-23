@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"passify/internal/alert"
-	"passify/internal/mcp"
 )
 
 type smtpView struct {
@@ -121,8 +120,9 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 
 // putAlerts: PUT /api/v1/system/alerts {"email","webhookUrl",
 // "failedOperations","diskFreePercent","cpuPercent","memoryPercent","restarts",
-// "discordUrl","telegram","serverOffline","certificates"}. Blank secrets keep
-// the stored ones; "email": null and "telegram": null turn them off.
+// "discordUrl","telegram","serverOffline","certificates"}. What is left out
+// keeps its value, and blank secrets keep the stored ones; "email": null and
+// "telegram": null turn them off.
 func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err := s.alertsOff(); err != nil {
 		return err
@@ -135,27 +135,15 @@ func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(&http.Request{Body: io.NopCloser(bytes.NewReader(body))}, &req); err != nil {
 		return err
 	}
-	// Rules a client doesn't send (an older panel or agent) keep their values.
-	var sent map[string]json.RawMessage
-	_ = json.Unmarshal(body, &sent)
-	if cur, err := s.alerts.Config(r.Context()); err == nil {
-		if _, ok := sent["cpuPercent"]; !ok {
-			req.CPUPercent = cur.CPUPercent
-		}
-		if _, ok := sent["memoryPercent"]; !ok {
-			req.MemoryPercent = cur.MemoryPercent
-		}
-		if _, ok := sent["restarts"]; !ok {
-			req.Restarts = cur.Restarts
-		}
-		if req.WebhookURL == mcp.Hidden {
-			req.WebhookURL = cur.WebhookURL
-		}
-		if req.DiscordURL == mcp.Hidden {
-			req.DiscordURL = cur.DiscordURL
-		}
-		keepChannels(sent, cur.Channels, &req.Channels)
+	cur, err := s.alerts.Config(r.Context())
+	if err != nil {
+		return err // saving now could wipe what can't be read
 	}
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(body, &sent); err != nil {
+		return errf(400, "bad_request", "", "invalid JSON: %s", err)
+	}
+	keepAlerts(sent, cur, &req)
 	c, err := s.alerts.SetConfig(r.Context(), req)
 	if err != nil {
 		return errf(400, "invalid", "", "%s", err)

@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -55,6 +56,9 @@ type Server struct {
 
 	redeployMu   sync.Mutex     // redeployKey and redeployTurn
 	redeployTurn map[string]int // how many moves asked for a service
+
+	laterMu sync.Mutex                        // laterKey and laterCh
+	laterCh map[string][]chan store.Operation // who waits for a waiting deploy
 
 	dns      *dns.Manager
 	panel    fs.FS // built panel to serve, if any
@@ -116,6 +120,7 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 		eng.SetRouteHook(s.routeHook)
 		if runner != nil {
 			runner.Refuse(s.refuseWhileMoving)
+			runner.OnFree(func() { s.runLater(context.Background()) })
 		}
 	}
 	return s
@@ -787,13 +792,35 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	plan := spec.Diff(v.Spec, body.Spec)
+	plan, err := s.planDeploy(r.Context(), v, body.Spec)
+	if err != nil {
+		return err
+	}
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
 		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)
 	}
 	writeJSON(w, 200, plan)
 	return nil
+}
+
+// planDeploy is what saving sp and deploying it does. When the changes since
+// the last save only touch routes, but others saved before were never
+// deployed, those deploy with them.
+func (s *Server) planDeploy(ctx context.Context, v store.Service, sp *spec.Service) (spec.Plan, error) {
+	plan := spec.Diff(v.Spec, sp)
+	if plan.Effect != "routes" || v.DeployedRevision == 0 || v.DeployedRevision == v.Revision {
+		return plan, nil
+	}
+	live, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
+	if err != nil {
+		return plan, err
+	}
+	if e := spec.Diff(live, sp).Effect; e != "routes" && e != "none" {
+		plan.Effect = e
+		plan.Summary = fmt.Sprintf("%d change(s). Deploying also applies what was saved after r%d and not deployed yet.", len(plan.Changes), v.DeployedRevision)
+	}
+	return plan, nil
 }
 
 // getSharedPostgres says how the shared Postgres server is doing.
@@ -1050,6 +1077,12 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	if err := s.checkRedirects(ctx, selfID, sp); err != nil {
 		return err
 	}
+	return s.hostClash(ctx, selfID, sp, false)
+}
+
+// hostClash is domainClash's part about hosts. For a rollback only hosts
+// that the service doesn't serve already count.
+func (s *Server) hostClash(ctx context.Context, selfID string, sp *spec.Service, rollback bool) error {
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
 		if d.Platform() {
@@ -1062,6 +1095,28 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	if len(mine) == 0 {
 		return nil
 	}
+	fresh := maps.Clone(mine) // not served by the service yet
+	if selfID != "" {
+		self, err := s.st.Service(ctx, selfID)
+		if err != nil {
+			return err
+		}
+		if self.DeployedRevision > 0 {
+			running, err := s.st.Spec(ctx, selfID, self.DeployedRevision)
+			if err != nil {
+				return err
+			}
+			for _, d := range running.Domains {
+				for _, p := range routePaths(d) {
+					delete(fresh, d.Host+p)
+				}
+			}
+		}
+	}
+	if rollback {
+		mine = fresh
+	}
+	sameEnv, _ := ctx.Value(stackEnvKey{}).(string)
 	all, err := s.st.Services(ctx, store.ServiceFilter{})
 	if err != nil {
 		return err
@@ -1075,17 +1130,34 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 		if err != nil || full.Spec == nil {
 			continue
 		}
+		saved := map[string]bool{}
 		for _, d := range full.Spec.Domains {
 			for _, p := range routePaths(d) {
+				saved[d.Host+p] = true
 				if mine[d.Host+p] {
 					clashes = append(clashes, fmt.Sprintf("%s%s is already routed to %s.%s.%s", d.Host, p, o.Project, o.Environment, o.Name))
+				}
+			}
+		}
+		if full.DeployedRevision == 0 || full.DeployedRevision == full.Revision || o.EnvID == sameEnv {
+			continue
+		}
+		// What runs may still have a host its saved settings gave up.
+		live, err := s.st.Spec(ctx, o.ID, full.DeployedRevision)
+		if err != nil {
+			return err
+		}
+		for _, d := range live.Domains {
+			for _, p := range routePaths(d) {
+				if fresh[d.Host+p] && !saved[d.Host+p] {
+					clashes = append(clashes, fmt.Sprintf("%s%s is routed to %s.%s.%s until its saved changes are deployed", d.Host, p, o.Project, o.Environment, o.Name))
 				}
 			}
 		}
 	}
 	if ph := s.eng.PanelHost(ctx); ph != "" {
 		for _, d := range sp.Domains {
-			if strings.EqualFold(d.Host, ph) {
+			if strings.EqualFold(d.Host, ph) && slices.ContainsFunc(routePaths(d), func(p string) bool { return mine[d.Host+p] }) {
 				clashes = append(clashes, d.Host+" is the Passify panel's own domain")
 			}
 		}
@@ -1096,6 +1168,11 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	}
 	return nil
 }
+
+// stackEnvKey holds the environment a stack file is planned for. Its
+// services belong together: one that gives a host up and whose deploy
+// failed must not keep the file from being applied again.
+type stackEnvKey struct{}
 
 func routePaths(d spec.Domain) []string {
 	if len(d.Paths) == 0 {
@@ -1174,7 +1251,10 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	plan := spec.Diff(v.Spec, body.Spec)
+	plan, err := s.planDeploy(r.Context(), v, body.Spec)
+	if err != nil {
+		return err
+	}
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
 		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)
@@ -1457,6 +1537,9 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		if err := validSpec(old, v.Name); err != nil {
 			return err
 		}
+	}
+	if err := s.hostClash(r.Context(), v.ID, old, true); err != nil {
+		return err
 	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
