@@ -132,7 +132,7 @@ func noSecrets(t *testing.T, who, seen string) {
 	}
 }
 
-func TestE2EMCP(t *testing.T) {
+func TestClientsMCP(t *testing.T) {
 	d := start(t)
 	plant(t, d)
 	a := connect(t, d.url, token)
@@ -236,9 +236,9 @@ func TestE2EMCP(t *testing.T) {
 	}
 }
 
-// TestE2EReadOnly: with read-only access, reading works in the CLI and MCP,
+// TestClientsReadOnly: with read-only access, reading works in the CLI and MCP,
 // no change goes through, and no secret is shown.
-func TestE2EReadOnly(t *testing.T) {
+func TestClientsReadOnly(t *testing.T) {
 	d := start(t)
 	registry := plant(t, d)
 	var v struct {

@@ -97,10 +97,10 @@ var cliElsewhere = map[string]string{
 	"update":  "scripts/e2e-fleet/update.py: replaces the running binary",
 	"move":    "scripts/e2e-fleet/run.sh: needs a second server",
 	"traffic": "internal/cli tests: this Passify collects no traffic",
-	"db":      "TestE2ECLI only lists; upgrades and moves have their own tests in internal/engine",
+	"db":      "TestClientsCLI only lists; upgrades and moves have their own tests in internal/engine",
 }
 
-func TestE2ECLI(t *testing.T) {
+func TestClientsCLI(t *testing.T) {
 	d := start(t)
 	bin := buildCLI(t)
 	c := newCLI(t, bin, d.url, token)
