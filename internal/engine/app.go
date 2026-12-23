@@ -860,6 +860,10 @@ func (e *Engine) removeTried(ctx context.Context, rep *ops.Reporter, s store.Ser
 	if err != nil || id == was {
 		return
 	}
+	tried, err := e.st.Ops(ctx, store.OpFilter{ServiceID: s.ID}, 100)
+	if err == nil && !slices.ContainsFunc(tried, func(o store.Operation) bool { return o.Kind != "delete" }) {
+		return
+	}
 	l := leftover(s, s.Spec, id, purge)
 	y, err := e.on(ctx, id)
 	if err == nil {
