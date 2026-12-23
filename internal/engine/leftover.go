@@ -188,6 +188,9 @@ func (x *Engine) cleanAll(ctx context.Context, l Leftover) error {
 }
 
 func (x *Engine) cleanContainers(ctx context.Context, l Leftover) error {
+	if err := x.dropCopiers(ctx, l.ServiceID); err != nil {
+		return err
+	}
 	cs, err := x.containers(ctx, l.ServiceID)
 	if err != nil {
 		return err

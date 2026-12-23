@@ -50,7 +50,8 @@ type Server struct {
 	hookKey string
 	rel     releaseCache
 
-	redeployMu sync.Mutex // redeployKey
+	redeployMu   sync.Mutex     // redeployKey and redeployTurn
+	redeployTurn map[string]int // how many moves asked for a service
 
 	dns      *dns.Manager
 	panel    fs.FS // built panel to serve, if any
@@ -104,7 +105,7 @@ type Options struct {
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
 	s := &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
-		limit: &limiter{fails: map[string]*failState{}}, previews: newPreviewState()}
+		limit: &limiter{fails: map[string]*failState{}}, previews: newPreviewState(), redeployTurn: map[string]int{}}
 	if st != nil {
 		s.sessions = st
 	}

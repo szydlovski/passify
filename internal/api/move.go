@@ -106,6 +106,7 @@ func (s *Server) serviceMoved(ctx context.Context, id string, callers []string) 
 		for _, o := range list {
 			if slices.Contains(callers, o.Name) {
 				all[o.ID] = v.Name
+				s.redeployTurn[o.ID]++
 			}
 		}
 	})
@@ -113,22 +114,33 @@ func (s *Server) serviceMoved(ctx context.Context, id string, callers []string) 
 }
 
 // redeployCallers deploys them, except those that are busy: a deploy that
-// began before the move may still have the old address, so they come next time.
+// began before the move may still have the old address, so they come next
+// time. Only one that Passify's own stop cut off is repeated: a deploy that
+// fails is the owner's to look at, as always.
 func (s *Server) redeployCallers(ctx context.Context) {
 	for id, moved := range s.editRedeploys(ctx, nil) {
+		s.redeployMu.Lock()
+		turn := s.redeployTurn[id]
+		s.redeployMu.Unlock()
+		forget := func() {
+			s.editRedeploys(ctx, func(all map[string]string) {
+				if s.redeployTurn[id] == turn { // else another move followed meanwhile
+					delete(all, id)
+				}
+			})
+		}
 		o, err := s.st.Service(ctx, id)
-		if err != nil && !errors.Is(err, store.ErrNotFound) || err == nil && (s.runner.Busy(id) != "" || s.eng.MovePending(ctx, id) != nil) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && (o.Desired != "running" || o.DeployedRevision == 0) {
+			forget()
 			continue
 		}
-		s.editRedeploys(ctx, func(all map[string]string) { delete(all, id) })
-		if err != nil || o.Desired != "running" || o.DeployedRevision == 0 {
+		if err != nil || s.runner.Busy(id) != "" || s.eng.MovePending(ctx, id) != nil || s.eng.Unreachable(ctx, id) != nil {
 			continue
 		}
-		_, err = s.redeploySame(ctx, o, "deploy", "Passify", "", moved+" runs on another server now: deploying again to reach it there")
-		if busy := (*ops.BusyError)(nil); errors.As(err, &busy) {
-			s.editRedeploys(ctx, func(all map[string]string) { all[id] = moved })
-		} else if err != nil {
+		_, err = s.redeploySame(ctx, o, "deploy", "Passify", "", moved+" runs on another server now: deploying again to reach it there", forget)
+		if busy := (*ops.BusyError)(nil); err != nil && !errors.As(err, &busy) {
 			s.log.Warn("deploy again after a move", "service", target(o), "moved", moved, "err", err)
+			forget()
 		}
 	}
 }

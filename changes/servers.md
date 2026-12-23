@@ -55,6 +55,8 @@
   known to work before it moves.
 - A move is given up when the other server can't be reached for 45 seconds, so
   the service isn't away for longer than that.
+- When the old server is lost for good in the middle of a move, remove it with
+  `force=1`. The service can then be deployed on what was copied.
 - An old copy left by a move has no "Go back": move the service back instead.
 - The registry that holds those copies is stopped for the few seconds of its
   cleanup. A deploy to another server that starts meanwhile waits for it.
@@ -63,5 +65,7 @@
 **Not tested**
 
 - Moves of many gigabytes; the biggest was 200 MB.
+- File attributes beyond owner, mode and time (ACLs, extended attributes) may
+  not come along.
 - A server whose Docker hangs while its mesh link works: calls to it end after
   a time limit, but the server isn't shown as unreachable.

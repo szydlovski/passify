@@ -60,6 +60,8 @@ type dataMove struct {
 	NewRevision int `json:"newRevision,omitempty"`
 	// Back: the new server didn't work out; only going back is left.
 	Back bool `json:"back,omitempty"`
+	// Addr is its address in the mesh before.
+	Addr string `json:"addr,omitempty"`
 }
 
 // arrived: the service runs on the new server. An undo marks a newer revision
@@ -124,11 +126,25 @@ func (e *Engine) MovePending(ctx context.Context, serviceID string) error {
 	return e.movePending(ctx, serviceID)
 }
 
+// MovingFrom lists the services whose cut-off move waits for a server.
+func (e *Engine) MovingFrom(ctx context.Context, serverID string) []string {
+	var out []string
+	for id, m := range e.moves(ctx) {
+		if m.From == serverID {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (e *Engine) movePending(ctx context.Context, serviceID string) error {
 	if ctx.Value(otherDataKey{}) != nil {
 		return nil
 	}
-	if _, ok := e.moves(ctx)[serviceID]; ok {
+	if m, ok := e.moves(ctx)[serviceID]; ok {
+		if _, err := e.on(ctx, m.From); err != nil && !m.copied() {
+			return errors.New("its move to another server was cut off and waits for the old server, which doesn't answer. If that one is gone for good, remove it with force")
+		}
 		return errors.New("it is being moved to another server; try again when that is done")
 	}
 	return nil
@@ -423,6 +439,9 @@ func (e *Engine) MoveWithData(ctx context.Context, rep *ops.Reporter, s store.Se
 	}
 	rep.Logf("%s in %d volumes from %s to %s, where %s are free", humanBytes(p.Bytes), len(p.Volumes), serverLabel(p.From), serverLabel(p.To), humanBytes(p.Free))
 	m := dataMove{ServiceID: s.ID, Name: s.Project + "." + s.Environment + "." + s.Name, From: x.server, To: y.server, Revision: s.DeployedRevision}
+	if x.meshActive(ctx) {
+		m.Addr = x.meshAddrs(ctx)[s.ID].Addr
+	}
 	for _, v := range p.Volumes {
 		m.Volumes = append(m.Volumes, v.Volume)
 	}
@@ -949,20 +968,24 @@ func (e *Engine) finishMove(ctx context.Context, m dataMove) error {
 			}
 		}
 	}
-	if err := e.forgetMove(ctx, m.ServiceID); err != nil {
+	if err := e.tellCallers(ctx, m.ServiceID); err != nil {
 		return err
 	}
-	if e.relocated == nil {
+	return e.forgetMove(ctx, m.ServiceID)
+}
+
+// tellCallers has the services that know this one by its old address deployed
+// again.
+func (e *Engine) tellCallers(ctx context.Context, serviceID string) error {
+	if e.relocated == nil || !e.meshActive(ctx) {
 		return nil
 	}
-	s, err := e.st.Service(ctx, m.ServiceID)
+	s, err := e.st.Service(ctx, serviceID)
 	if err != nil {
 		return err
 	}
-	if y, err := e.on(ctx, m.To); err == nil && y.meshActive(ctx) {
-		callers, _ := e.callersOf(ctx, s)
-		e.relocated(ctx, m.ServiceID, callers)
-	}
+	callers, _ := e.callersOf(ctx, s)
+	e.relocated(ctx, serviceID, callers)
 	return nil
 }
 
@@ -1022,8 +1045,14 @@ func (e *Engine) undoMove(ctx context.Context, rep *ops.Reporter, m dataMove, st
 			}
 			slices.Sort(ports)
 		}
-		if _, err := x.ensureMeshAddr(ctx, m.ServiceID, ports); err != nil {
+		addr, err := x.ensureMeshAddr(ctx, m.ServiceID, ports)
+		if err != nil {
 			return err
+		}
+		if m.Addr != "" && addr != m.Addr { // the old one was given away
+			if err := e.tellCallers(ctx, m.ServiceID); err != nil {
+				return err
+			}
 		}
 	}
 	if start {
@@ -1049,7 +1078,11 @@ func (x *Engine) startAgain(ctx context.Context, rep *ops.Reporter, s store.Serv
 	e := x.main
 	redeploy := func() error {
 		rep.Logf("its containers are gone: deploying it again")
-		return e.Deploy(m.deployCtx(ctx), rep, s, was, s.DeployedRevision)
+		if err := e.Deploy(m.deployCtx(ctx), rep, s, was, s.DeployedRevision); err != nil {
+			return err
+		}
+		x.restorePolicies(ctx, m.Stopped) // of the containers compose took over
+		return nil
 	}
 	if m.Project != "" {
 		for _, o := range m.Stopped {
@@ -1094,9 +1127,7 @@ func (e *Engine) clearTarget(ctx context.Context, rep *ops.Reporter, m dataMove)
 	}
 	y, err := e.on(ctx, m.To)
 	if err == nil {
-		if err = y.dropCopiers(ctx, m.ServiceID); err == nil {
-			err = y.cleanAll(ctx, l)
-		}
+		err = y.cleanAll(ctx, l)
 	}
 	switch {
 	case err == nil:
@@ -1137,21 +1168,59 @@ func (e *Engine) ResumeMove(ctx context.Context, rep *ops.Reporter, serviceID st
 		return e.finishMove(ctx, m)
 	}
 	if m.From != "" && e.serverGone(ctx, m.From) && !m.copied() {
-		return e.forgetMove(ctx, serviceID) // nothing to go back to
+		return e.settleThere(ctx, rep, s, m)
 	}
 	if m.copied() {
 		// It may have run over there for a moment, and hasn't here since:
 		// on with the new server.
 		rep.Logf("everything was copied: starting it on the new server")
-		err := e.redeployMove(ctx, rep, s, m)
+		wctx, stopWatch := e.whileReachable(ctx, moveLost, m.To)
+		err := e.redeployMove(wctx, rep, s, m)
+		stopWatch()
 		if err == nil {
 			return e.finishMove(context.WithoutCancel(ctx), m)
 		}
 		rep.Logf("it didn't start there: %v", err)
+		if m.From != "" && e.serverGone(ctx, m.From) {
+			return e.settleThere(ctx, rep, s, m)
+		}
 	}
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 	defer cancel()
 	return e.undoMove(bg, rep, m, true)
+}
+
+// settleThere ends a move whose old server was removed from Passify: there is
+// nothing to go back to. What was copied stays on the new server, and the
+// owner deploys on it.
+func (e *Engine) settleThere(ctx context.Context, rep *ops.Reporter, s store.Service, m dataMove) error {
+	if m.Copying && (m.To == "" || !e.serverGone(ctx, m.To)) {
+		if err := e.keepMoved(ctx, m, m.To, m.Revision, " (unfinished move)"); err != nil {
+			return err
+		}
+		name := ""
+		if y, err := e.on(ctx, m.To); err == nil {
+			name = y.serverName(ctx)
+			if err := y.dropCopiers(ctx, m.ServiceID); err != nil {
+				return err
+			}
+		} else if srv, err := e.st.RemoteServer(ctx, m.To); err == nil {
+			name = srv.Name
+		}
+		if m.NewRevision > 0 && s.Spec.Server != name {
+			next := cloneSpec(s.Spec)
+			next.Server = name
+			if _, err := e.st.UpdateSpec(ctx, s.ID, s.Revision, "Passify", next); err != nil {
+				return err
+			}
+		}
+		whole := "has everything"
+		if m.NewRevision == 0 {
+			whole = "may not be whole"
+		}
+		rep.Logf("the old server is gone. The copy on %s %s: deploy the service there to run on it", serverLabel(name), whole)
+	}
+	return e.forgetMove(ctx, m.ServiceID)
 }
 
 func (e *Engine) redeployMove(ctx context.Context, rep *ops.Reporter, s store.Service, m dataMove) error {
@@ -1176,7 +1245,7 @@ func (e *Engine) redeployMove(ctx context.Context, rep *ops.Reporter, s store.Se
 }
 
 // abandonMove ends a cut-off move before the service is deleted.
-func (e *Engine) abandonMove(ctx context.Context, rep *ops.Reporter, serviceID string, force bool) error {
+func (e *Engine) abandonMove(ctx context.Context, rep *ops.Reporter, serviceID string, purge, force bool) error {
 	m, ok := e.moves(ctx)[serviceID]
 	if !ok {
 		return nil
@@ -1186,10 +1255,21 @@ func (e *Engine) abandonMove(ctx context.Context, rep *ops.Reporter, serviceID s
 	}
 	err := e.undoMove(ctx, rep, m, false)
 	if err != nil && force {
-		if m.Copying {
-			if err := e.clearTarget(ctx, rep, m); err != nil {
-				return err
-			}
+		// The old server doesn't answer: the copy may be all there is, and
+		// goes only when the owner deletes the data too.
+		l := Leftover{Server: m.To, ServiceID: m.ServiceID, Name: m.Name, Project: m.Project}
+		if m.Copying && purge {
+			l.Volumes = m.Volumes
+		}
+		y, err := e.on(ctx, m.To)
+		if err == nil {
+			err = y.cleanAll(ctx, l)
+		}
+		if err != nil && m.To != "" && !e.serverGone(ctx, m.To) {
+			err = e.leaveBehind(ctx, l)
+		}
+		if err != nil && m.To == "" {
+			return err
 		}
 		return e.forgetMove(ctx, serviceID)
 	}

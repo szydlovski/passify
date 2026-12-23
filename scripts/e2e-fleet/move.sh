@@ -170,3 +170,21 @@ for at in 1.5 4 9; do
   check "killed after ${at}s: the big file is whole" test "$(in_ctr "$now" web "sha256sum /d/big")" = "$BIG"
   [ "$now" = main ] && to=node2 || to=main
 done
+
+step "Losing the old server for good during a move"
+[ "$to" = node2 ] && { move web node2 --replace || true; }
+check "the app runs on node2" within 20 only web node2
+within 60 quiet
+p move acme.production.web main --with-data --yes --replace --no-wait >/dev/null
+within 20 bash -c "! curl -fsS --max-time 1 -H 'Host: web.fleet.test' http://$MAIN_IP/"
+fleet cut all
+gone() { [ "$(field web '.activeOperationId // ""')" = "" ]; }
+within 90 gone
+NODE="$(p --json api GET /servers | jq -r '.[] | select(.name=="node2") | .id')"
+check "a deploy says what it waits for" bash -c "'$CLI' deploy acme.production.web 2>&1 | grep -q 'gone for good'"
+p api DELETE "/services/$(field st .id)?force=1" >/dev/null; p api DELETE "/services/$(field there .id)?force=1" >/dev/null
+within 30 quiet
+check "the server can be removed with force" p api DELETE "/servers/$NODE?force=1"
+again() { p move acme.production.web main --yes; p deploy acme.production.web; } >/dev/null 2>&1
+check "the service can be deployed on main" within 100 again
+check "it runs there" within 20 says web first

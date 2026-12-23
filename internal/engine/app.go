@@ -837,7 +837,7 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // service's server can't be reached, it fails unless force is set: then
 // the service is let go now and cleaned up there when the server is back.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
-	if err := e.main.abandonMove(ctx, rep, s.ID, force); err != nil {
+	if err := e.main.abandonMove(ctx, rep, s.ID, purge, force); err != nil {
 		return err
 	}
 	if sp.Kind == spec.KindDatabase {

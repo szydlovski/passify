@@ -114,8 +114,9 @@ func plural(n int, word string) string {
 }
 
 // redeploySame deploys what a service runs once more, from the same build
-// when it is still there; why is the first line of its log.
-func (s *Server) redeploySame(ctx context.Context, v store.Service, kind, who, idem, why string) (store.Operation, error) {
+// when it is still there; why is the first line of its log, and done runs
+// when it has ended, well or not.
+func (s *Server) redeploySame(ctx context.Context, v store.Service, kind, who, idem, why string, done ...func()) (store.Operation, error) {
 	rev := v.DeployedRevision
 	sp, err := s.st.Spec(ctx, v.ID, rev)
 	if err != nil {
@@ -133,6 +134,10 @@ func (s *Server) redeploySame(ctx context.Context, v store.Service, kind, who, i
 			ctx = engine.WithReuse(ctx, reuse)
 		}
 		rep.Logf("%s", why)
-		return s.eng.Deploy(ctx, rep, v, sp, rev)
+		err := s.eng.Deploy(ctx, rep, v, sp, rev)
+		for _, fn := range done {
+			fn()
+		}
+		return err
 	})
 }

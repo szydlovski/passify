@@ -53,3 +53,10 @@ there, Passify asks before it replaces that data (`--replace`).
 - Shared databases and shared buckets. They live on the main server.
 - A volume that another service uses too.
 - A volume without a name in a compose file stays behind; the plan says so.
+
+## If the old server never comes back
+
+A move that is cut off before everything is copied waits for the old server. If
+that server is gone for good, remove it with force
+(`passify api DELETE '/servers/<id>?force=1'`), then deploy the service. It runs
+on what was copied until then; restore a backup if that isn't all of it.
