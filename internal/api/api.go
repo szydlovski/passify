@@ -519,6 +519,11 @@ func (s *Server) servicesView(ctx context.Context, f store.ServiceFilter) ([]Ser
 	if err != nil {
 		s.log.Warn("docker status unavailable", "err", err)
 		statuses = map[string]engine.Status{}
+		for _, v := range svcs { // "missing" would be a guess
+			if v.DeployedRevision > 0 {
+				statuses[v.ID] = engine.Status{State: "unreachable"}
+			}
+		}
 	}
 	out := make([]ServiceView, 0, len(svcs))
 	urls := s.serviceURLs(ctx)

@@ -107,9 +107,9 @@ func (e *Engine) ensureSharedPG(ctx context.Context, rep *ops.Reporter) error {
 		Cmd:         []string{"postgres", "-c", "max_connections=" + strconv.Itoa(sharedPGMaxConnections)},
 		Labels:      map[string]string{LabelManaged: "true", LabelKind: "shared-postgres"},
 		StopTimeout: &grace,
-		Healthcheck: &container.HealthConfig{Test: []string{"CMD-SHELL", `PGPASSWORD="$POSTGRES_PASSWORD" pg_isready -h 127.0.0.1 -U postgres -d postgres`},
-			Interval: 2 * time.Second, Timeout: 3 * time.Second, Retries: 60, StartPeriod: 2 * time.Second},
+		Healthcheck: dbHealth(`PGPASSWORD="$POSTGRES_PASSWORD" pg_isready -h 127.0.0.1 -U postgres -d postgres`),
 	}
+	e.oldHealth(cfg)
 	hc := &container.HostConfig{
 		Mounts:        []mountT{namedVolume(sharedPGVolume, spec.PostgresDataDir(spec.SharedPostgresVersion))},
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},

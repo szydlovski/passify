@@ -375,6 +375,7 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	if sp.Kind == spec.KindBucket {
 		cfg.Cmd = nil // the image runs the server
 	}
+	e.oldHealth(cfg)
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}
 	hc.ExtraHosts = append(hc.ExtraHosts, e.extraHosts(ctx, s)...)
 	name := slug(s.Project, s.Environment, s.Name) + "-" + suffix()
@@ -630,6 +631,7 @@ func outputLines(s string) []string {
 // stop asks a container to exit and says so, because a process that ignores
 // SIGTERM makes this the slowest step of a deploy.
 func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace int) error {
+	defer dockerChanged()
 	rep.Logf("stopping %s (up to %ds for a clean exit)", name, grace)
 	start := time.Now()
 	if _, err := e.docker.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
@@ -754,19 +756,20 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 	if err := e.checkExternal(ctx, s, sp); err != nil {
 		return err
 	}
-	rep.Step("Start container")
-	if _, err := e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{}); err != nil {
-		return err
-	}
-	rep.Step("Health check")
-	if err := e.waitHealthy(ctx, rep, live, sp); err != nil {
-		return err
-	}
-	rep.Step("Restore routes")
+	// Written down first: cut off from here on, it still ends up running.
 	if err := e.st.SetDesired(ctx, s.ID, "running"); err != nil {
 		return err
 	}
-	return e.SyncRoutes(ctx)
+	rep.Step("Start container")
+	_, err := e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{})
+	dockerChanged()
+	if err != nil {
+		return errors.Join(err, e.st.SetDesired(context.WithoutCancel(ctx), s.ID, "stopped"))
+	}
+	rep.Step("Health check")
+	sick := e.waitHealthy(ctx, rep, live, sp)
+	rep.Step("Restore routes") // unhealthy or not, it runs
+	return errors.Join(sick, e.SyncRoutes(context.WithoutCancel(ctx)))
 }
 
 func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
@@ -930,16 +933,13 @@ type Status struct {
 // Statuses reads live state for every managed container in one call.
 func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 	e = e.main
-	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: make(client.Filters).Add("label", LabelService),
-	})
+	items, finished, err := e.localContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	items := res.Items
 	where := map[string]string{} // container id → server
 	unreachable := map[string]bool{}
-	ended := finishedOnes(ctx, e.docker, items)
+	ended := maps.Clone(finished)
 	if e.fleet != nil {
 		servers, _ := e.st.RemoteServers(ctx)
 		type answer struct {

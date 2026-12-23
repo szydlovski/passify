@@ -100,6 +100,7 @@ func (e *Engine) Placement(serviceID string) string {
 }
 
 func (e *Engine) setPlaced(serviceID, serverID string) {
+	defer dockerChanged()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if serverID == "" {

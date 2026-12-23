@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"passify/internal/swapbin"
 )
 
 // Agents follow the main server's version: every report reply names it
@@ -87,12 +89,8 @@ func (a *Agent) selfUpdate(ctx context.Context, version string) error {
 		os.Remove(next)
 		return fmt.Errorf("the downloaded binary says %q (%v), want %s", got, err, version)
 	}
-	if err := os.Rename(exe, exe+".prev"); err != nil {
+	if err := swapbin.Swap(exe, ""); err != nil {
 		os.Remove(next)
-		return err
-	}
-	if err := os.Rename(next, exe); err != nil {
-		_ = os.Rename(exe+".prev", exe)
 		return err
 	}
 	a.Log.Info("updated; restarting", "from", a.Version, "to", version)

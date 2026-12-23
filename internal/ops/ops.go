@@ -5,6 +5,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,6 +81,7 @@ type Runner struct {
 	mu      sync.Mutex
 	busy    map[string]string // service id → op id
 	cancels map[string]context.CancelFunc
+	brief   map[string]chan struct{} // service id → closed when its brief operation ends
 	wg      sync.WaitGroup
 
 	onFinish func(store.Operation)
@@ -93,7 +95,7 @@ func (r *Runner) OnFinish(fn func(store.Operation)) {
 }
 
 func NewRunner(st *store.Store, hub *Hub, log *slog.Logger) *Runner {
-	return &Runner{st: st, hub: hub, log: log, busy: map[string]string{}, cancels: map[string]context.CancelFunc{}}
+	return &Runner{st: st, hub: hub, log: log, busy: map[string]string{}, cancels: map[string]context.CancelFunc{}, brief: map[string]chan struct{}{}}
 }
 
 type Request struct {
@@ -108,11 +110,33 @@ type Request struct {
 	// Lock is what the operation holds while it runs; default ServiceID.
 	// Cron job runs lock the job, so they never block a deploy.
 	Lock string
+	// Brief operations are Passify's own tidying: another one for the
+	// same service waits a moment for them instead of being refused.
+	Brief bool
+}
+
+// briefWait is how long an operation waits for a brief one.
+const briefWait = 20 * time.Second
+
+// afterBrief waits until no brief operation holds a lock any more.
+func (r *Runner) afterBrief(ctx context.Context, lock string) {
+	r.mu.Lock()
+	done := r.brief[lock]
+	r.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-time.After(briefWait):
+	}
 }
 
 // Start records the operation and runs job in the background. It returns
 // at once with the operation in state "running".
 func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operation, error) {
+	r.afterBrief(ctx, cmp.Or(req.Lock, req.ServiceID))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// A retry of a request we already accepted returns that operation,
@@ -149,6 +173,10 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 	jobCtx, cancel := context.WithCancel(context.Background())
 	r.busy[lock] = op.ID
 	r.cancels[op.ID] = cancel
+	done := make(chan struct{})
+	if req.Brief {
+		r.brief[lock] = done
+	}
 	r.publishOp(op)
 
 	// The job updates its own copy of the steps; op goes back to the
@@ -166,6 +194,10 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 		r.mu.Lock()
 		delete(r.busy, lock)
 		delete(r.cancels, op.ID)
+		if req.Brief {
+			delete(r.brief, lock)
+		}
+		close(done)
 		fn := r.onFinish
 		r.mu.Unlock()
 		rep.finish(err)
