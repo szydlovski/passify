@@ -48,14 +48,18 @@ func (s *Server) upgradeDatabase(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// WatchUpgrades puts database upgrades and moves right that a stop of Passify, or of
-// the link to a server, interrupted, and deletes old copies whose time is
+// WatchUpgrades puts right what a stop of Passify, or of the link to a
+// server, interrupted (database upgrades and moves, deploys, starts and
+// stops), brings a lost proxy back, and deletes old copies whose time is
 // over. Runs until ctx ends.
 func (s *Server) WatchUpgrades(ctx context.Context) {
 	s.eng.OnDatabaseMoved(s.databaseMoved)
+	s.eng.OnMoved(s.serviceMoved)
+	began := time.Now()
 	type retry struct {
-		at   time.Time
-		wait time.Duration
+		at    time.Time
+		wait  time.Duration
+		tries int
 	}
 	next := map[string]retry{} // service id → when to try again
 	expire := time.Time{}
@@ -80,6 +84,29 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 			next[id] = r
 			s.resume(ctx, id, "finish moving a database", s.eng.ResumeConvert)
 		}
+		for _, id := range s.eng.UnfinishedMoves(ctx) {
+			r := next[id]
+			if s.runner.Busy(id) != "" || time.Now().Before(r.at) || s.eng.MoveMustWait(ctx, id, time.Since(began) < moveWait) {
+				continue
+			}
+			r.wait = min(max(2*r.wait, time.Minute), time.Hour)
+			r.at = time.Now().Add(r.wait)
+			next[id] = r
+			s.resume(ctx, id, "finish move", s.eng.ResumeMove)
+		}
+		for _, id := range s.eng.CutOff(ctx) {
+			r := next[id]
+			if s.runner.Busy(id) != "" || time.Now().Before(r.at) || r.tries >= 6 {
+				continue // after an hour or so, the owner has to look at it
+			}
+			r.tries++
+			r.wait = min(max(2*r.wait, time.Minute), time.Hour)
+			r.at = time.Now().Add(r.wait)
+			next[id] = r
+			s.resume(ctx, id, engine.CleanUpKind, s.eng.CleanUp)
+		}
+		s.redeployCallers(ctx)
+		s.eng.KeepProxy(ctx)
 		if time.Since(expire) > time.Hour {
 			expire = time.Now()
 			s.eng.ExpireKept(ctx, expire)
@@ -100,7 +127,7 @@ func (s *Server) resume(ctx context.Context, id, kind string, job func(context.C
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: kind, Actor: "Passify", Revision: v.Revision},
+	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: kind, Actor: "Passify", Revision: v.Revision, Brief: kind == engine.CleanUpKind},
 		func(ctx context.Context, rep *ops.Reporter) error { return job(ctx, rep, id) }); err != nil {
 		s.log.Warn(kind, "service", name, "err", err)
 	}
@@ -148,6 +175,9 @@ func (s *Server) restoreKept(w http.ResponseWriter, r *http.Request) error {
 	for _, k := range s.eng.KeptCopies(r.Context(), v.ID) {
 		if k.ID != r.PathValue("kept") {
 			continue
+		}
+		if k.Kind == "move" {
+			return errf(422, "other_server", "move the service with its current data, or change its server without the data: it then starts on this copy", "this copy is on another server")
 		}
 		who := actor(r)
 		op, err := s.runner.Start(r.Context(), ops.Request{

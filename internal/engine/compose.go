@@ -215,6 +215,14 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 			return err
 		}
 	}
+	if ctx.Value(prepareOnlyKey{}) != nil {
+		err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable", "--policy", "missing")
+		if err == nil {
+			err = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build")
+		}
+		w.Flush()
+		return err
+	}
 	up := []string{"compose", "-p", proj, "-f", file, "-f", override, "up", "-d", "--build", "--pull", "missing"}
 	if e.Converting(ctx, s.ID) == nil {
 		up = append(up, "--remove-orphans")
@@ -227,6 +235,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	_ = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
 		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
 	w.Flush()
+	if _, moving := e.moves(ctx)[s.ID]; moving {
+		if err := x.stackSettles(ctx, s); err != nil {
+			return err
+		}
+	}
 	if x.Remote() || x.meshActive(ctx) {
 		// Other servers reach the stack at its own address in the mesh.
 		if err := x.rememberStack(ctx, s); err != nil {
@@ -252,6 +265,9 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		return err
 	}
 	e.setPlaced(s.ID, target)
+	if prev != target {
+		e.backOnKept(ctx, s.ID, target)
+	}
 	x.convertDeployed(ctx, s.ID, services)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
@@ -302,6 +318,11 @@ func (e *Engine) retireStack(ctx context.Context, rep *ops.Reporter, s store.Ser
 			return
 		}
 		rep.Logf("could not clean up the old server: %v", err)
+	}
+	if from.Remote() {
+		if err := from.removeStackFolders(fctx, s.ID, false); err != nil {
+			rep.Logf("its variables are still in its folder there: %v", err)
+		}
 	}
 }
 
@@ -405,6 +426,18 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 }
 
 func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
+	if err := e.composeRun(ctx, rep, s, args...); err != nil {
+		return err
+	}
+	err := e.SyncRoutes(ctx)
+	if err != nil && args[0] == "down" {
+		rep.Logf("warning: proxy update failed: %v", err)
+		return nil
+	}
+	return err
+}
+
+func (e *Engine) composeRun(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
 	dir, file, err := e.composePaths(s)
 	if err != nil {
 		return err
@@ -418,26 +451,32 @@ func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Serv
 	if err != nil {
 		return err
 	}
+	// Written down first, so that it is finished when it is cut off.
+	ran := false
+	if want := map[string]string{"stop": "stopped", "start": "running", "restart": "running"}[args[0]]; want != "" {
+		was := s.Desired
+		if now, err := e.st.Service(ctx, s.ID); err == nil {
+			was = now.Desired
+		}
+		if err := e.st.SetDesired(ctx, s.ID, want); err != nil {
+			return err
+		}
+		defer func() {
+			if !ran && was != "" {
+				_ = e.st.SetDesired(context.WithoutCancel(ctx), s.ID, was)
+			}
+		}()
+	}
 	w := rep.Writer()
 	defer w.Flush()
 	if err := run(xctx, w, dir, cliEnvOf(xctx), "docker", append(full, args...)...); err != nil {
 		return err
 	}
+	ran = true
 	if x.Remote() && args[0] != "down" {
 		_ = x.rememberStack(ctx, s) // containers may have been recreated
 	}
-	switch args[0] {
-	case "stop":
-		_ = e.st.SetDesired(ctx, s.ID, "stopped")
-	case "start", "restart":
-		_ = e.st.SetDesired(ctx, s.ID, "running")
-	case "down":
-		if err := e.SyncRoutes(ctx); err != nil {
-			rep.Logf("warning: proxy update failed: %v", err)
-		}
-		return nil
-	}
-	return e.SyncRoutes(ctx)
+	return nil
 }
 
 func writeEnvFile(path string, env map[string]string) error {

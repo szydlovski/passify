@@ -44,6 +44,7 @@ type backupsIn struct {
 	Databases []string `json:"databases,omitempty" jsonschema:"with service: which databases to dump; default all"`
 	Volumes   []string `json:"volumes,omitempty" jsonschema:"with service: which named volumes to archive; default all"`
 	SQLite    []string `json:"sqlite,omitempty" jsonschema:"with service: SQLite files in its volumes to copy on their own, as <volume>/<path> (operation backups.sqlite.list finds them); without volumes, only these are backed up"`
+	Bucket    *bool    `json:"bucket,omitempty" jsonschema:"with service, a bucket: whether its files are backed up (on by default)"`
 	Storage   []string `json:"storage,omitempty" jsonschema:"with service: the storage locations its copies go to, by name or id, the preferred one first; ['default'] for the server's usual ones, ['local'] for this server only"`
 	RunNow    bool     `json:"runNow,omitempty" jsonschema:"start a backup now: of the service, of the project's services, or of every enabled job"`
 }
@@ -247,6 +248,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		Kind      string         `json:"kind"`
 		Databases []string       `json:"databases"`
 		Volumes   []string       `json:"volumes"`
+		Bucket    bool           `json:"bucket,omitempty"`
 		Policy    map[string]any `json:"policy"`
 		Targets   any            `json:"targets"`
 	}
@@ -271,7 +273,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		}
 		svcID = sv.ID
 	}
-	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil || in.SQLite != nil || in.Storage != nil
+	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil || in.SQLite != nil || in.Bucket != nil || in.Storage != nil
 	if changes {
 		if svcID == "" {
 			return nil, nil, fmt.Errorf("changing a backup job needs service")
@@ -285,7 +287,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		if j == nil {
 			return nil, nil, fmt.Errorf("%s has no databases or volumes to back up", in.Service)
 		}
-		p := map[string]any{"enabled": true, "hour": 3, "databases": j.Databases, "volumes": j.Volumes}
+		p := map[string]any{"enabled": true, "hour": 3, "databases": j.Databases, "volumes": j.Volumes, "bucket": j.Bucket && j.Policy == nil}
 		for k, v := range j.Policy {
 			if k != "serviceId" {
 				p[k] = v
@@ -305,6 +307,9 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 			if j.Policy == nil {
 				p["volumes"] = []string{}
 			}
+		}
+		if in.Bucket != nil {
+			p["bucket"] = *in.Bucket
 		}
 		if in.Volumes != nil {
 			p["volumes"] = in.Volumes

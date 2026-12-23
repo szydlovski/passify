@@ -15,6 +15,11 @@
 
 **New**
 
+- Move a service to another server with its data: an app's volumes, a dedicated
+  database or bucket, or a compose stack's named volumes. Passify shows the
+  size first, copies and compares everything, and starts the service there. If
+  anything fails, it starts again where it was. The old copy stays for 7 days.
+  In the CLI: `passify move <service> <server> --with-data`.
 - Delete a whole project with its services under Project → Settings.
 - Copies of images kept for sending to other servers are now cleaned up too,
   by the daily image cleanup and by **Clean up images**. The running image and
@@ -22,6 +27,13 @@
 
 **Fixed**
 
+- Restoring a backup from the panel works when the panel is opened over plain
+  http, by the server's address. Before, it stopped with "crypto.randomUUID is
+  not a function".
+- Two services deployed to other servers for the first time at the same moment
+  no longer get the same address there.
+- A shared bucket or database whose stop was cut off by a restart is closed
+  when Passify is back. Before, its key kept working while it showed as stopped.
 - A service on one server can call a service on another by name on port 80 or
   443. Before, the call ended at the other server's own proxy.
 - Apps no longer answer 404 for a moment after Passify restarts, when another
@@ -34,11 +46,26 @@
 
 **Decisions**
 
+- While a service moves, nothing else can start on it: no deploy, stop, restore
+  or cron job.
+- After a move, the other apps and stacks of the environment are deployed again,
+  because they reach the service at its old address. Stacks from Git are only
+  named, since a deploy could bring newer code.
+- A move with data needs a running service without undeployed changes, so it is
+  known to work before it moves.
+- A move is given up when the other server can't be reached for 45 seconds, so
+  the service isn't away for longer than that.
+- When the old server is lost for good in the middle of a move, remove it with
+  `force=1`. The service can then be deployed on what was copied.
+- An old copy left by a move has no "Go back": move the service back instead.
 - The registry that holds those copies is stopped for the few seconds of its
   cleanup. A deploy to another server that starts meanwhile waits for it.
 - A server with something still to clean up can only be removed with `force`.
 
 **Not tested**
 
+- Moves of many gigabytes; the biggest was 200 MB.
+- File attributes beyond owner, mode and time (ACLs, extended attributes) may
+  not come along.
 - A server whose Docker hangs while its mesh link works: calls to it end after
   a time limit, but the server isn't shown as unreachable.

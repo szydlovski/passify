@@ -82,17 +82,17 @@ export function KeptCopies({ s }: { s: Service }) {
   return (
     <div className="card card-pad">
       <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>Old data
-        <Help>What the service ran on before. It isn't updated any more, and is deleted when its time is over.</Help></div>
+        <Help>What the service ran on before an upgrade or a move to another server. It isn't updated any more, and is deleted when its time is over.</Help></div>
       {kept.data.map((k) => (
         <div key={k.id} className="op-row" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontWeight: 500, fontSize: 13 }}>{k.label}</div>
+            <div style={{ fontWeight: 500, fontSize: 13 }}>{k.label.charAt(0).toUpperCase() + k.label.slice(1)}</div>
             <div className="meta">{k.external ? `Left ${day(k.since)}` : `Deleted on ${day(k.until)}`}</div>
           </div>
           {!readOnly && <div style={{ display: "flex", gap: 8 }}>
-            <ActionButton label="Go back" busyLabel="Going back" kind="go back" variant="sm" service={s}
+            {k.kind !== "move" && <ActionButton label="Go back" busyLabel="Going back" kind="go back" variant="sm" service={s}
               confirm={{ title: `Go back to ${k.label}?`, danger: true, body: <>{s.name} runs on this copy again. Everything written since {day(k.since)} is missing from it; that newer data is kept for 7 days in turn.</> }}
-              run={() => api.restoreKept(s.id, k.id)} onStarted={(o) => nav(`../deployments?op=${o.id}`, { relative: "path" })} />
+              run={() => api.restoreKept(s.id, k.id)} onStarted={(o) => nav(`../deployments?op=${o.id}`, { relative: "path" })} />}
             <button type="button" className="btn sm" onClick={() => ask({
               title: `Delete the ${k.label} copy?`, danger: true, confirmLabel: "Delete", busyLabel: "Deleting",
               body: <>{k.external ? "Passify forgets it; its volume was there before Passify and stays." : "The old data is deleted for good. The service itself is not touched."}</>,

@@ -448,6 +448,15 @@ func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if r.URL.Query().Get("force") == "1" {
+		// A cut-off move that waits for a server that is gone for good
+		// ends on the new one.
+		for _, sid := range s.eng.MovingFrom(r.Context(), id) {
+			if v, err := s.st.Service(r.Context(), sid); err == nil {
+				on = slices.DeleteFunc(on, func(n string) bool { return n == target(v) })
+			}
+		}
+	}
 	if n := len(on); n > 0 {
 		names := on[:min(n, 5)]
 		more := ""

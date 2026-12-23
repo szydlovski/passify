@@ -19,7 +19,8 @@ export async function call<T>(method: string, path: string, body?: unknown, idem
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   // A fresh key per user action: a retried request never acts twice.
-  if (idempotent) headers["Idempotency-Key"] = crypto.randomUUID();
+  // randomUUID is missing on pages opened over plain http.
+  if (idempotent) headers["Idempotency-Key"] = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   const read = method === "GET";
   let res: Response;
   let data;

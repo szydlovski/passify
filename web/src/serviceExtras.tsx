@@ -2,10 +2,11 @@
 // the pre-deploy command and buckets. Each edits a slice of the service's
 // draft through value/onChange, like the other settings tabs.
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CronJob, type PortSpec, type Service, type Spec } from "./api";
-import { ActionButton, ago, describeError, Empty, Help, Icon, LogView, OpState, useToast } from "./ui";
+import { bytes } from "./metrics";
+import { ActionButton, ago, describeError, Dialog, Empty, Help, Icon, LogView, OpState, useReadOnly, useToast } from "./ui";
 
 // ---------- cron jobs ----------
 
@@ -291,9 +292,12 @@ export function BucketConnection({ s }: { s: Service }) {
 // ---------- server ----------
 
 // ServerCard picks the server a service runs on. Shown once there is more
-// than one server. A move starts the service fresh there: data in volumes
-// stays behind (the review dialog says which).
+// than one server. Deploying the change starts the service empty there; a
+// move with data is an operation of its own.
 export function ServerCard({ s, value, onChange }: { s: Service; value?: string; onChange: (v?: string) => void }) {
+  const readOnly = useReadOnly();
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, staleTime: 30_000 }).data;
   const remotes = servers?.filter((x) => x.remote) ?? [];
   if (!remotes.length) return null;
@@ -301,6 +305,7 @@ export function ServerCard({ s, value, onChange }: { s: Service; value?: string;
   const stateful = s.kind === "database" || s.kind === "bucket" || (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "compose";
   const moving = s.deployedRevision > 0 && (value ?? "") !== (s.spec?.server ?? "");
   const current = remotes.find((x) => x.name === value);
+  const what = s.kind === "database" ? "its data" : s.kind === "bucket" ? "its files" : "its volumes";
   return (
     <div className="card card-pad">
       <div className="card-title">Server</div>
@@ -315,12 +320,57 @@ export function ServerCard({ s, value, onChange }: { s: Service; value?: string;
           {" "}Services of this environment find each other by name on any server.
           {current && current.status !== "online" && <> {current.name} is {current.status}: deploys there fail until it reports again.</>}
         </small></label>
-      {stateful && s.deployedRevision > 0 && (
-        <div className={moving ? "notice" : "muted"} style={{ fontSize: 13, ...(moving ? { display: "block", padding: "10px 14px" } : {}) }}>
-          Moving starts it fresh on the other server: {s.kind === "database" ? "its data" : s.kind === "bucket" ? "its files" : "its volumes and files it wrote"} stay where it runs now.
-          To keep them, back up first and restore after the move.
+      {moving && stateful && (
+        <div className="notice" style={{ display: "block", padding: "10px 14px", fontSize: 13 }}>
+          <div>Take {what} along to {value || main}, or start empty there?</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
+            {!readOnly && <button type="button" className="btn sm primary" disabled={!!s.activeOperationId} onClick={() => setOpen(true)}>Move with data…</button>}
+            <span className="muted">To start empty, save and deploy this change.</span>
+          </div>
         </div>
       )}
+      {open && <MoveWithData s={s} to={value ?? ""} label={value || main} onClose={() => setOpen(false)}
+        onStarted={(op) => { setOpen(false); onChange(s.spec?.server); nav(`../deployments?op=${op}`, { relative: "path" }); }} />}
     </div>
+  );
+}
+
+// MoveWithData shows the size and what else happens before a service moves
+// to another server together with its data.
+function MoveWithData({ s, to, label, onClose, onStarted }: { s: Service; to: string; label: string; onClose: () => void; onStarted: (op: string) => void }) {
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const plan = useQuery({ queryKey: ["data-move-plan", s.id, to], queryFn: () => api.planMove(s.id, to), retry: false, gcTime: 0, refetchOnWindowFocus: false });
+  const p = plan.data;
+  const describe = (e: unknown) => { const m = describeError(e); return m.body ? `${m.title}: ${m.body}` : m.title; };
+  const problem = err || (plan.error ? describe(plan.error) : "");
+  const start = async () => {
+    setBusy(true); setErr("");
+    try {
+      onStarted((await api.moveWithData(s.id, to, replace)).id);
+    } catch (e) {
+      setErr(describe(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Move ${s.name} to ${label}`} size="sm" onClose={onClose} footer={<>
+      <button type="button" className="btn" onClick={onClose}>Cancel</button>
+      <button type="button" className={"btn primary" + (busy ? " busy" : "")} disabled={busy || !p || (!!p.replaces?.length && !replace)} onClick={start}>{busy ? "Starting…" : "Move"}</button>
+    </>}>
+      {plan.isPending && <div className="muted" style={{ fontSize: 13 }}><span className="spinner" /> Measuring the data…</div>}
+      {p && <>
+        <dl className="kv">
+          <dt>Data</dt><dd>{bytes(p.bytes)}{p.volumes.length > 1 ? ` in ${p.volumes.length} volumes` : ""}</dd>
+          <dt>Free there</dt><dd>{bytes(p.free)}</dd>
+          {!!p.callers?.length && <><dt>Deployed again</dt><dd>{p.callers.join(", ")}</dd></>}
+        </dl>
+        <p style={{ fontSize: 13, margin: 0 }}>{s.name} is stopped while its data is copied and compared. If anything fails, it starts again where it is now. The old copy stays for 7 days.</p>
+        {p.notes?.map((n) => <div key={n} style={{ fontSize: 13, color: "var(--warn)" }}>{n}</div>)}
+        {!!p.replaces?.length && <label className="check"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Delete the data {s.name} already has on {label} ({p.replaces.join(", ")})</label>}
+      </>}
+      {problem && <div className="error-box">{problem}</div>}
+    </Dialog>
   );
 }

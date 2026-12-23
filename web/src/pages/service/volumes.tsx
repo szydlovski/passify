@@ -1,3 +1,4 @@
+import { KeptCopies } from "./upgrade";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Service, type SpecFile, type Volume } from "../../api";
@@ -18,6 +19,7 @@ export function VolumesTab({ s, e }: { s: Service; e: Edit }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <KeptCopies s={s} />
       <div className="card table-wrap">
         <div className="card-head" style={{ padding: "14px 18px 0" }}>
           <div className="card-title">Mounted now</div>

@@ -95,6 +95,7 @@ func (e *Engine) DrillDatabase(ctx context.Context, d *spec.DB, r io.Reader, log
 	env := map[string]string{}
 	cfg := &container.Config{Image: image, Labels: map[string]string{LabelManaged: "true", LabelDrill: "true"}}
 	dbContainer(scratch, env, cfg)
+	e.oldHealth(cfg)
 	for k, v := range env {
 		cfg.Env = append(cfg.Env, k+"="+v)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client/pkg/versions"
 
 	"passify/internal/ops"
 	"passify/internal/spec"
@@ -26,8 +27,7 @@ import (
 // dbContainer sets the engine's environment, command and health check.
 func dbContainer(d *spec.DB, env map[string]string, cfg *container.Config) {
 	hc := func(script string) *container.HealthConfig {
-		return &container.HealthConfig{Test: []string{"CMD-SHELL", script},
-			Interval: 2 * time.Second, Timeout: 3 * time.Second, Retries: 60, StartPeriod: 2 * time.Second}
+		return dbHealth(script)
 	}
 	switch d.Engine {
 	case spec.EngineMySQL, spec.EngineMariaDB:
@@ -52,6 +52,22 @@ func dbContainer(d *spec.DB, env map[string]string, cfg *container.Config) {
 	default:
 		env["POSTGRES_USER"], env["POSTGRES_PASSWORD"], env["POSTGRES_DB"] = d.User, d.Password, d.Database
 		cfg.Healthcheck = hc("pg_isready -h 127.0.0.1 -U " + d.User + " -d " + d.Database)
+	}
+}
+
+// dbHealth checks a database often while it starts, and seldom once it is up:
+// each check starts a process in the container, which adds up on a server
+// with many databases.
+func dbHealth(script string) *container.HealthConfig {
+	return &container.HealthConfig{Test: []string{"CMD-SHELL", script},
+		Interval: 30 * time.Second, Timeout: 3 * time.Second, Retries: 3, StartPeriod: 2 * time.Minute, StartInterval: 2 * time.Second}
+}
+
+// oldHealth changes a check of dbHealth for a Docker before version 25, which
+// has a single interval.
+func (e *Engine) oldHealth(cfg *container.Config) {
+	if h := cfg.Healthcheck; h != nil && h.StartInterval > 0 && versions.LessThan(e.docker.ClientVersion(), "1.44") {
+		h.StartInterval, h.Interval, h.StartPeriod, h.Retries = 0, 2*time.Second, 2*time.Second, 60
 	}
 }
 

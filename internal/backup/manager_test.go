@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"passify/internal/sqlitefile"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"passify/internal/engine"
+	"passify/internal/s3"
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -26,9 +29,10 @@ import (
 // fakeEngine stands in for the engine: dumps are fixed bytes per database,
 // volumes a small tar.gz.
 type fakeEngine struct {
-	mu       sync.Mutex
-	restored map[string][]byte
-	fail     string // database whose dump fails
+	mu        sync.Mutex
+	restored  map[string][]byte
+	fail      string // database whose dump fails
+	badBucket bool   // dumps of buckets are cut short
 }
 
 func (f *fakeEngine) DumpDatabase(_ context.Context, _ string, d *spec.DB, db string, w io.Writer) error {
@@ -95,6 +99,22 @@ func (f *fakeEngine) DumpVolume(_ context.Context, name string, w io.Writer) err
 	tw.Write(body)
 	tw.Close()
 	return gz.Close()
+}
+
+func (f *fakeEngine) DumpBucket(ctx context.Context, id string, _ *spec.Bucket, w io.Writer) error {
+	if f.badBucket {
+		_, _ = io.WriteString(w, "half")
+		return nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "" {
+			_, _ = io.WriteString(w, "hello")
+			return
+		}
+		_, _ = io.WriteString(w, "<R><Contents><Key>a.txt</Key></Contents></R>")
+	}))
+	defer srv.Close()
+	return s3.Dump(ctx, &s3.Client{Endpoint: srv.URL, Bucket: "b", HTTP: srv.Client()}, w)
 }
 
 func (f *fakeEngine) DumpSQLite(_ context.Context, vol, file string, w io.Writer) error {
@@ -519,5 +539,49 @@ func TestSQLiteFile(t *testing.T) {
 	}
 	if run, _ := e.m.RunNow(ctx, Apps, "test", nil); run.State != "failed" {
 		t.Fatalf("a missing file should fail the run: %+v", run)
+	}
+}
+
+func TestBucketBackup(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t)
+	app, err := e.st.Service(ctx, e.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := &spec.Service{Kind: spec.KindBucket, Bucket: &spec.Bucket{Shared: true}}
+	sp.Normalize("files")
+	b, err := e.st.CreateService(ctx, app.EnvID, "files", "test", sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: e.app, Enabled: true, Bucket: true}); err == nil {
+		t.Error("accepted an app as a bucket")
+	}
+	if _, err := e.m.SetPolicy(ctx, Policy{ServiceID: b.ID, Enabled: true, Bucket: true}); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := e.m.RunNow(ctx, Apps, "test", nil)
+	if len(run.Items) != 1 || !strings.HasSuffix(run.Items[0].Error, "not backed up") {
+		t.Fatalf("not deployed: %+v", run.Items)
+	}
+	if err := e.st.MarkDeployed(ctx, b.ID, 1, "shared:storage"); err != nil {
+		t.Fatal(err)
+	}
+	run, err = e.m.RunNow(ctx, Apps, "test", nil)
+	if err != nil || len(run.Items) != 1 || !run.Items[0].Verified || run.Items[0].Name != "bk-acme.production.files.tar.gz.pfyb" {
+		t.Fatalf("%v %+v", err, run.Items)
+	}
+	rc, err := e.m.Open(ctx, Apps, run.ID, run.Items[0].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if n, err := s3.Check(rc); err != nil || n.Files != 1 || n.Bytes != 5 {
+		t.Errorf("%+v %v", n, err)
+	}
+	e.eng.badBucket = true
+	if run, err = e.m.RunNow(ctx, Apps, "test", nil); err == nil || run.Items[0].Verified {
+		t.Errorf("a broken archive passed: %+v", run.Items)
 	}
 }

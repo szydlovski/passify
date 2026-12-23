@@ -100,6 +100,7 @@ func (e *Engine) Placement(serviceID string) string {
 }
 
 func (e *Engine) setPlaced(serviceID, serverID string) {
+	defer dockerChanged()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if serverID == "" {
@@ -235,6 +236,8 @@ func (e *Engine) meshIndex(ctx context.Context, serverID string) (int, error) {
 // ensureMeshAddr gives a service an address on the server it is being
 // deployed to (keeping the one it has there) and records its ports.
 func (e *Engine) ensureMeshAddr(ctx context.Context, serviceID string, ports []int) (string, error) {
+	e.addrMu.Lock() // two may not pick the same free one
+	defer e.addrMu.Unlock()
 	list, err := e.st.MeshAddrs(ctx)
 	if err != nil {
 		return "", err
@@ -458,6 +461,28 @@ func (e *Engine) staleCallers(ctx context.Context, s store.Service, since time.T
 		}
 	}
 	return out
+}
+
+// callersOf lists the services that know s by its address or its server's
+// Docker, and so must be deployed again when s changes servers: the apps and
+// stacks of its environment, wherever they run. gitStacks run a compose file
+// from Git, where another deploy could bring newer code.
+func (e *Engine) callersOf(ctx context.Context, s store.Service) (names, gitStacks []string) {
+	list, err := e.st.Services(ctx, store.ServiceFilter{EnvID: s.EnvID})
+	if err != nil {
+		return nil, nil
+	}
+	for _, o := range list {
+		if o.ID == s.ID || o.DeployedRevision == 0 || o.Kind != spec.KindApp && o.Kind != spec.KindCompose {
+			continue
+		}
+		if sp, err := e.st.Spec(ctx, o.ID, o.DeployedRevision); o.Kind == spec.KindCompose && (err != nil || sp.Git != nil) {
+			gitStacks = append(gitStacks, o.Name)
+			continue
+		}
+		names = append(names, o.Name)
+	}
+	return names, gitStacks
 }
 
 // remoteUpstream is where the main server reaches a service that runs
@@ -916,14 +941,14 @@ func (e *Engine) cliEnv(ctx context.Context) ([]string, error) {
 }
 
 // MoveWarning says what stays behind when a deployed service moves to
-// another server: Passify starts it there fresh, without its data. Empty
+// another server by its settings alone: it starts there without its data. Empty
 // when nothing does. s is the service as deployed (old).
 func (e *Engine) MoveWarning(ctx context.Context, s store.Service, old, new *spec.Service) string {
 	if old == nil || new == nil || old.Server == new.Server {
 		return ""
 	}
 	from, to := serverLabel(old.Server), serverLabel(new.Server)
-	tail := fmt.Sprintf(" stay on %s: nothing is copied, and %s starts without them on %s. To keep them, back up first and restore on %s after the move.", from, s.Name, to, to)
+	tail := fmt.Sprintf(" stay on %s: changing the server copies nothing, and %s starts without them on %s. To take data in volumes along, move the service with its data instead.", from, s.Name, to)
 	switch old.Kind {
 	case spec.KindDatabase:
 		return fmt.Sprintf("%s is a database: it starts empty on %s. Its data", s.Name, to) + strings.Replace(tail, " starts without them", " starts empty", 1)

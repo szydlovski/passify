@@ -506,6 +506,7 @@ func (x *Engine) startAlone(ctx context.Context, s store.Service, sp *spec.Servi
 	if err != nil {
 		return "", err
 	}
+	x.oldHealth(cfg)
 	cfg.Labels = map[string]string{LabelManaged: "true", LabelUpgrade: s.ID}
 	if readOnly && sp.Database.Engine == spec.EnginePostgres {
 		// Nobody can reach it, but it has background jobs of its own.

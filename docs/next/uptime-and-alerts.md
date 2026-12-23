@@ -5,7 +5,7 @@ New in **Settings → Alerts**:
 | Alert | When | On |
 |---|---|---|
 | Site down, site up | A domain's [uptime check](domains.md#uptime) fails three times in a row; and when it answers again | With the check |
-| Server offline, server online | A server hasn't reported for two minutes, with the services that run there; and when it's back | When you tick it |
+| Server offline, server online | A server hasn't reported, or couldn't be reached, for two minutes, with the services that run there; and when it's back | When you tick it |
 | Certificates | Once a day: a certificate that runs out within 14 days (or in the last quarter of a short-lived one), or was never issued, with the reason when it's known | When you tick it |
 
 A problem that lasts is repeated once a day, also across a restart of Passify. Nothing is raised in the first three minutes after a start, when everything looks late.

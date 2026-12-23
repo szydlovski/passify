@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"passify/internal/swapbin"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -260,17 +261,12 @@ func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, 
 		os.Remove(next)
 		return UpdateRecord{}, errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
 	}
-	if err := os.Rename(exe, exe+".prev"); err != nil {
+	// .pending marks the new binary as unproven until it boots (FinishUpdate
+	// removes it). passify-rollback.service only restores .prev while it exists.
+	if err := swapbin.Swap(exe, ver+"\n"); err != nil {
 		os.Remove(next)
 		return UpdateRecord{}, err
 	}
-	if err := os.Rename(next, exe); err != nil {
-		_ = os.Rename(exe+".prev", exe)
-		return UpdateRecord{}, err
-	}
-	// Marks the new binary as unproven until it boots (FinishUpdate removes
-	// it). passify-rollback.service only restores .prev while it exists.
-	_ = os.WriteFile(exe+".pending", []byte(ver+"\n"), 0o644)
 	rec := UpdateRecord{From: s.version, To: ver, Actor: who, Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
 	b, _ := json.Marshal(rec)
 	if err := s.st.SetSetting(ctx, keyUpdate, b); err != nil {

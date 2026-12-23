@@ -7,10 +7,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -92,9 +95,18 @@ type Engine struct {
 	*shared
 }
 
-// HoldRoutes keeps the proxy as it is until Boot knows which containers
-// are live: routes made before that would leave out this server's services.
+// HoldRoutes keeps the proxy as it is until ReleaseRoutes: routes made before
+// Boot knows which containers are live would leave out this server's
+// services, and ones made before SetRouteHook would differ for a moment. A
+// proxy that gets the routes it has doesn't reload, so a restart of Passify
+// costs nobody a connection.
 func (e *Engine) HoldRoutes() { e.held.Store(true) }
+
+// ReleaseRoutes ends HoldRoutes and loads the routes.
+func (e *Engine) ReleaseRoutes(ctx context.Context) error {
+	e.held.Store(false)
+	return e.SyncRoutes(ctx)
+}
 
 // shared is the state every view of the engine sees.
 type shared struct {
@@ -114,9 +126,17 @@ type shared struct {
 
 	// lists: the containers of each remote server, as last read.
 	lists map[string]*remoteList
+	// here: the containers of this server, as last read.
+	here hereList
+	// aliased: compose containers known to answer to an alias ("id alias").
+	aliased sync.Map
+	samples cpuSamples
+	liveMu  sync.Mutex // serializes changes to the stored live containers
 
 	// moved follows a database's move out of a stack (OnDatabaseMoved).
 	moved func(ctx context.Context, stackID, composeService, db string)
+	// relocated follows a move to another server (OnMoved).
+	relocated func(ctx context.Context, serviceID string, callers []string)
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
@@ -132,6 +152,7 @@ type shared struct {
 
 	websites   sync.Map     // service id → what its bucket's website was last set to
 	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
+	addrMu     sync.Mutex   // serializes picking addresses in the mesh
 	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
 	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time
@@ -166,7 +187,7 @@ func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Ro
 }
 
 // Boot prepares shared infrastructure, learns which containers are live
-// and pushes routes. Safe to run on every boot.
+// and pushes routes (unless they are held). Safe to run on every boot.
 func (e *Engine) Boot(ctx context.Context) error {
 	e.loadPlacement(ctx)
 	if _, err := e.docker.Ping(ctx, client.PingOptions{}); err != nil {
@@ -181,10 +202,10 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}
-	e.held.Store(false)
 	// Measuring volumes is slow; do it once in the background so the
 	// Volumes tab has sizes when someone opens it.
 	go e.volumeSizes(context.Background())
+	go e.sweepFolders(context.Background())
 	if err := e.SyncTunnelAgent(ctx); err != nil {
 		e.log.Warn("cloudflare tunnel", "err", err)
 	}
@@ -306,6 +327,28 @@ func (e *Engine) ensureCaddy(ctx context.Context) error {
 	return e.waitCaddy(ctx)
 }
 
+// proxyUp is false when Docker says that the proxy doesn't run.
+func (e *Engine) proxyUp(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{})
+	if err != nil {
+		return !cerrdefs.IsNotFound(err)
+	}
+	return c.Container.State.Running || c.Container.State.Restarting
+}
+
+// KeepProxy brings the proxy back when someone removed or stopped it: every
+// site is down without it.
+func (e *Engine) KeepProxy(ctx context.Context) {
+	if e.held.Load() || e.proxyUp(ctx) {
+		return
+	}
+	if err := e.SyncRoutes(ctx); err != nil {
+		e.log.Warn("bring the proxy back", "err", err)
+	}
+}
+
 func (e *Engine) waitCaddy(ctx context.Context) error {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -320,10 +363,38 @@ func (e *Engine) waitCaddy(ctx context.Context) error {
 	}
 }
 
-// discoverLive rebuilds the live map from Docker: for each service the
-// newest running container wins. A stopped service has none, so the newest one
-// up to its deployed revision counts too: without it the service couldn't be
-// started again after Passify itself restarts.
+// liveKey stores which container serves each service: a deploy that was cut
+// off leaves two, and the new one may never have been healthy.
+const liveKey = "engine.live"
+
+func (e *Engine) recordedLive(ctx context.Context) map[string]string {
+	all := map[string]string{}
+	if b, err := e.st.Setting(ctx, liveKey); err == nil {
+		_ = json.Unmarshal(b, &all)
+	}
+	return all
+}
+
+func (e *Engine) recordLive(edit func(map[string]string)) {
+	e.main.liveMu.Lock()
+	defer e.main.liveMu.Unlock()
+	ctx := context.Background()
+	all := e.recordedLive(ctx)
+	was := maps.Clone(all)
+	if edit(all); maps.Equal(was, all) {
+		return
+	}
+	b, _ := json.Marshal(all)
+	if err := e.st.SetSetting(ctx, liveKey, b); err != nil {
+		e.log.Warn("could not note which containers are live", "err", err)
+	}
+}
+
+// discoverLive rebuilds the live map from Docker: the container noted as a
+// service's live one, if it is still there. Otherwise (an older Passify
+// noted none) the newest running one wins. A stopped service has none, so the
+// newest one up to its deployed revision counts too: without it the service
+// couldn't be started again after Passify itself restarts.
 func (e *Engine) discoverLive(ctx context.Context) error {
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", LabelService),
@@ -341,12 +412,15 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 	}
 	type cand struct {
 		name    string
+		noted   bool
 		up      bool
+		ahead   bool // newer than what is deployed
 		rev     int
 		created int64
 	}
 	best := map[string]cand{}
 	stacks := map[string]map[string]string{}
+	noted := e.recordedLive(ctx)
 	for _, c := range res.Items {
 		if e.Placement(c.Labels[LabelService]) != e.server {
 			continue // the service runs on another server now
@@ -369,19 +443,37 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		if !up && (c.State != container.StateExited || rev > deployed[id]) {
 			continue
 		}
-		cur := cand{strings.TrimPrefix(c.Names[0], "/"), up, rev, c.Created}
-		if b, ok := best[id]; !ok || cur.up && !b.up {
+		name := strings.TrimPrefix(c.Names[0], "/")
+		cur := cand{name, noted[id] == name, up, rev > deployed[id], rev, c.Created}
+		if b, ok := best[id]; !ok || cur.noted {
 			best[id] = cur
-		} else if cur.up != b.up {
+		} else if b.noted {
 			continue
+		} else if cur.ahead != b.ahead {
+			if b.ahead {
+				best[id] = cur
+			}
+		} else if cur.up != b.up {
+			if cur.up {
+				best[id] = cur
+			}
 		} else if cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
 			best[id] = cur
 		}
 	}
+	e.recordLive(func(all map[string]string) {
+		for id, c := range best {
+			if deployed[id] > 0 {
+				all[id] = c.name
+			}
+		}
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for id, c := range best {
-		e.live[id] = c.name
+		if deployed[id] > 0 {
+			e.live[id] = c.name
+		}
 	}
 	for id, m := range stacks {
 		e.stacks[id] = m
@@ -392,6 +484,14 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 // setLive records the container serving a service, on this view's
 // server.
 func (e *Engine) setLive(serviceID, name string) {
+	defer dockerChanged()
+	e.recordLive(func(all map[string]string) {
+		if name == "" {
+			delete(all, serviceID)
+		} else {
+			all[serviceID] = name
+		}
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if name == "" {
@@ -456,10 +556,16 @@ func (e *Engine) SyncDNS(ctx context.Context) ([]dns.Change, error) {
 
 func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, error) {
 	if e.held.Load() {
-		return nil, nil // Boot syncs them
+		return nil, nil // ReleaseRoutes syncs them
 	}
 	routesMu.Lock()
 	defer routesMu.Unlock()
+	if e.cfg.CaddyImage != "" && !e.proxyUp(ctx) {
+		e.log.Warn("the proxy is gone or stopped: starting it again")
+		if err := e.ensureCaddy(ctx); err != nil {
+			return nil, err
+		}
+	}
 	routes, err := e.Routes(ctx)
 	if err != nil {
 		return nil, err
@@ -669,6 +775,7 @@ func logConfig() container.LogConfig {
 func run(ctx context.Context, w io.Writer, dir string, env []string, name string, args ...string) error {
 	ctx, stop := whileReachable(ctx)
 	defer stop()
+	defer dockerChanged()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)

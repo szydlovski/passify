@@ -69,24 +69,34 @@ type edgeChange struct {
 	ID        string
 	LeaveEdge bool   // on the shared edge network: take it off
 	Alias     string // a compose target: the alias the proxy uses, on its environment network
+	// Off: it lost that network altogether (a change like this was cut
+	// short); Of is how many services its stack has.
+	Off bool
+	Of  int
 }
 
 // edgeChanges compares a service's containers with what they should have:
 // none on the shared edge network, and a compose stack's routed services
-// known to the proxy by their alias. haveAlias reports whether a
-// container already answers to an alias on its environment network.
+// known to the proxy by their alias. Docker's list leaves aliases out, so a
+// change of alias still has to be checked against the container itself.
 func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 	var out []edgeChange
 	targets := edgeTargets(s.Spec)
+	names := map[string]bool{}
 	for _, c := range cs {
-		if c.State != container.StateRunning || c.HostConfig.NetworkMode == "host" || c.NetworkSettings == nil {
+		names[c.Labels[composeServiceLabel]] = true
+	}
+	for _, c := range cs {
+		if c.State != container.StateRunning || strings.HasPrefix(c.HostConfig.NetworkMode, "container:") || c.HostConfig.NetworkMode == "none" || c.HostConfig.NetworkMode == "host" || c.NetworkSettings == nil {
 			continue
 		}
 		ch := edgeChange{ID: c.ID, LeaveEdge: c.NetworkSettings.Networks[EdgeNetwork] != nil}
 		if s.Kind == spec.KindCompose {
 			if name := c.Labels[composeServiceLabel]; name != "" && targets[name] {
 				ep := c.NetworkSettings.Networks[envNetwork(s.EnvID)]
-				if alias := composeAlias(s.ID, name); ep != nil && !slices.Contains(ep.Aliases, alias) {
+				if alias := composeAlias(s.ID, name); ep == nil {
+					ch.Alias, ch.Off, ch.Of = alias, true, len(names)
+				} else if !slices.Contains(ep.Aliases, alias) {
 					ch.Alias = alias
 				}
 			}
@@ -103,7 +113,12 @@ func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 // network (an older Passify put routed services there).
 func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 	envs := map[string]bool{}
-	slow := map[string]bool{} // servers that didn't answer: asked again next time
+	slow := map[string]bool{}                // servers that didn't answer: asked again next time
+	here := map[string][]container.Summary{} // this server's, by service
+	list, _, hereErr := e.localContainers(ctx)
+	for _, c := range list {
+		here[c.Labels[LabelService]] = append(here[c.Labels[LabelService]], c)
+	}
 	for _, s := range svcs {
 		if s.Kind == spec.KindStatic {
 			continue
@@ -127,12 +142,12 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 		} else if routed(s) {
 			envs[envNetwork(s.EnvID)] = true
 		}
-		cctx, cancel := ctx, context.CancelFunc(func() {})
+		cs, err := here[s.ID], hereErr
 		if x != e {
-			cctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			cs, err = x.containers(cctx, s.ID)
+			cancel()
 		}
-		cs, err := x.containers(cctx, s.ID)
-		cancel()
 		if err != nil {
 			slow[x.server] = x != e
 			e.log.Warn("edge network: list containers", "service", s.ID, "err", err)
@@ -160,7 +175,9 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 
 func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeChange) error {
 	if ch.Alias != "" {
-		// Docker can't add an alias to a live endpoint: rejoin with it.
+		if _, ok := x.aliased.Load(ch.ID + " " + ch.Alias); ok && !ch.Off {
+			return x.leaveEdge(ctx, ch)
+		}
 		net := envNetwork(s.EnvID)
 		in, err := x.docker.ContainerInspect(ctx, ch.ID, client.ContainerInspectOptions{})
 		if err != nil {
@@ -174,16 +191,28 @@ func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeCh
 						aliases = append(aliases, a)
 					}
 				}
+				if slices.Contains(aliases, ch.Alias) {
+					x.aliased.Store(ch.ID+" "+ch.Alias, true)
+					return x.leaveEdge(ctx, ch)
+				}
+				// Docker can't add an alias to a live endpoint: rejoin with it.
+				if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
+					return err
+				}
+			} else if c := in.Container.Config; c != nil {
+				name := c.Labels[composeServiceLabel]
+				aliases = append(StackAliases(s.Name, name, ch.Of), name)
 			}
-		}
-		if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
-			return err
 		}
 		if _, err := x.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ch.ID,
 			EndpointConfig: &network.EndpointSettings{Aliases: append(aliases, ch.Alias)}}); err != nil {
 			return err
 		}
 	}
+	return x.leaveEdge(ctx, ch)
+}
+
+func (x *Engine) leaveEdge(ctx context.Context, ch edgeChange) error {
 	if ch.LeaveEdge {
 		if _, err := x.docker.NetworkDisconnect(ctx, EdgeNetwork, client.NetworkDisconnectOptions{Container: ch.ID}); err != nil {
 			return err

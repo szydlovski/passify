@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -67,26 +68,8 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := map[string]any{"service": v.Name, "previous": old}
 	if v.DeployedRevision > 0 {
-		sp, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
-		if err != nil {
-			return err
-		}
-		rev := v.DeployedRevision
-		// The build doesn't depend on the name: run the same one.
-		reuse, steps := "", engine.DeploySteps(sp)
-		if s.reusable(ctx, v, v.LiveImage) {
-			reuse, steps = v.LiveImage, engine.ReuseSteps(sp)
-		}
-		op, err := s.runner.Start(ctx, ops.Request{
-			ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: renameOpPrefix + old, Actor: actor(r), Revision: rev,
-			Steps: steps, IdemKey: r.Header.Get("Idempotency-Key"),
-		}, func(ctx context.Context, rep *ops.Reporter) error {
-			if reuse != "" {
-				ctx = engine.WithReuse(ctx, reuse)
-			}
-			rep.Logf("renamed %s → %s; redeploying r%d under the new name", old, v.Name, rev)
-			return s.eng.Deploy(ctx, rep, v, sp, rev)
-		})
+		op, err := s.redeploySame(ctx, v, renameOpPrefix+old, actor(r), r.Header.Get("Idempotency-Key"),
+			fmt.Sprintf("renamed %s → %s; redeploying r%d under the new name", old, v.Name, v.DeployedRevision))
 		if err != nil {
 			return err
 		}
@@ -128,4 +111,33 @@ func plural(n int, word string) string {
 		return "1 " + word
 	}
 	return strconv.Itoa(n) + " " + word + "s"
+}
+
+// redeploySame deploys what a service runs once more, from the same build
+// when it is still there; why is the first line of its log, and done runs
+// when it has ended, well or not.
+func (s *Server) redeploySame(ctx context.Context, v store.Service, kind, who, idem, why string, done ...func()) (store.Operation, error) {
+	rev := v.DeployedRevision
+	sp, err := s.st.Spec(ctx, v.ID, rev)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	reuse, steps := "", engine.DeploySteps(sp)
+	if s.reusable(ctx, v, v.LiveImage) {
+		reuse, steps = v.LiveImage, engine.ReuseSteps(sp)
+	}
+	return s.runner.Start(ctx, ops.Request{
+		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: kind, Actor: who, Revision: rev,
+		Steps: steps, IdemKey: idem,
+	}, func(ctx context.Context, rep *ops.Reporter) error {
+		if reuse != "" {
+			ctx = engine.WithReuse(ctx, reuse)
+		}
+		rep.Logf("%s", why)
+		err := s.eng.Deploy(ctx, rep, v, sp, rev)
+		for _, fn := range done {
+			fn()
+		}
+		return err
+	})
 }
