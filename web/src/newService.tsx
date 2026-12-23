@@ -1,3 +1,4 @@
+import { ENGINE_VERSIONS } from "./versions";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Detection, type Engine, type Service, type Spec } from "./api";
@@ -34,13 +35,6 @@ const SOURCES: { id: Source; title: string; sub: string }[] = [
 ];
 
 // Image tags offered per engine, newest first.
-const ENGINE_VERSIONS: Record<Engine, string[]> = {
-  postgres: ["18-alpine", "17-alpine", "16-alpine"],
-  mysql: ["8.4", "9"],
-  mariadb: ["11", "10.11"],
-  mongo: ["8.0", "7.0"],
-  redis: ["8-alpine", "7-alpine"],
-};
 const ENGINE_SUB: Record<Engine, string> = {
   postgres: "Extra databases, pg_dump backups",
   mysql: "Extra databases, mysqldump backups",

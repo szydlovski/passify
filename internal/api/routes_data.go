@@ -3,6 +3,10 @@ package api
 // dataRoutes: databases, volumes, servers and image registries.
 func (s *Server) dataRoutes(h handle) {
 	h("GET /api/v1/services/{id}/volumes", s.serviceVolumes)
+	h("POST /api/v1/services/{id}/database/upgrade", s.upgradeDatabase)
+	h("GET /api/v1/services/{id}/kept", s.listKept)
+	h("DELETE /api/v1/services/{id}/kept/{kept}", s.deleteKept)
+	h("POST /api/v1/services/{id}/kept/{kept}/restore", s.restoreKept)
 	h("GET /api/v1/registries", s.listRegistries)
 	h("PUT /api/v1/registries/{host}", s.putRegistry)
 	h("DELETE /api/v1/registries/{host}", s.deleteRegistry)

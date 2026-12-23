@@ -415,6 +415,7 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	go apiSrv.WatchUpgrades(ctx)
 	// Boot loaded the routes before the API's hook (previews, access logs
 	// for analytics) was in place.
 	go func() { _ = eng.SyncRoutes(ctx) }()

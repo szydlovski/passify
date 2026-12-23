@@ -18,6 +18,7 @@ import { LogsTab } from "./logs";
 import { DomainsTab } from "./domains";
 import { VariablesTab } from "./variables";
 import { DatabasesTab } from "./databases";
+import { DatabaseUpgrade } from "./upgrade";
 import { VolumesTab } from "./volumes";
 import { ComposeTab } from "./compose";
 import { SettingsTab } from "./general";
@@ -215,6 +216,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 {section === "databases" && <DatabasesTab s={s} e={edit} />}
                 {section === "compose" && <ComposeTab s={s} e={edit} />}
               </fieldset>
+              {section === "databases" && <DatabaseUpgrade s={s} />}
               {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
               <fieldset className="lock-set" disabled={readOnly}>
                 {section === "backups" && <ServiceBackups s={s} />}

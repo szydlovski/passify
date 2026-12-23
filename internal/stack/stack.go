@@ -603,9 +603,10 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 			if db.User == "postgres" && db.Engine == spec.EnginePostgres || db.User == "root" && db.Engine != spec.EnginePostgres {
 				db.User = ""
 			}
-			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == "data" && sp.Volumes[0].Target == db.DataDir() {
+			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == db.DataVolume() && sp.Volumes[0].Target == db.DataDir() {
 				sp.Volumes = nil
 			}
+			db.Volume = "" // Passify keeps track of it
 		}
 		var files []spec.File
 		for _, fl := range sp.Files {
