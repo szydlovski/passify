@@ -39,13 +39,16 @@ func TestComposeHostAccess(t *testing.T) {
 		}
 	}
 	bind := func(src string) string { return fmt.Sprintf(`{"type":"bind","source":%q,"target":"/x"}`, src) }
-	cfg := func(svc string) []byte { return []byte(`{"services":{"web":` + svc + `}}`) }
+	cfg := func(svc string) []byte {
+		return []byte(`{"volumes":{"data":{"name":"pfy-test_data"}},"services":{"web":` + svc + `}}`)
+	}
 
 	safe := []string{
 		`{"image":"nginx"}`,
 		`{"image":"nginx","volumes":[` + bind(filepath.Join(dir, "nginx.conf")) + `,{"type":"volume","source":"data","target":"/d"}]}`,
 		`{"image":"nginx","network_mode":"service:db","security_opt":["no-new-privileges:true"]}`,
 		`{"image":"nginx","pre_start":[{"command":["id"],"volumes":[{"type":"volume","source":"data","target":"/d"}]}]}`,
+		`{"image":"nginx","pre_start":[{"networks":{"default":null},"volumes":[{"type":"volume","target":"/anon"},{"type":"tmpfs","target":"/t"},{"type":"image","source":"busybox","target":"/i"}]}]}`,
 		`{"volumes":[` + bind(filepath.Join(dir, "incheck")) + `,` + bind(filepath.Join(dir, "later")) + `,` + bind(filepath.Join(dir, "sub", "new")) + `]}`,
 	}
 	for _, svc := range safe {
@@ -76,6 +79,17 @@ func TestComposeHostAccess(t *testing.T) {
 	// services. Written out here: older Docker Compose doesn't know them.
 	risky[`{"pre_start":[{"command":["id"]},{"volumes":[`+bind("/")+`]}]}`] = "web pre_start: bind mount /"
 	risky[`{"image":"nginx"}},"jobs":{"j":{"runtime":"nvidia"}`] = "job j: runtime nvidia"
+	// What only they use is missing from the lists Docker Compose prints.
+	for use, want := range map[string]string{
+		`"volumes":[{"type":"volume","source":"other","target":"/d"}]`: "volume other",
+		`"networks":{"default":null,"other":null}`:                     "network other",
+		`"secrets":[{"source":"other","target":"/s"}]`:                 "secret other",
+		`"configs":[{"source":"other","target":"/c"}]`:                 "config other",
+	} {
+		risky[`{"pre_start":[{`+use+`}]}`] = "web pre_start: " + want
+		risky[`{}},"jobs":{"j":{`+use+`}`] = "job j: " + want
+	}
+	risky[`{}},"jobs":{"j":{"build":{"context":"`+dir+`","secrets":[{"source":"other"}]}}`] = "job j: build secret other"
 	for svc, want := range risky {
 		got, err := composeHostAccess(cfg(svc), "pfy-test", stackPlace{dir: dir})
 		if err != nil || len(got) != 1 || !strings.Contains(got[0], want) {

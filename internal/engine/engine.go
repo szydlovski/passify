@@ -787,6 +787,11 @@ func logConfig() container.LogConfig {
 // run executes a CLI command (git, docker build, docker compose), streaming
 // combined output to w. Extra env is appended to the daemon's environment.
 func run(ctx context.Context, w io.Writer, dir string, env []string, name string, args ...string) error {
+	return runTo(ctx, w, w, dir, env, name, args...)
+}
+
+// runTo is run with the program's errors and warnings kept apart.
+func runTo(ctx context.Context, stdout, stderr io.Writer, dir string, env []string, name string, args ...string) error {
 	ctx, stop := whileReachable(ctx)
 	defer stop()
 	defer dockerChanged()
@@ -798,7 +803,7 @@ func run(ctx context.Context, w io.Writer, dir string, env []string, name string
 		// (PASSIFY_TOKEN, …) must not be part of it.
 		cmd.Env = composeEnv(env)
 	}
-	cmd.Stdout, cmd.Stderr = w, w
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {

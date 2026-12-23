@@ -303,11 +303,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 
 // composeImages lists the images a compose file names (best effort).
 func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env []string) []string {
-	out, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--images")
+	out, err := composeRead(ctx, dir, env, "-p", proj, "-f", file, "config", "--images")
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(out)
+	return strings.Fields(string(out))
 }
 
 // triedOn: a first deploy that failed left containers on a server.
@@ -588,14 +588,24 @@ func checkComposeFile(ctx context.Context, dir, file, proj string, env []string)
 	return composeHostAccess(raw, proj, stackPlace{dir: filepath.Dir(file)})
 }
 
+// composeRead is what a docker compose command prints, without its warnings
+// (an old "version" line, a variable without a value).
+func composeRead(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	var out, warnings bytes.Buffer
+	if err := runTo(ctx, &out, &warnings, dir, env, "docker", append([]string{"compose"}, args...)...); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, lastLine(warnings.String()))
+	}
+	return out.Bytes(), nil
+}
+
 // composeConfig is a compose file as JSON, the way a deploy runs it.
 func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([]byte, error) {
 	read := func(more ...string) ([]byte, error) {
-		raw, err := output(ctx, dir, env, "docker", append([]string{"compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
+		raw, err := composeRead(ctx, dir, env, append([]string{"-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
 		if err != nil {
-			return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+			return nil, fmt.Errorf("compose config: %w", err)
 		}
-		return []byte(raw), nil
+		return raw, nil
 	}
 	raw, err := read()
 	if err != nil {
@@ -696,10 +706,14 @@ type composeContainer struct {
 		Type   string `json:"type"`
 		Source string `json:"source"`
 	} `json:"volumes"`
-	EnvFile []struct {
+	Networks map[string]any `json:"networks"`
+	Secrets  []composeUse   `json:"secrets"`
+	Configs  []composeUse   `json:"configs"`
+	EnvFile  []struct {
 		Path string `json:"path"`
 	} `json:"env_file"`
 	Build *struct {
+		Secrets            []composeUse      `json:"secrets"`
 		Context            string            `json:"context"`
 		Dockerfile         string            `json:"dockerfile"`
 		AdditionalContexts map[string]string `json:"additional_contexts"`
@@ -710,6 +724,11 @@ type composeContainer struct {
 		CacheFrom          []string          `json:"cache_from"`
 		CacheTo            []string          `json:"cache_to"`
 	} `json:"build"`
+}
+
+// composeUse names a secret or config of the file.
+type composeUse struct {
+	Source string `json:"source"`
 }
 
 type composeHook struct {
@@ -861,6 +880,30 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 				add("bind mount " + v.Source)
 			}
 		}
+		// What only a job or a pre_start container uses is missing from
+		// Docker Compose's lists, so it can't be checked, and such a volume
+		// is mounted by its plain name, whoever it belongs to.
+		for _, v := range sv.Volumes {
+			if _, listed := doc.Volumes[v.Source]; v.Source != "" && !listed && (v.Type == "volume" || v.Type == "cluster") {
+				add("volume " + v.Source + " is used only here, so it isn't the stack's own (mount it in a service of the stack too)")
+			}
+		}
+		for _, k := range sortedKeys(sv.Networks) {
+			if _, listed := doc.Networks[k]; !listed && k != "default" {
+				add("network " + k + " is used only here (add it to a service of the stack too)")
+			}
+		}
+		for _, u := range []struct {
+			what string
+			uses []composeUse
+			all  map[string]fileRef
+		}{{"secret", sv.Secrets, doc.Secrets}, {"config", sv.Configs, doc.Configs}} {
+			for _, x := range u.uses {
+				if _, listed := u.all[x.Source]; !listed {
+					add(u.what + " " + x.Source + " is used only here (add it to a service of the stack too)")
+				}
+			}
+		}
 		for _, f := range sv.EnvFile {
 			// One with a variable still in it (see composeConfig) could be
 			// any file.
@@ -879,6 +922,11 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			}
 			if len(b.Entitlements) > 0 {
 				add("build entitlements " + strings.Join(b.Entitlements, ","))
+			}
+			for _, x := range b.Secrets {
+				if _, listed := doc.Secrets[x.Source]; !listed {
+					add("build secret " + x.Source + " is used only here (add it to a service of the stack too)")
+				}
 			}
 			if b.Privileged {
 				add("build privileged")
@@ -1052,7 +1100,7 @@ func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string 
 	if err != nil || !fileExists(file) {
 		return nil
 	}
-	raw, err := output(ctx, dir, nil, "docker", "compose", "-f", file, "config", "--format", "json")
+	raw, err := composeRead(ctx, dir, nil, "-f", file, "config", "--format", "json")
 	if err != nil {
 		return nil
 	}
@@ -1064,7 +1112,7 @@ func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string 
 			} `json:"volumes"`
 		} `json:"services"`
 	}
-	if json.Unmarshal([]byte(raw), &doc) != nil {
+	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
 	seen := map[string]bool{}

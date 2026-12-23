@@ -343,16 +343,16 @@ func (x *Engine) movable(ctx context.Context, s store.Service, p *MovePlan) (map
 	if err != nil {
 		return nil, err
 	}
-	raw, err := output(ctx, dir, nil, "docker", "compose", "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
+	raw, err := composeRead(ctx, dir, nil, "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
 	if err != nil {
-		return nil, fmt.Errorf("read the compose file: %w: %s", err, lastLine(raw))
+		return nil, fmt.Errorf("read the compose file: %w", err)
 	}
 	var doc struct {
 		Volumes map[string]struct {
 			External any `json:"external"`
 		} `json:"volumes"`
 	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("read the compose file: %w", err)
 	}
 	for _, name := range sortedKeys(doc.Volumes) {
