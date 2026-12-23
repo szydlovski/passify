@@ -117,11 +117,15 @@ func TestSelfUpdateWhileForking(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldExe, oldExit := executable, exit
-	executable, exit = func() (string, error) { return exe, nil }, func(int) {}
+	const updates = 150
+	exited, done := make(chan struct{}, updates), 0
+	executable, exit = func() (string, error) { return exe, nil }, func(int) { exited <- struct{}{} }
 	stop := make(chan struct{})
 	t.Cleanup(func() {
 		close(stop)
-		time.Sleep(600 * time.Millisecond) // the last update still calls exit
+		for range done { // each update still calls exit
+			<-exited
+		}
 		executable, exit = oldExe, oldExit
 	})
 	for range 2 {
@@ -137,10 +141,11 @@ func TestSelfUpdateWhileForking(t *testing.T) {
 		}()
 	}
 	a := testAgent(srv.URL)
-	for i := range 150 {
+	for i := range updates {
 		if err := a.selfUpdate(t.Context(), "1.2.3"); err != nil {
 			t.Fatalf("update %d: %v", i, err)
 		}
+		done++
 	}
 }
 
