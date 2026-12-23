@@ -7,6 +7,7 @@ import (
 
 	"passify/internal/engine"
 	"passify/internal/proxy"
+	"passify/internal/spec"
 )
 
 func (f *full) moveHost(id, host string, deploy bool) {
@@ -62,6 +63,33 @@ func TestHostStaysTakenWhileItIsServed(t *testing.T) {
 	f.moveHost(id, "moved.acme.dev", false)
 	want(409, "web.acme.dev")
 	want(409, "moved.acme.dev")
+	// Not held against a service that serves the host already, as could
+	// happen before, nor within one stack file.
+	ctx := context.Background()
+	two := &spec.Service{Kind: spec.KindApp, Image: "nginx:alpine", Domains: []spec.Domain{{Host: "web.acme.dev", Port: 80}}}
+	env, err := f.st.Service(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.st.CreateService(ctx, env.EnvID, "old", "test", two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.domainClash(ctx, old.ID, two); err == nil {
+		t.Error("a new service took a host that is still served")
+	}
+	if err := f.s.domainClash(context.WithValue(ctx, stackEnvKey{}, env.EnvID), old.ID, two); err != nil {
+		t.Errorf("in the same stack file: %v", err)
+	}
+	if err := f.st.MarkDeployed(ctx, old.ID, 1, "nginx:alpine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.domainClash(ctx, old.ID, two); err != nil {
+		t.Errorf("a service that serves the host already: %v", err)
+	}
+	if err := f.st.DeleteService(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
 	want(409, "moved.acme.dev.") // the same name
 	f.want(200, "PUT", "/api/v1/system/panel-domain", map[string]any{"host": "panel.acme.dev"}, nil)
 	want(409, "panel.acme.dev")
@@ -111,5 +139,14 @@ func TestPreviewsShutWhenUnknown(t *testing.T) {
 	routes := []proxy.Route{{Host: generatedHost, ServiceID: "svc_x", Upstream: "x:80", Generated: true}}
 	if got := f.s.previewRoutes(ctx, routes); got[0].Handle == nil {
 		t.Errorf("open: %+v", got[0])
+	}
+}
+
+// A preview's cookie stays from other services on its host.
+func TestPreviewCookiesAreHidden(t *testing.T) {
+	routes := []proxy.Route{{Host: "pr.apps.test", ServiceID: "a", Before: []map[string]any{{}}}, {Host: "pr.apps.test", Paths: []string{"/x"}, ServiceID: "b"}, {Host: "else.dev", ServiceID: "c"}}
+	hideGateCookies(routes, nil)
+	if !routes[0].HideCookies || !routes[1].HideCookies || routes[2].HideCookies {
+		t.Errorf("%+v", routes)
 	}
 }

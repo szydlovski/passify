@@ -162,10 +162,18 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 // service there: another one may share the host.
 func hideGateCookies(routes []proxy.Route, gates map[string]gate) {
 	hosts := map[string]bool{}
-	for k := range gates {
-		host, _, _ := strings.Cut(k, " ")
+	add := func(host string) {
 		_, parent, _ := strings.Cut(host, ".")
 		hosts[host], hosts["*."+parent] = true, true
+	}
+	for k := range gates {
+		host, _, _ := strings.Cut(k, " ")
+		add(host)
+	}
+	for _, r := range routes {
+		if len(r.Before) > 0 {
+			add(r.Host) // a preview
+		}
 	}
 	for i := range routes {
 		r := &routes[i]

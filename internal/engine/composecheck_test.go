@@ -201,6 +201,18 @@ networks:
       context: .
       cache_to: ['type=local,dest=/srv/x']
 `, "build cache"},
+		"a build cache folder, written oddly": {`services:
+  a:
+    build:
+      context: .
+      cache_to: ["dest=/srv/x, Type=local"]
+`, "build cache"},
+		"an image folder as a build context": {`services:
+  a:
+    build:
+      context: .
+      additional_contexts: {z: "oci-layout:///srv/x"}
+`, "additional_contexts z"},
 		"build context outside the checkout": {`services:
   a:
     build: {context: ` + outside + `}
@@ -340,5 +352,26 @@ esac
 	}
 	if strings.Contains(all, "/mine") {
 		t.Errorf("a file of the checkout is a risk: %q", all)
+	}
+}
+
+// A compose file in a folder of its repository may build from the rest of
+// it, but not from anything around the checkout.
+func TestComposeBuildsFromItsRepo(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	at := stackPlace{dir: filepath.Join(repo, "deploy"), repo: repo}
+	if err := os.MkdirAll(at.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for file, ok := range map[string]bool{"../Dockerfile": true, "../../Dockerfile": false} {
+		got, err := composeHostAccess([]byte(`{"services":{"a":{"build":{"context":"`+at.dir+`","dockerfile":"`+file+`"}}}}`), "pfy-test", at)
+		if err != nil || (len(got) == 0) != ok {
+			t.Errorf("%s: %v %v", file, got, err)
+		}
+	}
+	got, err := composeHostAccess([]byte(`{"services":{"a":{"volumes":[{"type":"bind","source":"`+repo+`/data"}]}}}`), "pfy-test", at)
+	if err != nil || len(got) != 1 {
+		t.Errorf("a mount from outside the compose file's folder: %v %v", got, err)
 	}
 }

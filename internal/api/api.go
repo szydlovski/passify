@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -1047,12 +1048,12 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	if err := s.checkRedirects(ctx, selfID, sp); err != nil {
 		return err
 	}
-	return s.hostClash(ctx, selfID, sp, nil)
+	return s.hostClash(ctx, selfID, sp, false)
 }
 
-// hostClash is domainClash's part about hosts. What the service runs with
-// now (running, or nil) is not held against it.
-func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec.Service) error {
+// hostClash is domainClash's part about hosts. For a rollback only hosts
+// that the service doesn't serve already count.
+func (s *Server) hostClash(ctx context.Context, selfID string, sp *spec.Service, rollback bool) error {
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
 		if d.Platform() {
@@ -1062,16 +1063,31 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec
 			mine[d.Host+p] = true
 		}
 	}
-	if running != nil {
-		for _, d := range running.Domains {
-			for _, p := range routePaths(d) {
-				delete(mine, d.Host+p)
-			}
-		}
-	}
 	if len(mine) == 0 {
 		return nil
 	}
+	fresh := maps.Clone(mine) // not served by the service yet
+	if selfID != "" {
+		self, err := s.st.Service(ctx, selfID)
+		if err != nil {
+			return err
+		}
+		if self.DeployedRevision > 0 {
+			running, err := s.st.Spec(ctx, selfID, self.DeployedRevision)
+			if err != nil {
+				return err
+			}
+			for _, d := range running.Domains {
+				for _, p := range routePaths(d) {
+					delete(fresh, d.Host+p)
+				}
+			}
+		}
+	}
+	if rollback {
+		mine = fresh
+	}
+	sameEnv, _ := ctx.Value(stackEnvKey{}).(string)
 	all, err := s.st.Services(ctx, store.ServiceFilter{})
 	if err != nil {
 		return err
@@ -1094,7 +1110,7 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec
 				}
 			}
 		}
-		if full.DeployedRevision == 0 || full.DeployedRevision == full.Revision {
+		if full.DeployedRevision == 0 || full.DeployedRevision == full.Revision || o.EnvID == sameEnv {
 			continue
 		}
 		// What runs may still have a host its saved settings gave up.
@@ -1104,7 +1120,7 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec
 		}
 		for _, d := range live.Domains {
 			for _, p := range routePaths(d) {
-				if mine[d.Host+p] && !saved[d.Host+p] {
+				if fresh[d.Host+p] && !saved[d.Host+p] {
 					clashes = append(clashes, fmt.Sprintf("%s%s is routed to %s.%s.%s until its saved changes are deployed", d.Host, p, o.Project, o.Environment, o.Name))
 				}
 			}
@@ -1123,6 +1139,11 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec
 	}
 	return nil
 }
+
+// stackEnvKey holds the environment a stack file is planned for. Its
+// services belong together: one that gives a host up and whose deploy
+// failed must not keep the file from being applied again.
+type stackEnvKey struct{}
 
 func routePaths(d spec.Domain) []string {
 	if len(d.Paths) == 0 {
@@ -1485,13 +1506,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	var running *spec.Service
-	if v.DeployedRevision > 0 {
-		if running, err = s.st.Spec(r.Context(), v.ID, v.DeployedRevision); err != nil {
-			return err
-		}
-	}
-	if err := s.hostClash(r.Context(), v.ID, old, running); err != nil {
+	if err := s.hostClash(r.Context(), v.ID, old, true); err != nil {
 		return err
 	}
 	label = fmt.Sprintf("r%d", body.Revision)

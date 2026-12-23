@@ -234,9 +234,9 @@ func TestCaddyKeepsPassifysCookies(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newRig(t, f.h, "web.acme.dev", rs)
-	header := "Cookie: a=1; " + own.Name + "=" + own.Value + "; " + probeCookie + "=x.y; passify_preview=z; b=2"
+	header := "Cookie: passify_probe=x; a=1; my-passify_preview=1; " + own.Name + "=" + own.Value + "; " + probeCookie + "=x.y; passify_preview=z; b=2"
 	for _, path := range []string{"/admin", "/blog", "/"} {
-		if got := r.get("web.acme.dev", path, header); !strings.Contains(got, `APP uri=`+path+` cookie="a=1; b=2"`) {
+		if got := r.get("web.acme.dev", path, header); !strings.Contains(got, `APP uri=`+path+` cookie="a=1; my-passify_preview=1; b=2"`) {
 			t.Errorf("%s: %s", path, got)
 		}
 	}

@@ -308,6 +308,7 @@ func (d Domain) checkOptions(add func(string, ...any), at string) {
 // checkHosts looks at a service's domains together.
 func checkHosts(ds []Domain, add func(string, ...any)) {
 	guards := map[string]string{}
+	overTLS := map[string]bool{}
 	for i, d := range ds {
 		// One host, one protection: with a public and a protected entry for
 		// the same service, an oddly written path could reach the protected
@@ -320,7 +321,10 @@ func checkHosts(ds []Domain, add func(string, ...any)) {
 			if was, ok := guards[d.Host]; ok && was != g {
 				add("domains[%d]: every entry for %s needs the same access, allow and open; list paths that need no protection under open", i, hostName(d))
 			}
-			guards[d.Host] = g
+			if was, ok := overTLS[d.Host]; ok && was != d.TLS() && d.Guard() != nil {
+				add("domains[%d]: every entry for %s needs the same https while it is protected: a sign-in counts for one of them only", i, hostName(d))
+			}
+			guards[d.Host], overTLS[d.Host] = g, d.TLS()
 		}
 	}
 	if loop := RedirectLoop(ds); loop != "" {

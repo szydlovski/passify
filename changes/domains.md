@@ -33,7 +33,7 @@
 - One visitor password per service, not per domain.
 - A wildcard domain's sign-in leaves out a host that another service has by name, even if that service only takes some of its paths. To protect the rest of such a host, list it by name.
 - `allow` works on top of `access`; `open` paths skip both.
-- All entries of a service for one host need the same protection.
+- All entries of a service for one host need the same protection, and the same `https` while they are protected.
 - Redirects are temporary unless marked permanent.
 - The generated address has one protection for all its paths, the strictest.
 - Strict HTTPS lasts a year and leaves subdomains out.
