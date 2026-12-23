@@ -195,6 +195,7 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 		if err != nil {
 			return fail(err)
 		}
+		s.copyAccess(ctx, b.ID, v.ID)
 		v.Spec = sp
 		res.Services = append(res.Services, v)
 	}

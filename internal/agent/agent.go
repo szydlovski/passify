@@ -46,6 +46,8 @@ type Info struct {
 	Version           string `json:"version"`
 	// Mesh is this server's side of the WireGuard mesh (agents from v0.9).
 	Mesh *mesh.Info `json:"mesh,omitempty"`
+	// SharedHost: the server is itself such a container (lxc, openvz).
+	SharedHost string `json:"sharedHost,omitempty"`
 }
 
 // Sample is one metrics row as sent.
@@ -134,7 +136,7 @@ func (a *Agent) Metrics(context.Context, string, int, time.Time, time.Time) ([][
 func (a *Agent) PruneMetrics(context.Context, int, time.Time) error { return nil }
 
 func (a *Agent) info(ctx context.Context) Info {
-	in := Info{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Version: a.Version}
+	in := Info{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Version: a.Version, SharedHost: metrics.SharedHost()}
 	in.Hostname, _ = os.Hostname()
 	in.Mesh = a.meshInfo()
 	if a.docker != nil {

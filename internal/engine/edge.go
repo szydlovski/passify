@@ -26,7 +26,7 @@ const composeServiceLabel = "com.docker.compose.service"
 // wantsEdge reports whether a service's container is one the proxy routes
 // to: it has a domain.
 func wantsEdge(sp *spec.Service) bool {
-	return sp != nil && sp.Kind != spec.KindStatic && sp.Kind != spec.KindCompose && len(sp.Domains) > 0
+	return sp != nil && sp.Kind != spec.KindStatic && sp.Kind != spec.KindCompose && len(sp.Served()) > 0
 }
 
 // routed reports whether the proxy dials into the service's environment
@@ -35,7 +35,7 @@ func routed(s store.Service) bool {
 	if s.Spec == nil {
 		return false
 	}
-	return wantsEdge(s.Spec) || (s.Spec.Kind == spec.KindCompose && len(s.Spec.Domains) > 0)
+	return wantsEdge(s.Spec) || (s.Spec.Kind == spec.KindCompose && len(s.Spec.Served()) > 0)
 }
 
 // edgeTargets names the services of a compose stack that domains route to.
@@ -44,7 +44,7 @@ func edgeTargets(sp *spec.Service) map[string]bool {
 	if sp == nil {
 		return out
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		out[d.Target] = true
 	}
 	return out

@@ -37,6 +37,8 @@ const (
 type daemon struct {
 	t   *testing.T
 	url string
+	eng *engine.Engine
+	srv *api.Server
 }
 
 func (d *daemon) call(method, path string, body any, out any) int {
@@ -207,7 +209,7 @@ func start(t *testing.T) *daemon {
 	srv := api.New(st, eng, runner, hub, nil, log, token, "").With(api.Options{Version: "e2e"})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &daemon{t: t, url: ts.URL}
+	return &daemon{t: t, url: ts.URL, eng: eng, srv: srv}
 }
 
 type created struct {

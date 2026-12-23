@@ -27,7 +27,12 @@ Several services can share a host on different paths (SPA on "/", API on "/api")
 
 	"addresses": `Domains: spec.domains [{host, port, paths?}]. Passify creates DNS records when it manages the zone (domains tool shows each record's state) and gets certificates once the domain points here. To move a live domain here without a gap, get its certificate first: call_operation proxy.certificates.issue {"host"} (needs the zone connected).
 Automatic addresses: when the instance has a platform domain (overview shows it), every routed domain also answers at <service>-<environment>-<project>.<platform domain>; a domain entry with no host ({port}; compose also {port, target}) gets only that automatic address, and a static site with no domains at all gets it by itself. Apps, workers, databases, buckets and compose stacks with no domains get no address. Without a platform domain there are no automatic addresses.
-The urls in overview and get_service list what a service answers at. ${{web.url}} gives another service a service's public address.`,
+The urls in overview and get_service list what a service answers at. ${{web.url}} gives another service a service's public address.
+Options per domain, all off by default:
+- redirect {to: "example.com", permanent?: true} sends visitors on, keeping path and query; that entry has no port. www to the bare domain: add {host: "www.example.com", redirect: {to: "example.com"}}. permanent is remembered by browsers, so leave it out until it's known to be right.
+- access "password" or "signin" (a Passify sign-in) protects the domain; the generated address is then protected the same way unless an entry of its own says access "public". allow ["203.0.113.0/24"] lets only those addresses in; open ["/api/webhooks"] leaves path prefixes open to everyone. The password is never in the spec: a person sets it on the Domains tab or with passify domains password <service>; don't ask for it in the chat.
+- headers {name: value} on every response; strictHttps true tells browsers to use only HTTPS there for a year.
+- uptime {path?, status?} asks the address every minute and alerts after three failures and when it's back: call_operation services.uptime shows the history.`,
 
 	"databases": `A database is dedicated or shared:
 - dedicated {kind:database, database:{engine: postgres|mysql|mariadb|mongodb|redis, version}}: its own server and volume, any engine, extra databases (database.databases [{name}]), ports, limits, other servers.

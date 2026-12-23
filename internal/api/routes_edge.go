@@ -20,6 +20,8 @@ func (s *Server) edgeRoutes(h handle) {
 	h("GET /api/v1/system/ports", s.getPorts)
 	h("PUT /api/v1/system/ports", s.putPorts)
 	h("GET /api/v1/routes", s.routes)
+	h("GET /api/v1/services/{id}/access", s.getAccess)
+	h("PUT /api/v1/services/{id}/access", s.putAccess)
 	h("GET /api/v1/certificates", s.certificates)
 	h("POST /api/v1/certificates", s.issueCertificate)
 	h("DELETE /api/v1/certificates/{host}", s.removeCertificate)
