@@ -76,7 +76,7 @@ func TestDrillSQLite(t *testing.T) {
 	var files []SQLiteFile
 	for i := 0; i < 60 && len(files) == 0; i++ {
 		time.Sleep(500 * time.Millisecond)
-		if files, err = e.FindSQLite(ctx, vol); err != nil {
+		if files, err = e.FindSQLite(ctx, "", vol); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestDrillSQLite(t *testing.T) {
 	var rows int64
 	for range 5 {
 		last.Reset()
-		if err := e.DumpSQLite(ctx, vol, path, &last); err != nil {
+		if err := e.DumpSQLite(ctx, "", vol, path, &last); err != nil {
 			t.Fatal(err)
 		}
 		c, err := sqlitefile.Check(ctx, bytes.NewReader(last.Bytes()), t.TempDir())
@@ -97,7 +97,7 @@ func TestDrillSQLite(t *testing.T) {
 		}
 		rows = c.Rows
 	}
-	if err := e.RestoreSQLite(ctx, vol, path, bytes.NewReader(last.Bytes())); err == nil || !strings.Contains(err.Error(), "stop the service") {
+	if err := e.RestoreSQLite(ctx, "", vol, path, bytes.NewReader(last.Bytes())); err == nil || !strings.Contains(err.Error(), "stop the service") {
 		t.Fatalf("restored under a running app: %v", err)
 	}
 	docker("stop", "-t", "10", app)
@@ -107,35 +107,35 @@ func TestDrillSQLite(t *testing.T) {
 
 	// A stopped app's database can be copied too, and leaves nothing there
 	// that the app can't write.
-	if err := e.DumpSQLite(ctx, vol, path, &bytes.Buffer{}); err != nil {
+	if err := e.DumpSQLite(ctx, "", vol, path, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if bad := sh(`find /v ! -user 1000`); bad != "" {
 		t.Fatalf("not the app's anymore: %s", bad)
 	}
-	if err := e.DumpSQLite(ctx, vol, "missing.db", &bytes.Buffer{}); err == nil {
+	if err := e.DumpSQLite(ctx, "", vol, "missing.db", &bytes.Buffer{}); err == nil {
 		t.Fatal("copied a missing file")
 	}
-	if err := e.DumpSQLite(ctx, vol, "not-a.db", &bytes.Buffer{}); err == nil {
+	if err := e.DumpSQLite(ctx, "", vol, "not-a.db", &bytes.Buffer{}); err == nil {
 		t.Fatal("copied something else")
 	}
 
 	before := sh(`cat "/v/my data/songs.db" | sha256sum`)
-	if err := e.RestoreSQLite(ctx, vol, path, bytes.NewReader(last.Bytes()[:last.Len()/2])); err == nil {
+	if err := e.RestoreSQLite(ctx, "", vol, path, bytes.NewReader(last.Bytes()[:last.Len()/2])); err == nil {
 		t.Fatal("restored half a backup")
 	}
 	if now := sh(`cat "/v/my data/songs.db" | sha256sum`); now != before {
 		t.Fatal("a failed restore changed the database")
 	}
 	sh(`echo stale > "/v/my data/songs.db-wal"`)
-	if err := e.RestoreSQLite(ctx, vol, path, bytes.NewReader(last.Bytes())); err != nil {
+	if err := e.RestoreSQLite(ctx, "", vol, path, bytes.NewReader(last.Bytes())); err != nil {
 		t.Fatal(err)
 	}
 	if got := sh(`cd "/v/my data" && ls -A && stat -c %u songs.db && cat /v/uploads/a.mp3`); got != "songs.db\n1000\nsong" {
 		t.Fatalf("after the restore: %q", got)
 	}
 	var again bytes.Buffer
-	if err := e.DumpSQLite(ctx, vol, path, &again); err != nil {
+	if err := e.DumpSQLite(ctx, "", vol, path, &again); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := sqlitefile.Check(ctx, &again, t.TempDir()); err != nil || c.Rows != rows {

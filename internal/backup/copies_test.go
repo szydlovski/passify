@@ -568,7 +568,8 @@ func TestTargetRetention(t *testing.T) {
 	w.nas.files["apps/"+at(100)+"/notes.txt"] = []byte("not ours")
 	w.nas.files["holiday/photo.jpg"] = []byte("not ours")
 	old := Run{ID: ids[40], Kind: Apps, State: "succeeded", StartedAt: time.Now().AddDate(0, 0, -40),
-		Items: []Item{{Name: name, ServiceID: w.db, Verified: true, Size: 1, Copies: []Copy{{Storage: w.nasID, OK: true}}}}}
+		Items: []Item{run.Items[0]}}
+	old.Items[0].Size, old.Items[0].Copies = 1, []Copy{{Storage: w.nasID, OK: true}}
 	w.m.saveRun(ctx, old)
 	if _, err := w.m.RunNow(ctx, Apps, "test", nil); err != nil {
 		t.Fatal(err)

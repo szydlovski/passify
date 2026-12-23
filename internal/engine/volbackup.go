@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"path"
 	"strings"
 
 	"github.com/moby/moby/client"
@@ -83,46 +87,74 @@ func (e *Engine) volumeHelper(ctx context.Context) error {
 	return e.pull(ctx, volumeHelperImage, io.Discard)
 }
 
-// DumpVolume writes a tar.gz of a Docker volume to w.
-func (e *Engine) DumpVolume(ctx context.Context, vol string, w io.Writer) error {
-	if id := e.volumeOwner(ctx, vol); id != "" {
-		x, cctx, err := e.atCLI(ctx, id)
-		if err != nil {
-			return err
-		}
-		if x != e {
-			return x.DumpVolume(cctx, vol, w)
-		}
-		ctx = cctx
+// onVolume points the Docker command line at the server a service runs on,
+// which is where its volumes are, with the helper image there. A volume's
+// name alone never tells: another server may have one of the same name.
+func (e *Engine) onVolume(ctx context.Context, serviceID, vol string) (context.Context, error) {
+	x, ctx, err := e.atCLI(ctx, serviceID)
+	if err != nil {
+		return nil, err
 	}
-	if err := e.volumeHelper(ctx); err != nil {
+	// Docker would create a missing one, empty.
+	if err := runDocker(ctx, nil, io.Discard, "volume", "inspect", vol); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+			return nil, fmt.Errorf("%w: %s", errNoVolume, vol)
+		}
+		return nil, err
+	}
+	return ctx, x.volumeHelper(ctx)
+}
+
+var errNoVolume = errors.New("the volume doesn't exist on the service's server")
+
+// DumpVolume writes a tar.gz of a service's Docker volume to w.
+func (e *Engine) DumpVolume(ctx context.Context, serviceID, vol string, w io.Writer) error {
+	ctx, err := e.onVolume(ctx, serviceID, vol)
+	if err != nil {
 		return err
 	}
 	return runDocker(ctx, nil, w, "run", "--rm", "--network", "none", "-v", vol+":/v:ro", volumeHelperImage,
 		"tar", "-C", "/v", "-czf", "-", ".")
 }
 
-// RestoreVolume replaces the contents of a Docker volume with the tar.gz
-// in r. Nothing may be using the volume.
-func (e *Engine) RestoreVolume(ctx context.Context, vol string, r io.Reader) error {
-	if id := e.volumeOwner(ctx, vol); id != "" {
-		x, cctx, err := e.atCLI(ctx, id)
-		if err != nil {
-			return err
-		}
-		if x != e {
-			return x.RestoreVolume(cctx, vol, r)
-		}
-		ctx = cctx
+// RestoreVolume replaces the contents of a service's Docker volume with the
+// tar.gz in r. Nothing may be using the volume.
+func (e *Engine) RestoreVolume(ctx context.Context, serviceID, vol string, r io.Reader) error {
+	r, err := withFiles(r)
+	if err != nil {
+		return err
+	}
+	ctx, err = e.onVolume(ctx, serviceID, vol)
+	if err != nil {
+		return err
 	}
 	if err := volumeFree(ctx, vol); err != nil {
 		return err
 	}
-	if err := e.volumeHelper(ctx); err != nil {
-		return err
-	}
 	return runDocker(ctx, r, io.Discard, "run", "--rm", "-i", "--network", "none", "-v", vol+":/v", volumeHelperImage,
 		"sh", "-c", "find /v -mindepth 1 -delete && tar -C /v -xzf -")
+}
+
+// withFiles looks for the first file in a tar.gz and returns the whole
+// stream again. An archive without any must not empty a volume.
+func withFiles(r io.Reader) (io.Reader, error) {
+	var head bytes.Buffer
+	gz, err := gzip.NewReader(io.TeeReader(r, &head))
+	if err != nil {
+		return nil, fmt.Errorf("read the backup: %w", err)
+	}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("this backup holds no files; the volume was left as it is")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the backup: %w", err)
+		}
+		if path.Clean(h.Name) != "." {
+			return io.MultiReader(&head, r), nil
+		}
+	}
 }
 
 // volumeFree refuses when a running container uses the volume.
@@ -135,41 +167,6 @@ func volumeFree(ctx context.Context, vol string) error {
 		return errors.New("stop the service first: its containers still use the volume")
 	}
 	return nil
-}
-
-// volumeOwner is the service whose volume vol is, when that tells which
-// server it is on: a Passify volume, or one of a compose stack placed on
-// another server.
-func (e *Engine) volumeOwner(ctx context.Context, vol string) string {
-	if id := volumeService(vol); id != "" {
-		return id
-	}
-	e.mu.Lock()
-	var remote []string
-	for id := range e.placed {
-		remote = append(remote, id)
-	}
-	e.mu.Unlock()
-	for _, id := range remote {
-		s, err := e.st.Service(ctx, id)
-		if err == nil && s.Kind == spec.KindCompose && strings.HasPrefix(vol, composeProject(s)+"_") {
-			return id
-		}
-	}
-	return ""
-}
-
-// volumeService is the service id in a Passify volume's name
-// (pfy_<service id>_<name>), or "" for other volumes.
-func volumeService(vol string) string {
-	rest, ok := strings.CutPrefix(vol, "pfy_")
-	if !ok {
-		return ""
-	}
-	if i := strings.LastIndex(rest, "_"); i > 0 {
-		return rest[:i]
-	}
-	return ""
 }
 
 func runDocker(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {

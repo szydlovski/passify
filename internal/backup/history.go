@@ -60,6 +60,15 @@ func (it *Item) dropCopy(storage string) {
 // good reports whether the item was made and checked.
 func (it Item) good() bool { return it.Error == "" && it.Verified && it.Name != "" }
 
+// series is what the item is a backup of, whatever its files were called
+// over time: copies are counted per series.
+func (it Item) series() string {
+	if it.ServiceID == "" {
+		return it.Name
+	}
+	return strings.Join([]string{it.ServiceID, it.Kind, it.Database, it.Volume}, "/")
+}
+
 // left out on purpose: a stopped service's backup is no failure.
 func (it Item) skipped() bool { return strings.HasSuffix(it.Error, "not backed up") }
 
@@ -399,8 +408,8 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int,
 		known[r.ID] = r
 	}
 	type file struct {
-		id string
-		at time.Time
+		id, name string
+		at       time.Time
 	}
 	series := map[string][]file{}
 	ents, _ := os.ReadDir(m.Dir(k))
@@ -419,12 +428,16 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int,
 				_ = os.Remove(filepath.Join(m.runDir(k, id), f.Name())) // half written, or never verified
 				continue
 			}
-			series[f.Name()] = append(series[f.Name()], file{id, at})
+			s := f.Name()
+			if it != nil {
+				s = it.series()
+			}
+			series[s] = append(series[s], file{id, f.Name(), at})
 		}
 	}
 	free, ok := freeSpace(m.Dir(k))
 	room := !ok || free > waitRoom
-	for name, files := range series {
+	for _, files := range series {
 		times := make([]time.Time, len(files))
 		for i, f := range files {
 			times[i] = f.at
@@ -432,14 +445,14 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int,
 		// Whether a storage location surely has the newest one too.
 		newest := known[files[0].id]
 		elsewhere := false
-		if it := newest.item(name); it != nil {
+		if it := newest.item(files[0].name); it != nil {
 			for _, c := range it.Copies {
 				elsewhere = elsewhere || c.OK && !c.Assumed
 			}
 		}
 		for i, gone := range localExpired(times, keep, elsewhere, now) {
-			if gone && !(room && now.Sub(files[i].at) < waitFor && waits(known[files[i].id], name)) {
-				_ = os.Remove(filepath.Join(m.runDir(k, files[i].id), name))
+			if gone && !(room && now.Sub(files[i].at) < waitFor && waits(known[files[i].id], files[i].name)) {
+				_ = os.Remove(filepath.Join(m.runDir(k, files[i].id), files[i].name))
 			}
 		}
 	}

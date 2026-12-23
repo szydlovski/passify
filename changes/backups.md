@@ -30,9 +30,18 @@
   it used to stay "running" for good.
 - Being killed during a backup no longer leaves copies of databases on the
   disk: they are removed at the next start.
+- Volumes are always read and restored on the server their service runs on, also
+  external ones and those of compose stacks. A volume that doesn't exist fails
+  the backup, and a backup without any files is never restored.
+- Backup files of a name with a dash are called `…service~volume…`, so that no two
+  services share a file name.
+- A file that a place refuses no longer holds up the files after it.
+- Copies of a service with keep rules of its own keep them when the service or
+  its backup job is removed.
 - The assistants' backups tool no longer fails while a backup runs.
 
-**To do by hand:** nothing. Settings and history are taken over. To use a NAS,
+**To do by hand:** if a service on another server uses an external volume, press
+**Back up now** once after the update. Settings and history are taken over. To use a NAS,
 follow "Try your NAS".
 
 **Decisions**
