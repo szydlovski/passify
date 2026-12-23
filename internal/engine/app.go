@@ -283,7 +283,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if sp.Stateful() && old != "" {
 		rep.Step("Stop old container")
 		if err := x.stop(ctx, rep, old, sp.Grace()); err != nil {
-			return err
+			return x.recover(ctx, rep, sp, old, "", err)
 		}
 	}
 
@@ -377,7 +377,7 @@ func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Servic
 	if old != "" && ctx.Value(otherDataKey{}) == nil { // else the upgrade puts it back
 
 		if sp.Stateful() {
-			if _, err := e.docker.ContainerStart(bg, old, client.ContainerStartOptions{}); err != nil {
+			if err := e.startSettled(bg, old, sp.Grace()); err != nil {
 				rep.Logf("could not restart the previous container %s: %v", old, err)
 			} else {
 				rep.Logf("previous container %s is running again", old)
@@ -656,9 +656,11 @@ func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace
 	defer dockerChanged()
 	rep.Logf("stopping %s (up to %ds for a clean exit)", name, grace)
 	start := time.Now()
+	e.stopping.Store(e.stopKey(name), start)
 	if _, err := e.docker.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
 		return fmt.Errorf("stop %s: %w", name, err)
 	}
+	e.stopping.Delete(e.stopKey(name))
 	took := time.Since(start).Round(100 * time.Millisecond)
 	if in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{}); err == nil &&
 		in.Container.State != nil && in.Container.State.ExitCode == 137 && took >= time.Duration(grace)*time.Second {
@@ -783,7 +785,13 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 		return err
 	}
 	rep.Step("Start container")
-	_, err := e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{})
+	var err error
+	if _, cut := e.stopping.Load(e.stopKey(live)); cut { // a stop that was cancelled
+		err = e.settleStop(ctx, live, sp.Grace())
+	}
+	if err == nil {
+		_, err = e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{})
+	}
 	dockerChanged()
 	if err != nil {
 		return errors.Join(err, e.st.SetDesired(context.WithoutCancel(ctx), s.ID, "stopped"))

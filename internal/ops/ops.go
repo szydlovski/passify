@@ -71,6 +71,9 @@ func (e *BusyError) Error() string {
 	return fmt.Sprintf("service is busy with %s (%s)", e.Op.ID, e.Op.Kind)
 }
 
+// ErrClosed is returned while Passify is about to restart.
+var ErrClosed = errors.New("Passify is restarting for an update; try again in a minute")
+
 type Job func(ctx context.Context, r *Reporter) error
 
 type Runner struct {
@@ -86,6 +89,35 @@ type Runner struct {
 
 	onFinish func(store.Operation)
 	refuse   func(context.Context, Request) error
+	closed   bool
+}
+
+// Close waits until no operation runs and lets none start from then on: the
+// caller ends Passify. When ctx ends first, nothing has changed.
+func (r *Runner) Close(ctx context.Context) error {
+	for {
+		r.mu.Lock()
+		n := len(r.busy)
+		if n == 0 {
+			r.closed = true
+		}
+		r.mu.Unlock()
+		if n == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d operation(s) still running", n)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Reopen undoes Close.
+func (r *Runner) Reopen() {
+	r.mu.Lock()
+	r.closed = false
+	r.mu.Unlock()
 }
 
 // Refuse registers fn to say why a request can't start now.
@@ -124,7 +156,9 @@ type Request struct {
 }
 
 // briefWait is how long an operation waits for a brief one.
-const briefWait = 20 * time.Second
+// Tidying a database up waits for a stop that may still go on, half a minute
+// and more.
+const briefWait = 45 * time.Second
 
 // afterBrief waits until no brief operation holds a lock any more.
 func (r *Runner) afterBrief(ctx context.Context, lock string) {
@@ -164,6 +198,9 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 			return cur, err
 		}
 		return cur, &BusyError{Op: cur}
+	}
+	if r.closed {
+		return store.Operation{}, ErrClosed
 	}
 	if r.refuse != nil {
 		if err := r.refuse(ctx, req); err != nil {

@@ -667,7 +667,7 @@ func (x *Engine) undoUpgrade(ctx context.Context, rep *ops.Reporter, u dbUpgrade
 		}
 	}
 	if start && u.Old != "" {
-		if _, err := x.docker.ContainerStart(ctx, u.Old, client.ContainerStartOptions{}); err != nil {
+		if err := x.startSettled(ctx, u.Old, was.Grace()); err != nil {
 			return fmt.Errorf("start %s: %w", u.Old, err)
 		}
 		if err := x.waitDatabase(ctx, u.Old, 4*time.Minute); err != nil {

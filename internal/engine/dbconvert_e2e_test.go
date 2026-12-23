@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,49 @@ CREATE USER reporter IDENTIFIED BY 'rep-pw'; GRANT SELECT ON crm.* TO reporter;`
 	}
 	if out, err := exec.Command("docker", "exec", composeProject(s)+"-web-1", "sh", "-c", `nc -z -w 5 "$DB_HOST" 3306 && echo "$DB_HOST"`).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "shop-db" {
 		t.Errorf("the stack doesn't reach it: %v %s", err, out)
+	}
+}
+
+// A database keeps the variables it ran with, its time zone above all: the
+// clock of a MySQL server must not jump. What can't come along is named.
+func TestE2EConvertKeepsTheClock(t *testing.T) {
+	image(t, "mysql:8.0")
+	image(t, "alpine:3")
+	b := openBench(t, t.TempDir(), "convtz")
+	s := b.stack("shop", `services:
+  web:
+    image: alpine:3
+    command: ["sleep", "infinity"]
+    init: true
+    environment: {DB_HOST: db}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: mysql:8.0
+    shm_size: 512m
+    environment:
+      MYSQL_ROOT_PASSWORD: r00t-pw
+      MYSQL_DATABASE: shop
+      TZ: Asia/Tokyo
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -pr00t-pw --silent"]
+      interval: 1s
+      retries: 90
+    volumes: ["./mysql:/var/lib/mysql"]
+`)
+	const clock = "SELECT @@system_time_zone, TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW())"
+	ask := func(ctr string) string {
+		return docker(t, "exec", "-e", "MYSQL_PWD=r00t-pw", ctr, "mysql", "-h127.0.0.1", "-uroot", "-NB", "shop", "-e", clock)
+	}
+	was := ask(composeProject(s) + "-db-1")
+	db, p, job := b.convert(s, "shop-db")
+	if !slices.Equal(p.Lost, []string{"its shared memory size (shm_size)"}) {
+		t.Errorf("lost %q", p.Lost)
+	}
+	b.must(s.ID, job)
+	if is := ask(b.e.Live(db.ID)); is != was || !strings.HasSuffix(is, "\t9") {
+		t.Errorf("clock %q before, %q after", was, is)
 	}
 }
 

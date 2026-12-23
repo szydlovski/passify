@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"passify/internal/swapbin"
 	"path/filepath"
 	"regexp"
@@ -112,6 +111,11 @@ func (s *Server) FinishUpdate(ctx context.Context) {
 	// rollback unit must not swap it out on a later, unrelated failure.
 	if exe, err := os.Executable(); err == nil {
 		_ = os.Remove(exe + ".pending")
+		// Updates that were cut off while they arrived.
+		left, _ := filepath.Glob(exe + ".new*")
+		for _, f := range left {
+			_ = os.Remove(f)
+		}
 	}
 	s.noteVersion(ctx)
 	raw, err := s.st.Setting(ctx, keyUpdate)
@@ -209,7 +213,7 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 		body, src, wantSum = resp.Body, req.URL, strings.ToLower(req.SHA256)
 	}
 write:
-	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r))
+	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r), 30*time.Second)
 	if err != nil {
 		return err
 	}
@@ -226,52 +230,77 @@ write:
 
 // installBinary writes a new passifyd from body next to exe, checks it
 // (checksum when given, size, that it runs and names its version), swaps
-// it in keeping the old one as .prev, and records the update. The caller
-// restarts.
-func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, src, wantSum, who string) (UpdateRecord, error) {
-	next := exe + ".new"
-	f, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+// it in keeping the old one as .prev, and records the update. From then on
+// no operation starts: the caller restarts. Operations that began while the
+// file arrived get wait to finish; when they don't, nothing is installed.
+func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, src, wantSum, who string, wait time.Duration) (rec UpdateRecord, err error) {
+	// Each its own file: another update may be arriving.
+	f, err := os.CreateTemp(filepath.Dir(exe), filepath.Base(exe)+".new-*")
 	if err != nil {
-		return UpdateRecord{}, err
+		return rec, err
 	}
+	next := f.Name()
+	defer func() { _ = os.Remove(next) }() // it is gone when all went well
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, 512<<20))
+	if err == nil {
+		err = f.Chmod(0o755)
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(next)
-		return UpdateRecord{}, err
+		return rec, err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if wantSum != "" && wantSum != sum {
-		os.Remove(next)
-		return UpdateRecord{}, errf(400, "checksum", "", "sha256 is %s, expected %s", sum, wantSum)
+		return rec, errf(400, "checksum", "", "sha256 is %s, expected %s", sum, wantSum)
 	}
 	if n < 1<<20 {
-		os.Remove(next)
-		return UpdateRecord{}, errf(400, "invalid", "", "the file is %d bytes, too small to be a passifyd binary", n)
+		return rec, errf(400, "invalid", "", "the file is %d bytes, too small to be a passifyd binary", n)
 	}
 	// The new binary must run and say which version it is.
-	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(vctx, next, "--version").Output()
-	ver := strings.TrimSpace(string(out))
+	ver, err := swapbin.Version(ctx, next)
 	if err != nil || ver == "" {
-		os.Remove(next)
-		return UpdateRecord{}, errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
+		return rec, errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
+	}
+
+	s.installMu.Lock()
+	defer s.installMu.Unlock()
+	if s.installed != "" {
+		return rec, errf(409, "restarting", "", "Passify is restarting for the update to %s", s.installed)
+	}
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := s.runner.Close(wctx); err != nil {
+		return rec, errf(409, "busy", "wait for them to finish and update again", "not installed: %s, begun while the update arrived", err)
+	}
+	was, _ := s.st.Setting(ctx, keyUpdate)
+	defer func() {
+		if err != nil {
+			s.runner.Reopen()
+		}
+	}()
+	// Written down first: a version that can't be recorded isn't installed.
+	rec = UpdateRecord{From: s.version, To: ver, Actor: who, Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
+	b, _ := json.Marshal(rec)
+	if err := s.st.SetSetting(ctx, keyUpdate, b); err != nil {
+		return UpdateRecord{}, fmt.Errorf("not installed: %w", err)
 	}
 	// .pending marks the new binary as unproven until it boots (FinishUpdate
 	// removes it). passify-rollback.service only restores .prev while it exists.
-	if err := swapbin.Swap(exe, ver+"\n"); err != nil {
-		os.Remove(next)
+	if err = os.Rename(next, exe+".new"); err == nil {
+		err = swapbin.Swap(exe, ver+"\n")
+	}
+	if err != nil {
+		_ = os.Remove(exe + ".new")
+		if len(was) == 0 {
+			was = []byte("{}")
+		}
+		_ = s.st.SetSetting(context.WithoutCancel(ctx), keyUpdate, was)
 		return UpdateRecord{}, err
 	}
-	rec := UpdateRecord{From: s.version, To: ver, Actor: who, Source: src, SHA256: sum, State: "restarting", At: time.Now().UTC()}
-	b, _ := json.Marshal(rec)
-	if err := s.st.SetSetting(ctx, keyUpdate, b); err != nil {
-		return UpdateRecord{}, err
-	}
+	s.installed = ver
 	s.log.Info("update installed, restarting", "from", s.version, "to", ver, "by", rec.Actor)
 	return rec, nil
 }

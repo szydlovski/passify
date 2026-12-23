@@ -4,6 +4,11 @@
 - A stack with a domain lost its connections for a moment, and answered 502, whenever any service was deployed. Passify took its containers off their network and put them back each time, because Docker's list doesn't say which names a container answers to. It asks the container now, and only once.
 - When Passify was stopped at a bad moment (a crash, a power cut), a version that had never become healthy could go live at its next start, and the site answered 502. Passify now notes which container serves, and goes back to that one.
 - Services whose deploy, start, stop or restart was cut off are put right when Passify starts: containers that never served go, a database that was stopped for its new version starts again, and a start or a stop is finished. That includes stacks, and services that were on their way to another server. It shows as "clean up" in the service's activity, and is tried a few times when it fails. A deploy started meanwhile waits for it.
+- A service with data could stay down when Passify was stopped, or a deploy was cancelled, just while Docker was still ending the old container. Passify now waits for that end and starts the container again.
+- An update no longer cuts off a deploy that began while it was downloading: it waits for it, or isn't installed. No operation starts between the swap and the restart.
+- Updates of Passify and of agents failed now and then with "text file busy". They run now, so a second server follows at once. Agents still on 1.6.4 can meet it one last time; they try again within the hour.
+- Two updates at the same moment can't mix: the first one that is complete is installed, the other is told.
+- An update that can't be recorded, on a full disk for example, isn't installed.
 - A stack's container that had lost its network because of such a stop stayed off it, and the site was down until the next deploy. It gets its network back.
 - When a start fails its health check, the site no longer answers 503 while the container runs: Passify shows it as running, and says that it isn't healthy.
 - A restart of Passify made the proxy load its routes twice, which could cost a visitor a connection. It loads them once now, and not at all when nothing changed.
