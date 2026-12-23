@@ -620,9 +620,10 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			Name       string         `json:"name"`
 		} `json:"volumes"`
 		Networks map[string]struct {
-			Driver   string `json:"driver"`
-			External any    `json:"external"`
-			Name     string `json:"name"`
+			Driver     string         `json:"driver"`
+			DriverOpts map[string]any `json:"driver_opts"`
+			External   any            `json:"external"`
+			Name       string         `json:"name"`
 		} `json:"networks"`
 		Secrets map[string]fileRef `json:"secrets"`
 		Configs map[string]fileRef `json:"configs"`
@@ -730,14 +731,13 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 	}
 	for _, k := range sortedKeys(doc.Networks) {
 		n := doc.Networks[k]
-		if k == "default" && own(k, n.Name) && !external(n.External) {
-			continue
-		}
 		switch {
 		case external(n.External) || !own(k, n.Name):
 			out = append(out, "network "+k+": "+cmp.Or(n.Name, k)+" belongs to someone else")
 		case n.Driver != "" && n.Driver != "bridge":
 			out = append(out, "network "+k+": driver "+n.Driver)
+		case n.DriverOpts["com.docker.network.bridge.name"] != nil:
+			out = append(out, "network "+k+": a bridge by name (can be one of the server's own)")
 		}
 	}
 	for _, kind := range []struct {

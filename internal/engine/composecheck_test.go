@@ -114,6 +114,30 @@ networks:
   n:
     name: passify-postgres
 `, "network n"},
+		"a network on the server's own card": {`services:
+  a:
+    image: alpine
+    networks: [n]
+networks:
+  n:
+    driver: macvlan
+    driver_opts: {parent: eth0}
+`, "network n: driver macvlan"},
+		"the default network on the server's own card": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    driver: ipvlan
+    driver_opts: {parent: eth0}
+`, "network default: driver ipvlan"},
+		"a network on a bridge of the server": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    driver_opts: {com.docker.network.bridge.name: br0}
+`, "network default: a bridge by name"},
 		"build context outside the checkout": {`services:
   a:
     build: {context: ` + outside + `}
@@ -185,6 +209,7 @@ func TestComposeCheckSafeFiles(t *testing.T) {
 volumes:
   data: {}
 networks:
+  default: {driver: bridge}
   back: {}
 secrets:
   s:
