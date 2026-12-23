@@ -37,6 +37,12 @@
 - An upgrade that can't record its end, on a full disk for example, goes back to
   the old version. A move out of a stack that was cut off at any point finishes.
 
+**Changed**
+
+- A database whose environment follows a `passify.json` can't be upgraded, or go
+  back to old data, until the file is unlinked. Before, the unchanged file was
+  refused from then on.
+
 **Decisions**
 
 - The database is unavailable while its data is copied, so nothing written

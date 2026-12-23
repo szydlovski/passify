@@ -18,6 +18,9 @@ Or from the command line:
 passify db upgrade acme.production.db 18
 ```
 
+In an environment that follows a `passify.json`, unlink the file first, upgrade
+the database, set the new version in the file, and link it again.
+
 ## What happens
 
 1. **Check**, while the database still runs: the new version starts on an

@@ -55,6 +55,10 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) error {
 		return errf(409, "referenced", "change those references first, or rename after removing them",
 			"%s still use ${{%s.…}}: %s", plural(len(users), "service"), v.Name, strings.Join(users, ", "))
 	}
+	if busy := s.runner.Busy(v.ID); busy != "" {
+		op, _ := s.st.Op(ctx, busy)
+		return &ops.BusyError{Op: op}
+	}
 	old := v.Name
 	if err := s.st.RenameService(ctx, v.ID, name); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -70,7 +74,10 @@ func (s *Server) renameService(w http.ResponseWriter, r *http.Request) error {
 	if v.DeployedRevision > 0 {
 		op, err := s.redeploySame(ctx, v, renameOpPrefix+old, actor(r), r.Header.Get("Idempotency-Key"),
 			fmt.Sprintf("renamed %s → %s; redeploying r%d under the new name", old, v.Name, v.DeployedRevision))
-		if err != nil {
+		if err != nil { // something else came first: nothing has changed then
+			if back := s.st.RenameService(context.WithoutCancel(ctx), v.ID, old); back != nil {
+				s.log.Warn("undo a rename", "service", target(v), "err", back)
+			}
 			return err
 		}
 		out["operation"] = op

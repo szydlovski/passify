@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, type Plan, type Service, type Spec } from "../../api";
 import { describeError, Dialog, useToast } from "../../ui";
-import { ChangeList } from "../../changes";
+import { ChangeList, PlanWarning } from "../../changes";
 
 export function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
   s: Service; spec: Spec; baseRev: number; onClose: () => void; onSaved: (s: Service) => void;
@@ -55,7 +55,7 @@ export function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
       {plan && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ fontSize: 14 }}>{plan.summary}</div>
-          {plan.warnings?.map((w) => <div key={w} className="notice" style={{ fontSize: 13, display: "block", padding: "10px 14px" }}><b>{/Cloudflare|DNS zone/.test(w) ? "Domain won't reach this server." : "Data stays behind."}</b> {w}</div>)}
+          {plan.warnings?.map((w) => <PlanWarning key={w} text={w} />)}
           {plan.changes.length > 0 && <ChangeList changes={plan.changes} />}
           <div className="muted" style={{ fontSize: 12 }}>
             {effect === "routes" ? (s.kind === "static" ? "Only routing changes: the same build keeps serving." : "Only routing changes: containers keep running.") :

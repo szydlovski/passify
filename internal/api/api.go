@@ -1527,6 +1527,16 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	old.KeepAccess(v.Spec)
+	// A rollback changes the version, not the place: on another server the
+	// service would start without its data, or on an old copy of it.
+	old.Server = v.Spec.Server
+	if v.DeployedRevision > 0 {
+		now, err := s.st.Spec(r.Context(), v.ID, v.DeployedRevision)
+		if err != nil {
+			return err
+		}
+		old.Server = now.Server
+	}
 	if err := s.dataSwitch(r.Context(), &v, old); err != nil {
 		return err
 	}
@@ -1669,6 +1679,7 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor(r), IdemKey: r.Header.Get("Idempotency-Key"),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
+		s.endJobs(ctx, v.ID)
 		if err := s.eng.Remove(ctx, rep, v, v.Spec, purge, force); err != nil {
 			return err
 		}
