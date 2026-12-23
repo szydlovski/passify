@@ -42,7 +42,7 @@ var cases = []kase{
 	{"second-server", "lose the second server for a while (--lost) during deploys to it", 2, []string{appImage}, lostServer, 0},
 	{"docker", "make Docker hang for half a minute, and cut the power during deploys", 1, []string{appImage, dbImage}, dockerGone, 0},
 	{"disk", "fill the disk Passify's data is on", 1, []string{appImage}, diskFull, 0},
-	{"disk-deploy", "fill the server's whole disk around deploys of an app, a database and a site", 1, []string{appImage, dbImage}, fullDeploy, 4000},
+	{"disk-deploy", "fill the server's whole disk around deploys of an app, a database, a stack and a site", 1, []string{appImage, dbImage}, fullDeploy, 4000},
 	{"disk-backup", "fill the server's whole disk around backups of an app, a database and Passify itself", 1, []string{appImage, dbImage, "alpine:3"}, fullBackup, 4000},
 	{"disk-upgrade", "fill the server's whole disk around database upgrades", 1, []string{appImage, dbImage, newDBImage, "alpine:3"}, fullUpgrade, 4000},
 	{"disk-ship", "fill either server's disk while a site is sent to the second one", 2, []string{appImage}, fullShip, 9000},

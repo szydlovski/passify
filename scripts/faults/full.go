@@ -196,6 +196,14 @@ func fullDeploy(l *lab) error {
 	if out, err := l.psql(db, "create table t(v text); insert into t values ('kept')"); err != nil {
 		return fmt.Errorf("%w %s", err, out)
 	}
+	stack, err := l.create("stack", map[string]any{"kind": "compose", "compose": map[string]any{"inline": `services:
+  front:
+    image: nginx:alpine
+    command: ["sh", "-c", "echo stack. > /usr/share/nginx/html/index.html; exec nginx -g 'daemon off;'"]
+`}, "domains": []map[string]any{{"host": "stack.faults.test", "port": 80, "target": "front", "https": false}}})
+	if err != nil {
+		return err
+	}
 	was, next := "site-0.", "site-0."
 	st, err := l.addSite("site", "main", was, 20)
 	if err != nil {
@@ -204,6 +212,7 @@ func fullDeploy(l *lab) error {
 	up := func(when string, limit time.Duration) {
 		l.serves(when+" (app)", near, limit, l.says("web.faults.test", "here."))
 		l.serves(when+" (database)", db, limit, l.holds(db))
+		l.serves(when+" (stack)", stack, limit, l.says("stack.faults.test", "stack."))
 		l.serves(when+" (site)", st, limit, l.says("site.faults.test", was, next))
 	}
 	up("before", 20*time.Second)
@@ -222,7 +231,7 @@ func fullDeploy(l *lab) error {
 				l.problem("%s: GET %s: %v", when, p, err)
 			}
 		}
-		for _, s := range []struct{ name, id string }{{"app", near}, {"database", db}} {
+		for _, s := range []struct{ name, id string }{{"app", near}, {"database", db}, {"stack", stack}} {
 			_, err := l.try(l.deployOp(s.id), 3*time.Minute)
 			l.failed("a deploy of the "+s.name+" "+when, err)
 			up(when+", after a deploy of the "+s.name, 20*time.Second)
@@ -240,7 +249,7 @@ func fullDeploy(l *lab) error {
 		when = "space again after " + when[5:]
 		up(when, 60*time.Second)
 		l.settled(when)
-		for _, id := range []string{near, db} {
+		for _, id := range []string{near, db, stack} {
 			if err := within(20*time.Second, func() error { return l.Deploy(id) }); err != nil {
 				l.problem("%s: the next deploy fails: %v", when, err)
 			}
