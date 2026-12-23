@@ -79,7 +79,7 @@ func TestAppearance(t *testing.T) {
 	// The page comes with the look in it.
 	rec = do("GET", "/projects", "", false)
 	page := rec.Body.String()
-	for _, want := range []string{`data-theme="paper"`, `--accent:#e0663c;--d:0.9;--r:0`, `<title>Client &lt;Ops&gt;</title>`,
+	for _, want := range []string{`data-theme="paper"`, `--accent:#e0663c;--boot-bg:#f6f6f3;--d:0.9;--r:0`, `<title>Client &lt;Ops&gt;</title>`,
 		`content="light"`, `id="passify-appearance"`, `\u003cOps\u003e`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index lacks %q", want)

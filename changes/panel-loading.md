@@ -13,6 +13,8 @@
 
 **Changed**
 
+- A first visit on a slow connection shows the loading screen at once and takes
+  about a third of the time: the panel's files are sent compressed.
 - The overview no longer says "All good" before it knows, and a project that
   failed to load is no longer called "not found".
 - A setting changed by someone else, an agent or a rollback no longer shows as

@@ -14,6 +14,11 @@
 - `passify update` prints what changes before it installs.
 - The screen shown while Passify restarts has the notes to read meanwhile.
 
+**Fixed**
+
+- After `passify login` the browser could show a connection error although the
+  sign-in had worked.
+
 **Decisions**
 
 - Someone who never opened the panel after an update isn't shown its notes once
@@ -26,7 +31,9 @@
 
 **For the release**
 
-- `CHANGELOG.md` needs a `## 2.0.0 (date)` section, or the release stops before
-  it builds. 1.6.4 shows only its first 4,000 characters, so keep it shorter.
+- `CHANGELOG.md` has a draft for 2.0.0. Put the date in place of "draft" when it
+  is final: until then the release stops before it builds. 1.6.4 shows only its first 4,000 characters, so keep it shorter.
+- The pages in `docs/next/` move into the documentation first: the notes point to
+  "Try your NAS".
 - `scripts/panel-check/update.mjs` updates a real local Passify from a stand-in
   for GitHub and checks the notes on the way.

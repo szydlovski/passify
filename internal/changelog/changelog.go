@@ -19,12 +19,14 @@ type Section struct {
 var heading = regexp.MustCompile(`^##\s+v?(\d+\.\d+\.\d+)(?:\s+\((\d{4}-\d{2}-\d{2})\))?\s*$`)
 
 // Parse returns the file's sections in the order they are written. Text
-// before the first section is left out.
+// before the first section is left out, and so is a section that isn't a
+// version yet: "## 2.0.0 (draft)".
 func Parse(md string) []Section {
 	out := []Section{}
 	var body []string
+	open := false
 	end := func() {
-		if len(out) > 0 {
+		if open {
 			out[len(out)-1].Notes = strings.TrimSpace(strings.Join(body, "\n"))
 		}
 		body = nil
@@ -33,7 +35,13 @@ func Parse(md string) []Section {
 		line = strings.TrimSuffix(line, "\n")
 		if m := heading.FindStringSubmatch(line); m != nil {
 			end()
+			open = true
 			out = append(out, Section{Version: m[1], Date: m[2]})
+			continue
+		}
+		if strings.HasPrefix(line, "## ") { // not a version yet, such as a draft
+			end()
+			open = false
 			continue
 		}
 		body = append(body, line)
