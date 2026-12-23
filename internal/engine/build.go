@@ -82,7 +82,7 @@ func (e *Engine) fetchSource(ctx context.Context, rep *ops.Reporter, s store.Ser
 	rep.Logf("at %s %s", sha[:12], msg)
 	// Deploying what already runs asks for a new build, for example of a site
 	// that reads its texts from elsewhere: there the checkout stays unlike the
-	// last one, so only the packages come from the cache.
+	// last one, so what was built from the whole folder is built again.
 	if s.Revision != s.DeployedRevision || !strings.Contains(s.LiveImage, sha[:12]) {
 		settleCheckout(ctx, dir)
 	}

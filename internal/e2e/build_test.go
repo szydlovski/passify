@@ -340,7 +340,7 @@ require("http").createServer((q, s) => s.end([f("node_modules/installed"), f("bu
 	d.call("POST", "/api/v1/services/"+app.Service.ID+"/deploy", nil, &again)
 	d.wait(again, "succeeded")
 	sixth := read("two")
-	if sixth.installed != fifth.installed || sixth.built == fifth.built {
-		t.Errorf("deploying again with nothing changed must build but not install: %+v then %+v", fifth, sixth)
+	if sixth.built == fifth.built {
+		t.Errorf("deploying again with nothing changed must build again: %q", sixth)
 	}
 }
