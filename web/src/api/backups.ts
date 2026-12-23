@@ -1,0 +1,59 @@
+import { call } from "./client";
+import type { Operation } from "./services";
+
+export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; accessKeyId: string; secretAccessKey?: string }
+export type BackupKind = "system" | "apps";
+
+export interface BackupItem {
+  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "sqlite" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
+  size: number; verified: boolean; uploaded: boolean; error?: string;
+}
+
+export interface BackupRun {
+  id: string; kind: BackupKind; trigger: string; state: "running" | "succeeded" | "failed"; startedAt: string; finishedAt?: string;
+  items: BackupItem[]; error?: string; offsite: boolean; local: boolean;
+}
+
+export type S3View = Omit<S3Config, "secretAccessKey"> & { hasSecret: boolean };
+export interface BackupDestination { local: boolean; keepLocal: number; keepDays: number; storage?: { id: string; name: string } }
+export type StorageInput = S3Config & { name: string };
+export type StorageLocation = S3View & { id: string; name: string; usedBy: BackupKind[] };
+export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[]; sqlite?: string[] }
+
+export interface Backups {
+  system: BackupDestination & { enabled: boolean; hour: number; running?: string; runs: BackupRun[]; warning?: string };
+  apps: BackupDestination & {
+    services: { serviceId: string; service: string; kind: string; databases: string[]; volumes: string[]; policy?: BackupPolicy }[];
+    running?: string; runs: BackupRun[]; warning?: string;
+  };
+}
+
+export type DrillConfig = { enabled: boolean; weekday: number; hour: number };
+
+export type DrillCheck = {
+  kind: string; backup: string; file: string; service?: string; source?: string; state: "passed" | "failed" | "skipped";
+  result?: string; seconds: number; error?: string; backedUpAt: string;
+};
+
+export type Drill = { id: string; trigger: string; state: "running" | "passed" | "failed" | "empty"; startedAt: string; finishedAt?: string; checks: DrillCheck[]; error?: string };
+export type Drills = { config: DrillConfig; drills: Drill[]; running?: string; gate: { ok: boolean; why?: string } };
+
+export const backupsApi = {
+  backups: () => call<Backups>("GET", "/backups"),
+  setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/system", body),
+  setAppBackups: (body: { local: boolean; keepLocal: number; keepDays: number; storage: string }) => call<Backups>("PUT", "/backups/apps", body),
+  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[]; sqlite: string[] }) =>
+    call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
+  storage: () => call<{ locations: StorageLocation[] }>("GET", "/storage"),
+  saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),
+  testStorage: (body: StorageInput & { id?: string }) => call<{ ok: boolean }>("POST", "/storage/test", body),
+  deleteStorage: (id: string) => call<void>("DELETE", `/storage/${id}`),
+  sqliteFiles: (service: string) => call<{ files: { name: string; size: number }[] }>("GET", `/backups/apps/services/${encodeURIComponent(service)}/sqlite`),
+  runBackup: (kind: BackupKind, services?: string[]) => call<BackupRun>("POST", "/backups/run", { kind, services }),
+  backupKey: () => call<{ backupKey: string }>("GET", "/backups/key"),
+  restoreBackup: (body: { run: string; file: string; service: string; database?: string; newDatabase?: boolean; volume?: string }) =>
+    call<Operation>("POST", "/backups/restore", body, true),
+  drills: () => call<Drills>("GET", "/backups/drills"),
+  setDrills: (c: DrillConfig) => call<Drills>("PUT", "/backups/drills", c),
+  runDrill: () => call<Drill>("POST", "/backups/drills/run"),
+};
