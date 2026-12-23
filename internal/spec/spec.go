@@ -626,16 +626,26 @@ func (s *Service) Normalize(name string) {
 	}
 }
 
+// BackupPart joins the name of a service (or of what is in one) and of the
+// part that is backed up into a file name that no other pair has: "a-b" and
+// "c" must not end up as "a" and "b-c" do. "~" can't be in a service's name.
+func BackupPart(owner, part string) string {
+	if strings.Contains(part, "-") {
+		return owner + "~" + part
+	}
+	return owner + "-" + part
+}
+
 // Dump is how one database of the server is backed up: the backup item
 // kind and its file name. The prefix says which family can restore it.
 func (d *DB) Dump(target, db string) (kind, name string) {
 	switch d.Engine {
 	case EngineMySQL, EngineMariaDB:
-		return d.Engine, "my-" + target + "-" + db + ".sql.pfyb"
+		return d.Engine, "my-" + BackupPart(target, db) + ".sql.pfyb"
 	case EngineMongo:
-		return EngineMongo, "mg-" + target + "-" + db + ".archive.gz.pfyb"
+		return EngineMongo, "mg-" + BackupPart(target, db) + ".archive.gz.pfyb"
 	}
-	return EnginePostgres, "pg-" + target + "-" + db + ".dump.pfyb"
+	return EnginePostgres, "pg-" + BackupPart(target, db) + ".dump.pfyb"
 }
 
 // DumpFamily names the engines that can restore a dump file, by its

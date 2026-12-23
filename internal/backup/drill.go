@@ -249,8 +249,8 @@ type drillTarget struct {
 // belong to services that are gone or no longer backed up.
 const drillsCover = 35 * 24 * time.Hour
 
-// targets picks the newest good copy of every file, by its name, that is
-// still somewhere.
+// targets picks the newest good copy of everything that is backed up, if it
+// is still somewhere.
 func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
 	var out []drillTarget
 	for _, k := range []Kind{System, Apps} {
@@ -264,10 +264,10 @@ func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
 				continue
 			}
 			for _, it := range r.Items {
-				if !it.good() || seen[it.Name] || !it.Local && !it.stored() {
+				if !it.good() || seen[it.series()] || !it.Local && !it.stored() {
 					continue
 				}
-				seen[it.Name] = true
+				seen[it.series()] = true
 				out = append(out, drillTarget{k, r, it})
 			}
 		}

@@ -19,27 +19,17 @@ type SQLiteFile struct {
 	Size int64  `json:"size"`
 }
 
-// onVolume picks the engine and Docker CLI environment of the server vol
-// is on, with the helper image there.
-func (e *Engine) onVolume(ctx context.Context, vol string) (context.Context, error) {
-	x := e
-	if id := e.volumeOwner(ctx, vol); id != "" {
-		var err error
-		if x, ctx, err = e.atCLI(ctx, id); err != nil {
-			return nil, err
-		}
-	}
-	return ctx, x.volumeHelper(ctx)
-}
-
 // findSQLite prints "<size> <path>" of the files that are SQLite databases
 // by their first bytes, among those named like one.
 const findSQLite = `cd /v && find . -xdev -maxdepth 6 -type f \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' -o -iname '*.db3' -o -iname '*.sqlitedb' \) | head -n 500 |
 while IFS= read -r f; do [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ] && echo "$(stat -c %s "$f") ${f#./}"; done; true`
 
 // FindSQLite lists the SQLite databases in a Docker volume.
-func (e *Engine) FindSQLite(ctx context.Context, vol string) ([]SQLiteFile, error) {
-	ctx, err := e.onVolume(ctx, vol)
+func (e *Engine) FindSQLite(ctx context.Context, serviceID, vol string) ([]SQLiteFile, error) {
+	ctx, err := e.onVolume(ctx, serviceID, vol)
+	if errors.Is(err, errNoVolume) {
+		return []SQLiteFile{}, nil // not deployed yet
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -62,8 +52,8 @@ func (e *Engine) FindSQLite(ctx context.Context, vol string) ([]SQLiteFile, erro
 // shared memory only work on the app's own server, so this program is sent
 // there and runs in a container with the volume. The mount is writable
 // because readers take locks too; the database is opened read-only.
-func (e *Engine) DumpSQLite(ctx context.Context, vol, path string, w io.Writer) error {
-	ctx, err := e.onVolume(ctx, vol)
+func (e *Engine) DumpSQLite(ctx context.Context, serviceID, vol, path string, w io.Writer) error {
+	ctx, err := e.onVolume(ctx, serviceID, vol)
 	if err != nil {
 		return err
 	}
@@ -110,8 +100,8 @@ mv "$t" "$f"`
 // RestoreSQLite replaces one SQLite database in a Docker volume with the
 // gzipped copy in r; the volume's other files stay. Nothing may be using
 // the volume.
-func (e *Engine) RestoreSQLite(ctx context.Context, vol, path string, r io.Reader) error {
-	ctx, err := e.onVolume(ctx, vol)
+func (e *Engine) RestoreSQLite(ctx context.Context, serviceID, vol, path string, r io.Reader) error {
+	ctx, err := e.onVolume(ctx, serviceID, vol)
 	if err != nil {
 		return err
 	}
