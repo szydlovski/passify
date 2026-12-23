@@ -1044,6 +1044,7 @@ func (m *Manager) Loop(ctx context.Context) {
 		}
 	}
 	m.cutShort = nil
+	var unused time.Time // when pruneUnused last ran
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -1053,6 +1054,10 @@ func (m *Manager) Loop(ctx context.Context) {
 		case now := <-t.C:
 			m.startDue(ctx, now)
 			m.retryDue(ctx, now)
+			if now.Sub(unused) >= 24*time.Hour {
+				unused = now
+				go m.pruneUnused(ctx)
+			}
 			if m.drillDue(ctx, now) {
 				if _, err := m.StartDrill("schedule"); err != nil && !errors.Is(err, ErrDrillBusy) {
 					m.log.Error("scheduled restore drill", "err", err)

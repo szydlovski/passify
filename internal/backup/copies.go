@@ -596,6 +596,69 @@ func (m *Manager) RetryCopies(ctx context.Context, id string) error {
 	return nil
 }
 
+// pruneUnused applies the retention of locations that no backup goes to any
+// more: elsewhere that happens after each sending. A location that a paused
+// backup names is left alone.
+func (m *Manager) pruneUnused(ctx context.Context) {
+	_, err := m.DropGone(ctx)
+	if err != nil {
+		m.log.Error("backup settings", "err", err)
+		return
+	}
+	ls, err := m.Locations(ctx)
+	if err != nil {
+		m.log.Error("backup storage", "err", err)
+		return
+	}
+	for _, l := range ls {
+		if err := m.pruneIfUnused(ctx, l); err != nil {
+			m.log.Warn("backup retention", "storage", l.Name, "err", err)
+		}
+	}
+}
+
+func (m *Manager) pruneIfUnused(ctx context.Context, l Location) error {
+	wctx, cancel := context.WithTimeout(ctx, m.checkWait)
+	unlock, err := m.lockTarget(wctx, l.ID)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	rule, err := m.rulesFor(ctx, l.ID)
+	if err != nil || !rule.leftOver() {
+		return err
+	}
+	t, err := m.open(l)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	return m.pruneTarget(ctx, t, l, rule)
+}
+
+// leftOver reports whether there is a rule for this location, but no backup
+// that goes there.
+func (r rules) leftOver() bool {
+	if r.system != nil {
+		return false
+	}
+	for _, p := range r.apps.Policies {
+		if findTarget(r.apps.TargetsOf(p.ServiceID), r.id) != nil {
+			return false
+		}
+	}
+	if findTarget(r.apps.Targets, r.id) != nil {
+		return true
+	}
+	for _, ts := range r.apps.Retired {
+		if findTarget(ts, r.id) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // pruneTarget applies the retention of a location to what is really there.
 func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule rules) error {
 	objs, err := t.List(ctx)

@@ -38,6 +38,8 @@
 - A file that a place refuses no longer holds up the files after it.
 - Copies of a service with keep rules of its own keep them when the service or
   its backup job is removed, or when it goes back to the usual places.
+- Those rules, and the usual ones, also apply in a place no backup goes to any
+  more: once a day, copies that are due leave and the newest three stay.
 - An adopted database of a compose stack that can't be found fails the backup and
   sends the alert, unless the stack is stopped.
 - A restore also checks files made by 1.6.4, and copies it has no room to keep:
