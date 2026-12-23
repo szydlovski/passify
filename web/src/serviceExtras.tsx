@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CronJob, type PortSpec, type Service, type Spec } from "./api";
 import { ActionButton, ago, describeError, Empty, Help, Icon, LogView, OpState, useToast } from "./ui";
+import { copyText } from "./clipboard";
 
 // ---------- cron jobs ----------
 
@@ -257,7 +258,7 @@ export function BucketConnection({ s }: { s: Service }) {
   if (!b) return null;
   const api3900 = (s.spec?.domains ?? []).find((d) => d.port === 3900);
   const web = (s.spec?.domains ?? []).find((d) => d.port === 3902);
-  const copy = (t: string) => navigator.clipboard.writeText(t).then(() => toast({ title: "Copied" })).catch((e) => toast({ ...describeError(e), bad: true }));
+  const copy = (t: string) => copyText(t).then(() => toast({ title: "Copied" })).catch((e) => toast({ ...describeError(e), bad: true }));
   const rows: [string, string, string, boolean?][] = [
     ["Endpoint (inside the environment)", `http://${b.shared ? "shared-storage.internal" : s.name}:3900`, `\${{${s.name}.endpoint}}`],
     ["Bucket", b.name ?? s.name, `\${{${s.name}.bucket}}`],

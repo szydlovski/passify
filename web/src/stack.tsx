@@ -6,6 +6,7 @@ import { ChangeList } from "./changes";
 import { RepoPicker } from "./repoPicker";
 import { ago, describeError, Dialog, Icon, Sheet, useToast } from "./ui";
 import { useProject } from "./queries";
+import { copyText } from "./clipboard";
 
 // The stack file (passify.json): an environment can follow one in a
 // repository. These pieces show the link, review and apply the file,
@@ -240,7 +241,7 @@ function ExportSheet({ project, env, onClose }: { project: string; env: string; 
   return (
     <Sheet wide title="passify.json" onClose={onClose}
       footer={<>
-        <button type="button" className="btn" disabled={!text} onClick={() => { navigator.clipboard.writeText(text); toast({ title: "Copied" }); }}>Copy</button>
+        <button type="button" className="btn" disabled={!text} onClick={() => { copyText(text).then(() => toast({ title: "Copied" })); }}>Copy</button>
         <button type="button" className="btn primary ro-keep" disabled={!text} onClick={() => download("passify.json", text)}>Download</button>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>

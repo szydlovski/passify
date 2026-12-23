@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon, useToast } from "./ui";
+import { copyText } from "./clipboard";
 
 // parseEnv reads KEY=value lines, ignoring blanks and # comments.
 export function parseEnv(text: string): Record<string, string> {
@@ -105,7 +106,7 @@ export function EnvEditor({ value, onChange, disabled, note }: {
         <span style={{ flex: 1 }} />
         <span className="muted" style={{ fontSize: 12 }}>{count} variable{count === 1 ? "" : "s"} · stored encrypted</span>
         {count > 0 && (
-          <button type="button" className="btn sm" onClick={() => navigator.clipboard.writeText(toDotenv(value)).then(() => toast({ title: "Copied as .env" }))}>
+          <button type="button" className="btn sm" onClick={() => copyText(toDotenv(value)).then(() => toast({ title: "Copied as .env" }))}>
             Copy .env
           </button>
         )}

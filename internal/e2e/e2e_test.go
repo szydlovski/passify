@@ -192,11 +192,15 @@ func start(t *testing.T) *daemon {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
-		// Whatever the test left: its services' containers, the proxy,
-		// the networks and volumes it made.
-		ids, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+engine.LabelProject+"=e2e").Output()
+		// Whatever the test left: its services' containers and volumes, the
+		// proxy, the networks. Every container of this harness is "e2e-…".
+		ids, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+engine.LabelProject, "--filter", "name=^e2e-").Output()
 		for _, id := range strings.Fields(string(ids)) {
+			vols, _ := exec.Command("docker", "inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", id).Output()
 			_ = exec.Command("docker", "rm", "-f", id).Run()
+			for _, v := range strings.Fields(string(vols)) {
+				_ = exec.Command("docker", "volume", "rm", "-f", v).Run()
+			}
 		}
 		_ = exec.Command("docker", "rm", "-f", engine.CaddyName).Run()
 		_ = exec.Command("docker", "volume", "rm", "-f", "passify_caddy_data", "passify_caddy_config").Run()

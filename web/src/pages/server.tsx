@@ -6,6 +6,7 @@ import { ago, Crumbs, describeError, Dialog, Empty, Help, Sheet, useConfirm, use
 import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
 import { Skel, SkelCard, Waiting } from "../loading";
+import { copyText } from "../clipboard";
 
 export function ServerPage() {
   const { id } = useParams();
@@ -191,7 +192,7 @@ function AddServer({ onClose }: { onClose: () => void }) {
             The token is shown only now.
           </div>
           <pre className="diff code" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{install}</pre>
-          <button type="button" className="btn sm" onClick={() => { navigator.clipboard.writeText(install); toast({ title: "Copied" }); }}>Copy install command</button>
+          <button type="button" className="btn sm" onClick={() => { copyText(install).then(() => toast({ title: "Copied" })); }}>Copy install command</button>
           <div className="muted" style={{ fontSize: 13 }}>
             Or, with <span className="mono">passifyd</span> already there: <span className="mono" style={{ wordBreak: "break-all" }}>{cmd}</span>
           </div>

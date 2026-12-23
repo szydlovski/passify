@@ -9,6 +9,7 @@ import { api, ref, type Service } from "./api";
 import { EnvEditor } from "./envEditor";
 import { Icon, useConfirm, useToast } from "./ui";
 import { Waiting } from "./loading";
+import { copyText } from "./clipboard";
 
 export function SharedVariables({ project, env, services }: { project: string; env: string; services: Service[] }) {
   const qc = useQueryClient();
@@ -119,7 +120,7 @@ function ReferenceGuide({ services }: { services: Service[] }) {
   }
   if (!rows.length) return null;
   const copy = (r: string) => {
-    navigator.clipboard.writeText(`\${{${r}}}`);
+    void copyText(`\${{${r}}}`);
     toast({ title: "Copied", body: `\${{${r}}}` });
   };
   return (

@@ -9,6 +9,7 @@ import { bytes } from "../metrics";
 import { ago, Crumbs, describeError, Dialog, Help, Icon, useToast } from "../ui";
 import { StorageCard } from "../storage";
 import { SkelRows, Waiting } from "../loading";
+import { copyText } from "../clipboard";
 
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
@@ -590,7 +591,7 @@ function KeyCard() {
       {key ? (
         <div className="row" style={{ gap: 8 }}>
           <input className="input mono" readOnly value={key} style={{ flex: 1 }} onFocus={(e) => e.target.select()} />
-          <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(key).then(() => toast({ title: "Backup key copied" }))}>
+          <button type="button" className="btn" onClick={() => copyText(key).then(() => toast({ title: "Backup key copied" }))}>
             <Icon name="copy" size={14} /> Copy
           </button>
         </div>

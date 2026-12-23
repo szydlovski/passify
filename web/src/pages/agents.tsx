@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ConnectedApp } from "../api";
 import { ago, Crumbs, Help, useConfirm, useToast } from "../ui";
 import { Waiting } from "../loading";
+import { copyText } from "../clipboard";
 
 // Agents: where assistants connect (MCP over HTTP with OAuth) and the apps
 // that already did.
@@ -12,7 +13,7 @@ export function Agents({ embedded }: { embedded?: boolean } = {}) {
   const ask = useConfirm();
   const url = q.data?.mcpUrl ?? location.origin + "/mcp";
   const origin = url.replace(/\/mcp$/, "");
-  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }));
+  const copy = (text: string) => copyText(text).then(() => toast({ title: "Copied" }));
 
   const disconnect = (a: ConnectedApp) => ask({
     title: `Disconnect ${a.name}?`, danger: true, confirmLabel: "Disconnect", busyLabel: "Disconnecting",
