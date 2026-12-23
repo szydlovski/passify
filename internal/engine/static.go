@@ -398,7 +398,7 @@ func dropStackFiles(root string) {
 
 // extractDir copies a directory out of an image into dst.
 func (e *Engine) extractDir(ctx context.Context, image, src, dst string) error {
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := e.create(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{Image: image, Entrypoint: []string{"/nonexistent"}, Labels: map[string]string{LabelManaged: "true"}},
 	})
 	if err != nil {

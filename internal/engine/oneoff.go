@@ -45,7 +45,7 @@ func (e *Engine) oneOff(ctx context.Context, rep *ops.Reporter, s store.Service,
 	for _, n := range sp.Networks {
 		nets[n] = &network.EndpointSettings{} // no aliases: it doesn't serve
 	}
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := e.create(ctx, client.ContainerCreateOptions{
 		Name: name, Config: cfg, HostConfig: hc,
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: nets},
 	})

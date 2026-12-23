@@ -422,7 +422,7 @@ func (e *Engine) createContainer(ctx context.Context, rep *ops.Reporter, s store
 	}
 	// From here on the container may exist, also when Docker's answer doesn't
 	// arrive: the caller removes it by its name.
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := e.create(ctx, client.ContainerCreateOptions{
 		Name:             name,
 		Config:           cfg,
 		HostConfig:       hc,
@@ -445,6 +445,26 @@ func (e *Engine) createContainer(ctx context.Context, rep *ops.Reporter, s store
 		return name, fmt.Errorf("start container: %w", err)
 	}
 	return name, nil
+}
+
+// create makes a container. Docker may still make one whose request was given
+// up on, after the clean-up has looked for it: so a cancelled operation waits
+// for the answer, for a while.
+func (e *Engine) create(ctx context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	if err := ctx.Err(); err != nil {
+		return client.ContainerCreateResult{}, err
+	}
+	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-bg.Done():
+		case <-time.After(30 * time.Second):
+			cancel()
+		}
+	})
+	defer stop()
+	return e.docker.ContainerCreate(bg, opts)
 }
 
 // containerConfig is what every container of a service shares: image,

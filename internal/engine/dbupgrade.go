@@ -546,7 +546,7 @@ func (x *Engine) startAlone(ctx context.Context, s store.Service, sp *spec.Servi
 	hc.NetworkMode = "none"
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
 	name := slug(s.Project, s.Environment, s.Name) + "-upgrade-" + role + "-" + suffix()
-	res, err := x.docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc})
+	res, err := x.create(ctx, client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc})
 	if err != nil {
 		return "", err
 	}

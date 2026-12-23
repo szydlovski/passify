@@ -100,7 +100,7 @@ func (e *Engine) DrillDatabase(ctx context.Context, d *spec.DB, r io.Reader, log
 		cfg.Env = append(cfg.Env, k+"="+v)
 	}
 	name := "passify-drill-" + suffix()
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := e.create(ctx, client.ContainerCreateOptions{
 		Name:   name,
 		Config: cfg,
 		HostConfig: &container.HostConfig{

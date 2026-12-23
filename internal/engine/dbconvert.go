@@ -818,7 +818,7 @@ func (x *Engine) cloneAlone(ctx context.Context, s store.Service, d ComposeDB) (
 	}
 	cfg.Healthcheck = &container.HealthConfig{Test: []string{"CMD-SHELL", health}, Interval: time.Second, Timeout: 3 * time.Second, Retries: 900}
 	name := slug(s.Project, s.Environment, s.Name) + "-move-" + suffix()
-	res, err := x.docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc})
+	res, err := x.create(ctx, client.ContainerCreateOptions{Name: name, Config: cfg, HostConfig: hc})
 	if err != nil {
 		return "", err
 	}

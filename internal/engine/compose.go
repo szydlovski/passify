@@ -1374,7 +1374,7 @@ func (e *Engine) copyStackFiles(ctx context.Context, rep *ops.Reporter, s store.
 			binds = append(binds, filepath.Join(data, filepath.FromSlash(own))+":/passify-data/"+own)
 		}
 	}
-	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := e.create(ctx, client.ContainerCreateOptions{
 		Config:     &container.Config{Image: volumeHelperImage, Cmd: []string{"true"}, Labels: map[string]string{LabelManaged: "true"}},
 		HostConfig: &container.HostConfig{Binds: binds},
 	})

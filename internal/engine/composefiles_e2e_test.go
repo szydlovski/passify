@@ -57,6 +57,8 @@ volumes:
 	}
 	b.must(s.ID, deploy)
 	t.Cleanup(func() {
+		// The containers' files are root's, and the tests may not be.
+		docker(t, "run", "--rm", "-v", b.e.composeRoot(s)+":/own", "nginx:alpine", "sh", "-c", "chmod -R a+rwX /own")
 		b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error {
 			return b.e.Remove(ctx, rep, s, s.Spec, true, false)
 		})
