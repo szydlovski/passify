@@ -22,6 +22,8 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 	target := fs.String("target", "", "")
 	noHTTPS := fs.Bool("no-https", false, "")
 	noWait := fs.Bool("no-wait", false, "")
+	remove := fs.Bool("remove", false, "")
+	options := addOptionFlags(fs)
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -32,12 +34,18 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 		}
 		return a.issueCert(ctx, c, pos[1], *noWait)
 	}
-	const use = "usage: passify domains <service> | domains add <service> <host> [--port N] [--path /api] [--target svc] [--no-https] | domains remove <service> <host> [--path /api] | domains cert <host>"
+	if len(pos) > 0 && pos[0] == "password" {
+		if len(pos) != 2 {
+			return errors.New("usage: passify domains password <service> [--remove]")
+		}
+		return a.domainPassword(ctx, c, pos[1], *remove)
+	}
+	const use = "usage: passify domains <service> | domains add <service> <host> [--port N] [--path /api] [--target svc] [--no-https] [options] | domains set <service> <host> [options] | domains remove <service> <host> [--path /api] | domains password <service> | domains cert <host> (options: passify help)"
 	if len(pos) == 0 {
 		return errors.New(use)
 	}
 	verb := "list"
-	if pos[0] == "add" || pos[0] == "remove" || pos[0] == "rm" {
+	if pos[0] == "add" || pos[0] == "set" || pos[0] == "remove" || pos[0] == "rm" {
 		verb, pos = pos[0], pos[1:]
 		if len(pos) != 2 {
 			return errors.New(use)
@@ -64,7 +72,7 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 			return nil
 		}
 		w := a.table()
-		fmt.Fprintln(w, "HOST\tPATHS\tPORT\tHTTPS")
+		fmt.Fprintln(w, "HOST\tPATHS\tPORT\tHTTPS\tOPTIONS")
 		for _, d := range doms {
 			m, _ := d.(map[string]any)
 			host, _ := m["host"].(string)
@@ -87,7 +95,7 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 			if n, ok := m["port"].(float64); ok && n > 0 {
 				p = fmt.Sprint(int(n))
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", host, paths, p, https)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", host, paths, p, https, domainNotes(m))
 		}
 		if err := w.Flush(); err != nil {
 			return err
@@ -117,12 +125,17 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 	switch verb {
 	case "add":
 		if idx >= 0 {
-			fmt.Fprintf(a.out, "%s already answers at %s%s\n", pos[0], firstOf(host, "its platform address"), *path)
+			fmt.Fprintf(a.out, "%s already answers at %s%s; change it with passify domains set\n", pos[0], firstOf(host, "its platform address"), *path)
 			return nil
 		}
 		kind, _ := cur.Spec["kind"].(string)
 		d := map[string]any{"host": host}
-		if *port == 0 && kind != "static" {
+		if _, err := options(d); err != nil {
+			return err
+		}
+		if d["redirect"] != nil {
+			*port = 0
+		} else if *port == 0 && kind != "static" {
 			// The port the service already listens on, when it has a domain.
 			for _, x := range doms {
 				if m, _ := x.(map[string]any); m != nil {
@@ -149,6 +162,27 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 			d["https"] = false
 		}
 		doms = append(doms, d)
+	case "set":
+		if idx < 0 {
+			return fmt.Errorf("%s has no domain %s%s; add it with passify domains add", pos[0], firstOf(host, "(platform address)"), *path)
+		}
+		d := doms[idx].(map[string]any)
+		changed, err := options(d)
+		if err != nil {
+			return err
+		}
+		if *port > 0 {
+			d["port"], changed = *port, true
+		}
+		if *target != "" {
+			d["target"], changed = *target, true
+		}
+		if *noHTTPS {
+			d["https"], changed = false, true
+		}
+		if !changed {
+			return errors.New("nothing to change; see the options in passify help")
+		}
 	default:
 		if idx < 0 {
 			return fmt.Errorf("%s has no domain %s%s", pos[0], firstOf(host, "(platform address)"), *path)

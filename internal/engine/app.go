@@ -838,6 +838,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 	items := res.Items
 	where := map[string]string{} // container id → server
 	unreachable := map[string]bool{}
+	clients := map[string]*client.Client{"": e.docker}
 	if e.fleet != nil {
 		servers, _ := e.st.RemoteServers(ctx)
 		for _, srv := range servers {
@@ -855,6 +856,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 				unreachable[srv.ID] = true
 				continue
 			}
+			clients[v.server] = v.docker
 			for _, c := range r.Items {
 				where[c.ID] = v.server
 			}
@@ -862,6 +864,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 	}
 	out := map[string]Status{}
+	done := map[string]int{}
 	for _, c := range items {
 		id := c.Labels[LabelService]
 		if where[c.ID] != e.Placement(id) {
@@ -876,6 +879,9 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		st.Total++
 		if c.State == container.StateRunning {
 			st.Running++
+		}
+		if finished(ctx, clients[where[c.ID]], c) {
+			done[id]++
 		}
 		if c.State == container.StateRestarting {
 			st.State = "restarting"
@@ -932,6 +938,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 	}
 	for id, st := range out {
+		st = st.done(done[id])
 		if st.State == "" {
 			switch {
 			case st.Running == st.Total:

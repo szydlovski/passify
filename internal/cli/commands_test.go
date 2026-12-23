@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -317,6 +318,36 @@ func TestDomainsCommand(t *testing.T) {
 		t.Errorf("json domains %s", out)
 	}
 
+	// Changing one: options go on, come off, and what else is set stays.
+	f.on("PUT /services/acme.production.web/spec", `{}`)
+	sent := func() []any {
+		t.Helper()
+		return f.body("PUT /services/acme.production.web/spec")["spec"].(map[string]any)["domains"].([]any)
+	}
+	mustCLI(t, "domains", "set", "acme.production.web", "web.acme.dev", "--access", "password", "--allow", "203.0.113.0/24, 2001:db8::/32",
+		"--open", "/api/webhooks", "--header", "X-Robots-Tag: noindex", "--strict-https", "--check", "/health", "--check-status", "204")
+	if got, want := fmt.Sprint(sent()[0]), "map[access:password allow:[203.0.113.0/24 2001:db8::/32] headers:map[X-Robots-Tag:noindex] host:web.acme.dev open:[/api/webhooks] port:8080 strictHttps:true uptime:map[path:/health status:204]]"; got != want {
+		t.Errorf("set sent\n%s, want\n%s", got, want)
+	}
+	mustCLI(t, "domains", "add", "acme.production.web", "www.acme.dev", "--redirect", "https://web.acme.dev/", "--permanent")
+	if got, want := fmt.Sprint(sent()[2]), "map[host:www.acme.dev redirect:map[permanent:true to:web.acme.dev]]"; got != want {
+		t.Errorf("redirect sent %s, want %s", got, want)
+	}
+	for _, bad := range [][]string{{"--access", "secret"}, {"--permanent"}, {"--header", "nonsense"}, {}} {
+		if _, _, err := cli(append([]string{"domains", "set", "acme.production.web", "web.acme.dev"}, bad...)...); err == nil {
+			t.Errorf("set %v went through", bad)
+		}
+	}
+	f.on("GET /services/acme.production.web", `{"revision":7,"urls":[],"spec":{"kind":"app","domains":[
+	 {"host":"web.acme.dev","port":80,"access":"signin","allow":["10.0.0.1"],"headers":{"x-a":"1"},"uptime":{}},{"host":"www.acme.dev","redirect":{"to":"web.acme.dev"}}]}}`)
+	contains(t, "options listed", mustCLI(t, "domains", "acme.production.web"), "Passify sign-in · 1 allowed address · 1 header · uptime check", "redirects to web.acme.dev")
+	mustCLI(t, "domains", "set", "acme.production.web", "web.acme.dev", "--access", "", "--allow", "", "--header", "X-A:", "--no-check")
+	if got, want := fmt.Sprint(sent()[0]), "map[host:web.acme.dev port:80]"; got != want {
+		t.Errorf("cleared sent %s, want %s", got, want)
+	}
+	f.on("GET /services/acme.production.web", `{"revision":7,"urls":["https://web.acme.dev","https://web-production-acme.example.net"],
+	 "spec":{"kind":"app","image":"nginx","domains":[{"host":"web.acme.dev","port":8080},{"host":"","port":8080,"paths":["/api","/v2"],"https":false}]}}`)
+
 	// Adding one that is there already changes nothing.
 	if out := mustCLI(t, "domains", "add", "acme.production.web", "https://WEB.acme.dev/"); !strings.Contains(out, "already answers") {
 		t.Errorf("duplicate add %q", out)
@@ -620,3 +651,38 @@ func TestMainExitCodes(t *testing.T) {
 }
 
 func itoaCLI(i int) string { b, _ := json.Marshal(i); return string(b) }
+
+func TestDomainPasswordAndUptime(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("PUT /services/acme.production.web/access", `{"passwordSet":true,"warnings":["no domain of web asks for it"]}`)
+	run := func(stdin string, args ...string) (string, error) {
+		var out bytes.Buffer
+		a := newApp(nil)
+		a.in, a.out, a.err = strings.NewReader(stdin), &out, io.Discard
+		err := a.main(context.Background(), args)
+		return out.String(), err
+	}
+	out, err := run("open sesame \n", "domains", "password", "acme.production.web")
+	if err != nil || f.body("PUT /services/acme.production.web/access")["password"] != "open sesame " {
+		t.Errorf("%v %v", err, f.body("PUT /services/acme.production.web/access"))
+	}
+	contains(t, "password", out, "no domain of web asks for it")
+	if strings.Contains(out, "sesame") {
+		t.Error("the password is printed")
+	}
+	if _, err := run("\n", "domains", "password", "acme.production.web"); err == nil {
+		t.Error("an empty password went through")
+	}
+	if _, err := run("", "domains", "password", "acme.production.web", "--remove"); err != nil || f.body("PUT /services/acme.production.web/access")["password"] != "" {
+		t.Errorf("remove: %v", err)
+	}
+
+	f.on("GET /services/acme.production.web/uptime", `{"range":"7d","targets":[]}`)
+	contains(t, "nothing checked", mustCLI(t, "uptime", "acme.production.web"), "--check /")
+	f.on("GET /services/acme.production.web/uptime", `{"range":"7d","targets":[{"target":"web.acme.dev/health","state":"up","checks":10080,"percent":99.95,"averageMs":41,"buckets":[],
+	 "incidents":[{"from":"2026-12-20T10:00:00Z","to":"2026-12-20T10:05:00Z","error":"answered 502"}]}]}`)
+	contains(t, "uptime", mustCLI(t, "uptime", "acme.production.web", "--range", "7d"), "web.acme.dev/health", "99.95%", "41 ms", "for 5m0s: answered 502")
+	if !f.saw("GET /services/acme.production.web/uptime?range=7d") {
+		t.Error("the range isn't sent")
+	}
+}

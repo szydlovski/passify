@@ -6,7 +6,7 @@ export interface ServerInfo {
   containers: number; containersRunning: number; images: number; status: string;
   httpPort: number; httpsPort: number; github: boolean;
   remote?: boolean; lastSeen?: string; hostname?: string; version?: string;
-  services?: number; mesh?: MeshInfo;
+  services?: number; mesh?: MeshInfo; sharedHost?: string;
 }
 
 export interface MeshSettings { listenPort?: number; endpoint4?: string; endpoint6?: string; noIPv6?: boolean }
