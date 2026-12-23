@@ -211,8 +211,7 @@ type Manager struct {
 	key     Key
 	// OnFinish is called after every run (alerts).
 	OnFinish func(Run)
-	// OnTarget is called when a storage location stops taking copies (once,
-	// and weekly while it stays that way) and when it works again.
+	// OnTarget is called after every attempt to reach a storage location.
 	OnTarget func(TargetEvent)
 	// OnDrill is called after every restore drill (alerts).
 	OnDrill func(Drill)
@@ -335,7 +334,7 @@ func (m *Manager) settleTargets(ctx context.Context, d *Destination) error {
 	}
 	d.Storage = ""
 	for _, t := range d.Targets {
-		if l, err := m.Location(ctx, t.Storage); err == nil && l.kind() == TypeS3 {
+		if l, err := m.Location(ctx, t.Storage); err == nil && l.Kind() == TypeS3 {
 			d.Storage, d.KeepDays = t.Storage, t.KeepDays
 			break
 		}
@@ -731,7 +730,7 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 			if (len(only) == 0 && !p.Enabled) || (len(only) > 0 && !slices.Contains(only, p.ServiceID)) {
 				continue
 			}
-			targets = cfg.targetsOf(p.ServiceID)
+			targets = cfg.TargetsOf(p.ServiceID)
 			s, err := m.st.Service(ctx, p.ServiceID)
 			if err != nil {
 				r.Items = append(r.Items, Item{Kind: "service", ServiceID: p.ServiceID, Error: "service not found: " + err.Error()})

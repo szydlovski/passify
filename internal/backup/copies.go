@@ -22,7 +22,6 @@ type targetState struct {
 	LastOK       time.Time `json:"lastOk,omitzero"`
 	FailingSince time.Time `json:"failingSince,omitzero"`
 	Error        string    `json:"error,omitempty"`
-	AlertedAt    time.Time `json:"alertedAt,omitzero"`
 	// NextTry is when waiting copies are sent again; zero: nothing waits.
 	NextTry time.Time `json:"nextTry,omitzero"`
 	Tries   int       `json:"tries,omitempty"`
@@ -32,15 +31,36 @@ type targetState struct {
 
 const targetsKey = "backup.targets"
 
-// remindAfter repeats the alert about a target that stays down.
-const remindAfter = 7 * 24 * time.Hour
-
-// TargetEvent says that a storage location stopped or resumed taking copies.
+// TargetEvent says how a storage location is doing, after every attempt.
 type TargetEvent struct {
-	Name      string
-	Recovered bool
-	Error     string
-	Since     time.Time
+	ID    string
+	Name  string
+	State string // failing, working, or gone: nothing goes there any more
+	Error string
+	Since time.Time // failing: since when
+}
+
+func (m *Manager) targetEvent(e TargetEvent) {
+	if m.OnTarget != nil {
+		m.OnTarget(e)
+	}
+}
+
+// forgetTarget drops what was remembered about a location nothing goes to.
+func (m *Manager) forgetTarget(ctx context.Context, id string) {
+	m.stateMu.Lock()
+	all := m.targetStates(ctx)
+	_, had := all[id]
+	delete(all, id)
+	if had {
+		if err := m.save(ctx, targetsKey, all); err != nil {
+			m.log.Error("save backup target state", "err", err)
+		}
+	}
+	m.stateMu.Unlock()
+	if had {
+		m.targetEvent(TargetEvent{ID: id, State: "gone"})
+	}
 }
 
 // TargetStatus is a storage location as backups see it.
@@ -101,7 +121,7 @@ func retryDelay(tries int) time.Duration {
 
 func (m *Manager) targetFailed(ctx context.Context, id, name string, cause error) {
 	now := time.Now().UTC()
-	alert, since := false, now
+	since := now
 	m.updateTarget(ctx, id, func(s *targetState) {
 		if s.FailingSince.IsZero() {
 			s.FailingSince = now
@@ -109,26 +129,17 @@ func (m *Manager) targetFailed(ctx context.Context, id, name string, cause error
 		s.Error = cause.Error()
 		s.Tries++
 		s.NextTry = now.Add(retryDelay(s.Tries))
-		if s.AlertedAt.IsZero() || now.Sub(s.AlertedAt) >= remindAfter {
-			s.AlertedAt, alert = now, true
-		}
 		since = s.FailingSince
 	})
 	m.log.Error("backup copies failed", "storage", name, "err", cause)
-	if alert && m.OnTarget != nil {
-		m.OnTarget(TargetEvent{Name: name, Error: cause.Error(), Since: since})
-	}
+	m.targetEvent(TargetEvent{ID: id, Name: name, State: "failing", Error: cause.Error(), Since: since})
 }
 
 func (m *Manager) targetWorked(ctx context.Context, id, name string) {
-	var was targetState
 	m.updateTarget(ctx, id, func(s *targetState) {
-		was = *s
 		*s = targetState{LastOK: time.Now().UTC(), Sampled: s.Sampled}
 	})
-	if !was.AlertedAt.IsZero() && m.OnTarget != nil {
-		m.OnTarget(TargetEvent{Name: name, Recovered: true, Since: was.FailingSince})
-	}
+	m.targetEvent(TargetEvent{ID: id, Name: name, State: "working"})
 }
 
 // lockTarget makes one job at a time use a location.
@@ -153,7 +164,7 @@ func (m *Manager) open(l Location) (target, error) {
 	if m.openTarget != nil {
 		return m.openTarget(l)
 	}
-	switch l.kind() {
+	switch l.Kind() {
 	case TypeFolder:
 		return newFolder(*l.Folder, m.dataDir), nil
 	case TypeSFTP:
@@ -162,8 +173,8 @@ func (m *Manager) open(l Location) (target, error) {
 	return newS3(l.S3Config), nil
 }
 
-// targetsOf is where a service's items go ("" for Passify's own data).
-func (c AppConfig) targetsOf(serviceID string) []Target {
+// TargetsOf is where a service's items go ("" for Passify's own data).
+func (c AppConfig) TargetsOf(serviceID string) []Target {
 	for _, p := range c.Policies {
 		if p.ServiceID == serviceID && p.Targets != nil {
 			return p.Targets
@@ -205,7 +216,7 @@ func (r rules) of(k Kind, serviceID string) *Target {
 	if k == System {
 		return r.system
 	}
-	return findTarget(r.apps.targetsOf(serviceID), r.id)
+	return findTarget(r.apps.TargetsOf(serviceID), r.id)
 }
 
 // widest is the rule for files whose service nobody remembers: the longest
@@ -345,7 +356,11 @@ func (m *Manager) sendTo(ctx context.Context, id string, only *Run) {
 		return
 	}
 	if len(wanted) == 0 {
-		m.updateTarget(bg, id, func(s *targetState) { s.NextTry = time.Time{} })
+		if lerr != nil || rule.system == nil && rule.widest(Apps) == nil {
+			m.forgetTarget(bg, id)
+		} else {
+			m.updateTarget(bg, id, func(s *targetState) { s.NextTry = time.Time{} })
+		}
 	} else {
 		for _, j := range wanted {
 			touched[runRef{j.kind, j.run}] = true

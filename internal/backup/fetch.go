@@ -101,7 +101,7 @@ func (m *Manager) OpenFrom(ctx context.Context, k Kind, runID, name, from string
 		}
 		rc, err := m.fetch(ctx, l, string(k)+"/"+runID+"/"+name, item)
 		if err == nil {
-			return rc, Source{Kind: l.kind(), Name: l.Name}, nil
+			return rc, Source{Kind: l.Kind(), Name: l.Name}, nil
 		}
 		if ctx.Err() != nil {
 			return nil, none, ctx.Err()
@@ -128,7 +128,7 @@ func (m *Manager) places(ctx context.Context, k Kind, item Item, from string) []
 		targets = c.Targets
 	} else {
 		c, _ := m.AppConfig(ctx)
-		targets = c.targetsOf(item.ServiceID)
+		targets = c.TargetsOf(item.ServiceID)
 	}
 	rank := map[string]int{}
 	for i, t := range targets {

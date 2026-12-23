@@ -36,7 +36,8 @@ type Location struct {
 	SFTP   *SFTPConfig   `json:"sftp,omitempty"`
 }
 
-func (l Location) kind() string {
+// Kind is the location's type; blank means s3.
+func (l Location) Kind() string {
 	if l.Type == "" {
 		return TypeS3
 	}
@@ -47,8 +48,8 @@ func (l Location) kind() string {
 // long as they would go to the same place.
 func (l *Location) prepare(old *Location) error {
 	l.Name = strings.TrimSpace(l.Name)
-	l.Type = l.kind()
-	if old != nil && old.kind() != l.Type {
+	l.Type = l.Kind()
+	if old != nil && old.Kind() != l.Type {
 		return errors.New("a location can't change its type; add a new one instead")
 	}
 	switch l.Type {
@@ -119,7 +120,7 @@ var ErrHostKey = errors.New("confirm the server's host key first")
 // TestLocation proves that a location takes, lists, returns and deletes a
 // file. The folder is made ready for backups on the way.
 func (m *Manager) TestLocation(ctx context.Context, l Location) error {
-	if l.kind() == TypeSFTP && l.SFTP.HostKey == "" {
+	if l.Kind() == TypeSFTP && l.SFTP.HostKey == "" {
 		return ErrHostKey
 	}
 	t, err := m.open(l)
@@ -257,7 +258,11 @@ func (m *Manager) DeleteLocation(ctx context.Context, id string) error {
 	}
 	for i, l := range ls {
 		if l.ID == id {
-			return m.saveLocations(ctx, append(ls[:i], ls[i+1:]...))
+			if err := m.saveLocations(ctx, append(ls[:i], ls[i+1:]...)); err != nil {
+				return err
+			}
+			m.forgetTarget(ctx, id)
+			return nil
 		}
 	}
 	return ErrNoLocation
@@ -297,7 +302,7 @@ func (m *Manager) migrateStorage(ctx context.Context) error {
 		}
 		id := ""
 		for _, l := range ls {
-			if l.kind() == TypeS3 && l.S3Config == c {
+			if l.Kind() == TypeS3 && l.S3Config == c {
 				id = l.ID
 			}
 		}

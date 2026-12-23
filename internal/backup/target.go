@@ -69,6 +69,10 @@ func (e *targetError) Error() string {
 
 func (e *targetError) Unwrap() error { return e.err }
 
+// ErrorCode says what kind of failure of a storage location err is:
+// unreachable, full, not_mounted, denied, host_key, or "".
+func ErrorCode(err error) string { return errCode(err) }
+
 func errCode(err error) string {
 	var te *targetError
 	if errors.As(err, &te) {

@@ -107,9 +107,10 @@ func (r *Run) settle() {
 			if c.OK {
 				continue
 			}
-			if _, ok := missing[c.Storage]; !ok {
-				order = append(order, c.Storage)
+			if _, ok := missing[c.Storage]; ok {
+				continue // the first error is the cause; the rest just wait
 			}
+			order = append(order, c.Storage)
 			why := c.Error
 			if why == "" {
 				why = "not sent yet"

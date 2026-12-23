@@ -185,6 +185,17 @@ func setup(t *testing.T) env {
 	return env{dir: dir, st: st, box: box, m: m, eng: eng, db: svc.ID, app: app.ID}
 }
 
+// reopen is what a restart of Passify does.
+func (e *env) reopen(t *testing.T) {
+	t.Helper()
+	m, err := New(e.st, e.eng, e.dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.OnTarget, m.pause = e.m.OnTarget, time.Millisecond
+	e.m = m
+}
+
 var testS3 = func(url string) *S3Config {
 	return &S3Config{Endpoint: url, Bucket: "b", Prefix: "passify", AccessKeyID: "key", SecretAccessKey: "s"}
 }
@@ -236,7 +247,7 @@ func TestSystemBackupAndRestore(t *testing.T) {
 	}
 	c := *testS3(srv.URL)
 	c.Prefix = "passify/"
-	rc, err := newS3(c).Get(ctx, "system/"+run.ID+"/data.tar.gz.pfyb")
+	rc, err := newS3(c).Open(ctx, "system/"+run.ID+"/data.tar.gz.pfyb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,15 +420,29 @@ func TestFailedDumpFailsRunButKeepsTheRest(t *testing.T) {
 
 func TestLocalRetentionAndOpenGuards(t *testing.T) {
 	e := setup(t)
-	for _, id := range []string{"20261201-030000", "20261202-030000", "20261203-030000", "20261204-030000"} {
-		os.MkdirAll(e.m.runDir(System, id), 0o700)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	put := func(k Kind, id, name string) {
+		t.Helper()
+		os.MkdirAll(e.m.runDir(k, id), 0o700)
+		if err := os.WriteFile(filepath.Join(e.m.runDir(k, id), name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	os.MkdirAll(e.m.runDir(Apps, "20261130-030000"), 0o700)
-	e.m.pruneLocal(System, 2, "20261201-030000")
-	for id, keep := range map[string]bool{"20261201-030000": true, "20261202-030000": false, "20261203-030000": true, "20261204-030000": true} {
-		_, err := os.Stat(e.m.runDir(System, id))
+	for _, id := range []string{"20261201-030000", "20261202-030000", "20261203-030000", "20261204-030000"} {
+		put(System, id, "a.pfyb")
+	}
+	put(System, "20261201-030000", "rare.pfyb") // another item, backed up once
+	put(System, "20261204-030000", "b.pfyb.partial")
+	put(Apps, "20261130-030000", "a.pfyb")
+	e.m.pruneLocal(ctx, System, 2, now)
+	for f, keep := range map[string]bool{
+		"20261201-030000/a.pfyb": false, "20261202-030000": false, "20261203-030000/a.pfyb": true, "20261204-030000/a.pfyb": true,
+		"20261201-030000/rare.pfyb": true, "20261204-030000/b.pfyb.partial": false,
+	} {
+		_, err := os.Stat(filepath.Join(e.m.Dir(System), f))
 		if (err == nil) != keep {
-			t.Errorf("%s kept=%v", id, err == nil)
+			t.Errorf("%s kept=%v", f, err == nil)
 		}
 	}
 	if _, err := os.Stat(e.m.runDir(Apps, "20261130-030000")); err != nil {

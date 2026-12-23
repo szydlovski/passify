@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,7 +89,7 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(keys)
 		io.WriteString(w, `<ListBucketResult>`)
 		for _, k := range keys {
-			io.WriteString(w, `<Contents><Key>`+k+`</Key><Size>1</Size><LastModified>2026-12-10T03:00:00Z</LastModified></Contents>`)
+			io.WriteString(w, `<Contents><Key>`+k+`</Key><Size>`+strconv.Itoa(len(f.objects[k]))+`</Size><LastModified>2026-12-10T03:00:00Z</LastModified></Contents>`)
 		}
 		io.WriteString(w, `<IsTruncated>false</IsTruncated></ListBucketResult>`)
 	case r.Method == "GET":
