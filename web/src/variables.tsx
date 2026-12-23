@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type NeededInput, type ProjectVars, type Service, type VarRow } from "./api";
 import { SharedVariables } from "./sharedVars";
 import { describeError, Icon, Sheet, useConfirm, useToast } from "./ui";
+import { SkelRows, Waiting } from "./loading";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -70,8 +71,7 @@ export function ProjectVariables({ project, env, services, startFill }: { projec
   const [open, setOpen] = useState<Open>(startFill ? { kind: "fill" } : null);
   const envServices = services.filter((s) => s.environment === env);
 
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!q.data) return <Waiting q={q} what="the variables" skel={<SkelRows />} />;
   const v = q.data;
   const needed = new Set(v.needed.map((x) => x.environment + "/" + x.name));
   const close = () => setOpen(null);

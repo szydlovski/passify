@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api";
 import { useConfirm, useToast } from "../../ui";
 import { useDNS } from "../../dns";
+import { Waiting } from "../../loading";
 
 // PanelDomainCard gives the panel a domain of its own, routed by the proxy
 // like any service's (so DNS and the tunnel follow it).
@@ -13,7 +14,7 @@ export function PanelDomainCard() {
   const toast = useToast();
   const ask = useConfirm();
   const [host, setHost] = useState<string | null>(null);
-  if (!sys.data) return null;
+  if (!sys.data) return <Waiting q={sys} what="the panel domain" />;
   const cur = sys.data.panelDomain ?? "";
   const val = host ?? cur;
   const st = dns?.hosts.find((h) => h.host === cur);

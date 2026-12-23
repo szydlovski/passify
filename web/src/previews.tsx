@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Environment, type Preview, type PreviewSettings, type Previews, type Service } from "./api";
 import { EnvEditor } from "./envEditor";
 import { ago, describeError, Empty, Icon, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 const STATE: Record<Preview["state"], { label: string; tone: string }> = {
   deploying: { label: "Deploying", tone: "info" },
@@ -25,10 +26,9 @@ export function PreviewPill({ p }: { p: Preview }) {
 }
 
 export function ProjectPreviews({ project, envs, services }: { project: string; envs: Environment[]; services: Service[] }) {
-  const q = useQuery({ queryKey: ["previews", project], queryFn: () => api.previews(project), refetchInterval: 10_000 });
+  const q = useQuery({ queryKey: ["previews", project], queryFn: () => api.previews(project), refetchInterval: 10_000, meta: { quiet: true } });
   const [editing, setEditing] = useState(false);
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return null;
+  if (!q.data) return <Waiting q={q} what="the previews" />;
   const v = q.data;
   const cfg = v.settings;
   return (

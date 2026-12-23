@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { api, ApiError, type Operation, type Service, type Step } from "./api";
+import { api, ApiError, type LogLine, type Operation, type Service, type Step } from "./api";
 import { useOpLogs } from "./live";
 
 // ---------- icons (stroke, 16px, inherit color) ----------
@@ -371,10 +371,25 @@ export function OpRow({ op, showTarget }: { op: Operation; showTarget?: boolean 
   );
 }
 
+const LOG_TAIL = 1500;
+
+const LogRow = memo(function LogRow({ l }: { l: LogLine }) {
+  const cls = l.line.startsWith("▸") ? "step" : l.line.startsWith("✗") ? "err" : l.line.startsWith("✓") ? "ok" : "";
+  return (
+    <div className={cls}>
+      <span className="ts">{l.ts.slice(11, 19)} </span>
+      {l.line}
+    </div>
+  );
+});
+
 export function LogView({ opId, live }: { opId: string; live?: boolean }) {
   const lines = useOpLogs(opId);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // A long build logs tens of thousands of lines; draw the end of it first.
+  const [all, setAll] = useState(false);
+  const hidden = all ? 0 : Math.max(0, lines.length - LOG_TAIL);
   useEffect(() => {
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -394,15 +409,8 @@ export function LogView({ opId, live }: { opId: string; live?: boolean }) {
         }}
       >
         {lines.length === 0 && <span className="faint">Waiting for output…</span>}
-        {lines.map((l) => {
-          const cls = l.line.startsWith("▸") ? "step" : l.line.startsWith("✗") ? "err" : l.line.startsWith("✓") ? "ok" : "";
-          return (
-            <div key={l.seq} className={cls}>
-              <span className="ts">{l.ts.slice(11, 19)} </span>
-              {l.line}
-            </div>
-          );
-        })}
+        {hidden > 0 && <button type="button" className="linkish" onClick={() => { stick.current = false; setAll(true); }}>Show {hidden.toLocaleString()} earlier lines</button>}
+        {(hidden > 0 ? lines.slice(hidden) : lines).map((l) => <LogRow key={l.seq} l={l} />)}
       </div>
     </div>
   );
