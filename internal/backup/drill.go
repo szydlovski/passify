@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"passify/internal/engine"
+	"passify/internal/s3"
 	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -336,7 +337,7 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 		}
 	}()
 	var rc io.ReadCloser
-	if t.item.Kind == "data" || t.item.Kind == "sqlite" || t.item.Kind == "volume" {
+	if t.item.Kind == "data" || t.item.Kind == "sqlite" || t.item.Kind == "volume" || t.item.Kind == "bucket" {
 		r, src, err := m.openFor(ctx, t)
 		if err != nil {
 			c.Error = err.Error()
@@ -368,6 +369,13 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 			return c
 		}
 		c.Result = engine.DrillResult{Tables: in.Tables, Rows: in.Rows}.Summary("sqlite")
+	case t.item.Kind == "bucket":
+		n, err := s3.Check(rc)
+		if err != nil {
+			c.Error = err.Error()
+			return c
+		}
+		c.Result = engine.DrillResult{Files: n.Files, Bytes: n.Bytes}.Summary("volume")
 	case !ok:
 		c.State, c.Error = "skipped", "this engine can't run drills"
 	case t.item.Kind == "volume":

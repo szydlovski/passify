@@ -16,3 +16,6 @@
   Now only that request fails.
 - Creating a service for an upload, on a Passify without a panel domain, was
   refused but left an empty service behind.
+- For development: `make e2e-panel` opens the panel in a real browser against a
+  real Passify: first run, deploys, variables, domains, backups, every page on
+  a phone and with read-only access. A console error fails it.

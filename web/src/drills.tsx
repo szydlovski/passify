@@ -96,7 +96,7 @@ function Row({ name, sub, tone, state, children }: { name: string; sub: string; 
 }
 
 function CheckRow({ c }: { c: DrillCheck }) {
-  const what = c.kind === "data" ? "Passify's data" : c.kind === "volume" ? "Volume" : c.kind === "sqlite" ? "SQLite database" : c.kind === "mariadb" || c.kind === "mysql" ? "MySQL dump" : c.kind === "mongo" ? "MongoDB dump" : "Postgres dump";
+  const what = c.kind === "data" ? "Passify's data" : c.kind === "volume" ? "Volume" : c.kind === "bucket" ? "Bucket files" : c.kind === "sqlite" ? "SQLite database" : c.kind === "mariadb" || c.kind === "mysql" ? "MySQL dump" : c.kind === "mongo" ? "MongoDB dump" : "Postgres dump";
   return (
     <Row name={what + (c.service ? ` · ${c.service}` : "")} sub={c.file} tone={c.state === "passed" ? "ok" : c.state === "failed" ? "bad" : "idle"} state={LABEL[c.state]}>
       {c.result ?? <span style={{ color: "var(--bad-text)" }}>{c.error}</span>}

@@ -188,6 +188,9 @@ func (x *Engine) cleanAll(ctx context.Context, l Leftover) error {
 }
 
 func (x *Engine) cleanContainers(ctx context.Context, l Leftover) error {
+	if err := x.dropCopiers(ctx, l.ServiceID); err != nil {
+		return err
+	}
 	cs, err := x.containers(ctx, l.ServiceID)
 	if err != nil {
 		return err
@@ -205,6 +208,9 @@ func (x *Engine) cleanContainers(ctx context.Context, l Leftover) error {
 			for _, n := range nets.Items {
 				_, _ = x.docker.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
 			}
+		}
+		if x.Remote() {
+			return x.removeStackFolders(ctx, l.ServiceID, l.PurgeProject)
 		}
 	}
 	return nil
@@ -309,8 +315,7 @@ func (e *Engine) letGo(ctx context.Context, rep *ops.Reporter, s store.Service, 
 	}
 	e.forgetPlaced(ctx, s.ID)
 	e.setLive(s.ID, "")
-	e.removeSites(s.ID)
-	e.removeFiles(s.ID)
+	e.removeFolders(ctx, s.ID, purge)
 	return nil
 }
 

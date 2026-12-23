@@ -64,15 +64,18 @@ Everyday:
   machines rename <old> <new>
                              rename a server; services that run there follow
   move <service> <server>    run a service on another server ("main": the main
-                             one); it starts fresh there: --yes when data
-                             (volumes, a database) stays behind
+                             one). --with-data takes its volumes, database or
+                             files along: shows the size first, --yes runs it,
+                             --replace deletes its data there. Without it the
+                             data stays behind (--yes agrees)
   db upgrade <database> <version>
                              move a Postgres, MySQL or MariaDB to a new major
                              version with its data (--image when it runs one of
                              its own); it is unavailable during the copy
-  db old <database>          old copies of its data and until when they stay
+  db old <service>           old copies of its data, left by an upgrade or a
+                             move, and until when they stay
   db back <database>         run on the newest old copy again (--copy <id>)
-  db forget <database> <id>  delete an old copy now
+  db forget <service> <id>   delete an old copy now
   db move <stack> <service> [name]
                              move a compose stack's database, with its data,
                              into a database service of its own; shows what

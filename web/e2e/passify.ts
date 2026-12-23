@@ -50,7 +50,7 @@ export async function visit(request: APIRequestContext, host: string, path = "/"
 
 // Runs a query in a database service's container.
 export function sql(project: string, service: string, query: string, database = service): string {
-  const inside = (...args: string[]) => execFileSync("docker", ["exec", main, "docker", ...args], { encoding: "utf8" }).trim();
+  const inside = (...args: string[]) => execFileSync("docker", ["exec", main, "docker", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
   const container = inside("ps", "-q", "--filter", `name=^${project}-production-${service}-`).split("\n")[0];
   return inside("exec", container, "sh", "-c", 'psql -qtAX -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1" -c "$2"', "sh", database, query);
 }

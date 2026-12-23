@@ -20,6 +20,7 @@ func (s *Server) dataRoutes(h handle) {
 	h("GET /api/v1/system/shared-storage", s.getSharedStorage)
 	h("DELETE /api/v1/system/shared-storage/{bucket}", s.deleteKeptBucket)
 	h("POST /api/v1/system/prune", s.pruneImages)
+	h("POST /api/v1/services/{id}/move", s.moveService)
 	h("GET /api/v1/services/{id}/databases", s.listComposeDatabases)
 	h("PUT /api/v1/services/{id}/databases/{name}", s.adoptComposeDatabase)
 	h("POST /api/v1/services/{id}/databases/{name}/move", s.moveComposeDatabase)

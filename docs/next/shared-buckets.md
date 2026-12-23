@@ -23,3 +23,13 @@ mesh.
 Shared or dedicated is fixed once a bucket is created. Stopping a shared bucket
 closes its key. Deleting it keeps the files, closed, unless you delete the data
 too. **Settings → Servers** lists files kept this way, and can delete them.
+
+## Backups
+
+Turn on backups for a bucket on its Backups tab, as for a database. Passify reads
+the files while the bucket runs and keeps their content type and other headers.
+This works for shared and dedicated buckets, on any server.
+
+A restore writes the files into the same bucket or another one. A file with the
+same name is replaced; nothing else in the bucket is deleted. The bucket must be
+running. If it has a size limit, leave room for the backup.

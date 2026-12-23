@@ -14,6 +14,7 @@ import (
 
 type keptCopy struct {
 	ID       string    `json:"id"`
+	Kind     string    `json:"kind"`
 	Label    string    `json:"label"`
 	External bool      `json:"external"`
 	Since    time.Time `json:"since"`
@@ -23,7 +24,7 @@ type keptCopy struct {
 // cmdDB upgrades a database to a new major version and looks after the old
 // copies of its data that upgrades leave.
 func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
-	const use = "usage: passify db upgrade <database> <version> [--image <ref>] | db old <database> | db back <database> [--copy <id>] [--yes] | db forget <database> <id> | db move <stack> <service> [name] [--file <path>] [--yes] | db move <stack> <service> --cancel"
+	const use = "usage: passify db upgrade <database> <version> [--image <ref>] | db old <service> | db back <database> [--copy <id>] [--yes] | db forget <service> <id> | db move <stack> <service> [name] [--file <path>] [--yes] | db move <stack> <service> --cancel"
 	fs := flag.NewFlagSet("db", flag.ContinueOnError)
 	image := fs.String("image", "", "")
 	which := fs.String("copy", "", "")
@@ -91,12 +92,15 @@ func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
 	}
 	var to *keptCopy
 	for i, k := range list {
+		if k.Kind == "move" { // on another server: nothing to run it on here
+			continue
+		}
 		if (*which == "" && (to == nil || k.Since.After(to.Since))) || k.ID == *which {
 			to = &list[i]
 		}
 	}
 	if to == nil {
-		return errors.New("there is no such old copy: see passify db old")
+		return errors.New("there is no such old copy of an upgrade: see passify db old")
 	}
 	if !*yes {
 		return fmt.Errorf("this goes back to %s from %s; everything written since is missing from it (that newer data is kept for 7 days). Run it again with --yes", to.Label, to.Since.Local().Format("2006-01-02 15:04"))

@@ -48,7 +48,7 @@ Backups: the backups tool turns on a daily dump per database (backups service=X 
 - without shared: a storage server of its own, on any server (spec.server), with limits.
 Shared or dedicated is fixed once created. quota is in GiB (0 = none). Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
 Other services use ${{files.endpoint}}, ${{files.bucket}}, ${{files.accessKeyId}}, ${{files.secretAccessKey}}, ${{files.region}}, ${{files.publicEndpoint}}, ${{files.publicUrl}} (also the AWS_* and S3_* names, e.g. ${{files.AWS_SECRET_ACCESS_KEY}}). get_service on the bucket lists them under provides. A domain on port 3900 exposes the S3 API, on 3902 the files publicly.
-Back it up with the backups tool (it archives the bucket's volume).`,
+Back it up with the backups tool (service=X enabled=true): a daily copy of its files, taken while it runs. A restore writes them into a running bucket, the same or another, over files with the same name; other files stay.`,
 
 	"variables": `References: ${{env.NAME}} is a project variable of the service's environment; ${{db.url}}, ${{db.<database>.url}}, ${{svc.host}}, ${{web.url}}, ${{files.endpoint}}… point at other services of the same environment. They resolve at deploy time; get_service shows whether each resolves and what a service provides; create_service and update_spec plans report broken ones.
 Secrets never pass through the conversation:
@@ -66,7 +66,7 @@ Deploy, restart, stop, start, rollback and delete return an operation id; pass w
 deploy is refused while an input the service references has no value.`,
 
 	"servers": `spec.server ("name" from servers.list; empty = the main server) runs any service (app, worker, database, bucket, static site, compose stack) on another server joined over the WireGuard mesh. The main server still builds images and serves every domain, and services in one environment reach each other by name across servers (any TCP port the container listens on; shared Postgres too; a compose stack as <stack>-<service> on the ports its domains and TCP ports target).
-Changing server starts the service fresh there and nothing is copied: volumes, database data and bucket files stay on the old server, and the update_spec plan lists them under warnings. Show those to the person before applying (to keep data: back up, move, restore). Shared Postgres databases can't move to other servers.
+Changing server starts the service fresh there and nothing is copied: volumes, database data and bucket files stay on the old server, and the update_spec plan lists them under warnings. To take the data along use services.move instead (call_operation with plan:true first: size, what it replaces, which services are deployed again); the service is away while its data is copied, and any failure starts it again where it was. Show the person what stays behind, or the plan of the move, before you do either. Bind-mounted folders and external volumes never move. Shared Postgres databases can't move to other servers.
 A server with status unreachable or offline can't be driven: services on it show state unreachable, and calls about them fail at once. To give up on it, move its services to another server or delete them with force=true, then servers.remove.`,
 
 	"operations": `Everything the other tools don't cover (environments, DNS providers, the Cloudflare tunnel, alerts, GitHub, updates, volumes, restores, servers…) is reachable with find_operations, then call_operation. Destructive operations need confirm=true after the person said yes.

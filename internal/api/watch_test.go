@@ -13,6 +13,7 @@ import (
 
 	"passify/internal/alert"
 	"passify/internal/engine"
+	"passify/internal/fleet"
 	"passify/internal/uptime"
 )
 
@@ -95,6 +96,16 @@ func TestServerOfflineAlert(t *testing.T) {
 		t.Errorf("%+v", got[0])
 	}
 	step(time.Second, "")
+	// It reports, but its services are out of reach.
+	reach := fleet.Reach{Known: true, Since: now.Add(-90 * time.Second)}
+	f.s.reachOf = func(string) fleet.Reach { return reach }
+	step(time.Second, "")
+	if got = step(time.Minute, "server_offline"); !strings.Contains(got[0].Title, "can't be reached") {
+		t.Errorf("%+v", got[0])
+	}
+	step(70*time.Second, "")
+	reach = fleet.Reach{Known: true, OK: true}
+	step(80*time.Second, "server_online")
 	// A server removed while it is offline is forgotten.
 	step(5*time.Minute, "server_offline")
 	if err := f.st.DeleteServer(ctx, r.ID); err != nil {

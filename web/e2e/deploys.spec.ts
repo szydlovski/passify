@@ -81,7 +81,6 @@ test("a service is stopped, started and deleted", async ({ signedIn: page, api, 
   await menu.click();
   await page.getByRole("menuitem", { name: "Delete…" }).click();
   await page.getByRole("button", { name: /^Delete/ }).last().click();
-  await page.getByRole("dialog").getByRole("textbox").fill("web");
   await page.getByRole("dialog").getByRole("button", { name: /^Delete/ }).click();
   await expect.poll(async () => (await visit(request, "life.localhost")).status, { timeout: 60_000 }).toBe(404);
   await page.goto("/p/life/production");

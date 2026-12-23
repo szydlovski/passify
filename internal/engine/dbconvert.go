@@ -144,6 +144,9 @@ func (e *Engine) convertPending(ctx context.Context, serviceID string, services 
 	if ctx.Value(otherDataKey{}) != nil {
 		return nil
 	}
+	if err := e.movePending(ctx, serviceID); err != nil {
+		return err
+	}
 	for _, c := range e.converts(ctx) {
 		switch {
 		case !c.Waiting && (serviceID == c.StackID || serviceID == c.DB):

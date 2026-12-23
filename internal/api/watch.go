@@ -10,11 +10,13 @@ import (
 
 	"passify/internal/alert"
 	"passify/internal/engine"
+	"passify/internal/fleet"
 	"passify/internal/store"
 	"passify/internal/uptime"
 )
 
-// The checks behind three alerts: another server stopped reporting, a site
+// The checks behind three alerts: another server stopped reporting or can't
+// be reached, a site
 // doesn't answer, a certificate is about to expire.
 
 const (
@@ -83,21 +85,41 @@ func (s *Server) checkServers(ctx context.Context, now time.Time) {
 		}
 		key := serverProblem + r.ID
 		if now.Sub(r.LastSeen) <= serverSilence {
+			if reach := s.reach(r.ID); reach.Known && !reach.OK {
+				if now.Sub(reach.Since) > serverSilence {
+					s.alerts.Raise(ctx, key, reach.Since, alert.Alert{Kind: "server_offline", Severity: "critical", Title: "Server " + r.Name + " can't be reached",
+						Message: "It still reports, but the private network to it has been down since " + reach.Since.UTC().Format("2 Jan 15:04 UTC") + ". " + s.servicesThere(ctx, r), Link: s.alertLink("/servers/" + r.ID)})
+				}
+				continue // and one that was offline isn't back yet
+			}
 			s.alerts.Resolve(ctx, key, func(since time.Time) alert.Alert {
 				return alert.Alert{Kind: "server_online", Severity: "info", Title: "Server " + r.Name + " is back",
 					Message: "It was offline for " + lasted(now.Sub(since)) + ".", Link: s.alertLink("/servers/" + r.ID)}
 			})
 			continue
 		}
-		msg := "It hasn't reported since " + r.LastSeen.UTC().Format("2 Jan 15:04 UTC") + ". "
-		if names := s.runningOn(ctx, r); len(names) > 0 {
-			msg += "Services there: " + listed(names, 10) + "."
-		} else {
-			msg += "No services run there."
-		}
+		msg := "It hasn't reported since " + r.LastSeen.UTC().Format("2 Jan 15:04 UTC") + ". " + s.servicesThere(ctx, r)
 		s.alerts.Raise(ctx, key, r.LastSeen, alert.Alert{Kind: "server_offline", Severity: "critical", Title: "Server " + r.Name + " is offline",
 			Message: msg, Link: s.alertLink("/servers/" + r.ID)})
 	}
+}
+
+// reach is whether a server answers over the private network.
+func (s *Server) reach(id string) fleet.Reach {
+	switch {
+	case s.reachOf != nil:
+		return s.reachOf(id)
+	case s.fleet == nil:
+		return fleet.Reach{}
+	}
+	return s.fleet.Reach(id)
+}
+
+func (s *Server) servicesThere(ctx context.Context, r store.RemoteServer) string {
+	if names := s.runningOn(ctx, r); len(names) > 0 {
+		return "Services there: " + listed(names, 10) + "."
+	}
+	return "No services run there."
 }
 
 // runningOn names the services that run on a server.

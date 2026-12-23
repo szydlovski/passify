@@ -147,6 +147,7 @@ type appServiceView struct {
 	Kind      spec.Kind      `json:"kind"`
 	Databases []string       `json:"databases"`
 	Volumes   []string       `json:"volumes"`
+	Bucket    bool           `json:"bucket,omitempty"` // its files can be backed up
 	Policy    *backup.Policy `json:"policy,omitempty"`
 	// Targets is where its copies go: its own choice, or the usual ones.
 	Targets []targetView `json:"targets"`
@@ -223,15 +224,20 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 		if err != nil {
 			s.log.Warn("list volumes for backups", "service", target(sv), "err", err)
 		}
-		if len(b.Databases)+len(b.Volumes) == 0 {
+		if b.Nothing() {
 			continue
 		}
 		a := appServiceView{ServiceID: sv.ID, Service: target(sv), Kind: sv.Kind,
-			Databases: append([]string{}, b.Databases...), Volumes: b.VolumeNames()}
+			Databases: append([]string{}, b.Databases...), Volumes: b.VolumeNames(), Bucket: b.Bucket}
 		for _, p := range apps.Policies {
 			if p.ServiceID == sv.ID {
 				a.Policy = &p
 			}
+		}
+		if b.Bucket && (a.Policy == nil || len(a.Policy.Volumes) == 0) {
+			// Its files are read while it runs; a copy of its volume, which
+			// policies made before could only choose, may not be whole.
+			a.Volumes = []string{}
 		}
 		a.Targets = s.viewTargets(ctx, apps.TargetsOf(sv.ID))
 		v.Apps.Services = append(v.Apps.Services, a)
@@ -378,7 +384,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) error {
 
 // putBackupPolicy chooses what of one service is backed up, and when:
 // PUT /api/v1/backups/apps/services/{id} {"enabled","hour","databases",
-// "volumes","sqlite","targets"}. Naming nothing removes the policy. Targets
+// "volumes","sqlite","bucket","targets"}. Naming nothing removes the policy. Targets
 // are this service's own storage locations: null for the usual ones, [] for
 // this server only; left out, they stay as they are.
 func (s *Server) putBackupPolicy(w http.ResponseWriter, r *http.Request) error {
@@ -415,7 +421,7 @@ func (s *Server) putBackupPolicy(w http.ResponseWriter, r *http.Request) error {
 		return errf(400, "invalid", "", "%s", err)
 	}
 	s.log.Info("app backup policy saved", "service", target(v), "by", actor(r),
-		"databases", len(req.Databases), "volumes", len(req.Volumes), "sqlite", len(req.SQLite), "enabled", req.Enabled)
+		"databases", len(req.Databases), "volumes", len(req.Volumes), "sqlite", len(req.SQLite), "bucket", req.Bucket, "enabled", req.Enabled)
 	s.notify("backups")
 	return s.getBackups(w, r)
 }
@@ -547,7 +553,8 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) error {
 // restoreBackup loads an app backup into a service, as an operation on it:
 // POST /api/v1/backups/restore {"run","file","service", "from"? (which copy:
 // "local" or a storage location's id; default the first good one), and either
-// "database","newDatabase" (a Postgres dump), "volume" (a volume archive) or
+// "database","newDatabase" (a Postgres dump), "volume" (a volume archive),
+// nothing (a bucket's files) or
 // "database" as "<volume>/<path>" (a SQLite file, default: where it came from)}.
 // With newDatabase the dump goes into a database that must not exist yet
 // (a trial restore next to the real one); without it, "database" is
@@ -591,10 +598,12 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		return s.restoreDatabase(w, r, v, sp, src, req.Database, req.NewDatabase)
 	case strings.HasPrefix(req.File, "vol-"):
 		return s.restoreVolume(w, r, v, sp, src, req.Volume)
+	case strings.HasPrefix(req.File, "bk-"):
+		return s.restoreBucket(w, r, v, sp, src)
 	case strings.HasPrefix(req.File, "sq-"):
 		return s.restoreSQLite(w, r, v, sp, src, req.Database)
 	}
-	return errf(400, "invalid", "pick a database dump (pg-…, my-…, mg-… or sq-…) or a volume archive (vol-…) from an app backup; Passify's own backup is restored with `passifyd backup restore-data`",
+	return errf(400, "invalid", "pick a database dump (pg-…, my-…, mg-… or sq-…), a volume archive (vol-…) or a bucket's files (bk-…) from an app backup; Passify's own backup is restored with `passifyd backup restore-data`",
 		"%s can't be restored here", req.File)
 }
 
@@ -704,7 +713,21 @@ func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.S
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a volume can only be restored while it is stopped", target(v))
 	}
 	return s.restoreFile(w, r, v, src, "volume", "replacing the contents of "+vol,
-		func(ctx context.Context, rc io.Reader) error { return s.eng.RestoreVolume(ctx, dv, rc) })
+		func(ctx context.Context, rc io.Reader, _ io.Writer) error { return s.eng.RestoreVolume(ctx, dv, rc) })
+}
+
+// restoreBucket writes a backup's files into a bucket service: the one they
+// came from or another. Files that aren't in the backup stay.
+func (s *Server) restoreBucket(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, src backupFile) error {
+	if sp.Kind != spec.KindBucket || sp.Bucket == nil {
+		return errf(400, "invalid", "name a bucket service", "%s is not a bucket", target(v))
+	}
+	if v.Desired == "stopped" {
+		return errf(409, "stopped", "start it, then restore", "%s is stopped; files are written into a running bucket", target(v))
+	}
+	return s.restoreFile(w, r, v, src, "files", "writing them into "+sp.Bucket.Name+"; other files there stay", func(ctx context.Context, rc io.Reader, log io.Writer) error {
+		return s.eng.RestoreBucket(ctx, v.ID, sp.Bucket, rc, log)
+	})
 }
 
 // restoreSQLite puts one SQLite file back; the volume's other files stay.
@@ -722,11 +745,13 @@ func (s *Server) restoreSQLite(w http.ResponseWriter, r *http.Request, v store.S
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a SQLite database can only be restored while it is stopped", target(v))
 	}
 	return s.restoreFile(w, r, v, src, "SQLite database", "replacing "+name,
-		func(ctx context.Context, rc io.Reader) error { return s.eng.RestoreSQLite(ctx, dv, path, rc) })
+		func(ctx context.Context, rc io.Reader, _ io.Writer) error {
+			return s.eng.RestoreSQLite(ctx, dv, path, rc)
+		})
 }
 
 // restoreFile runs a restore from a backup file as an operation.
-func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Service, src backupFile, what, doing string, restore func(context.Context, io.Reader) error) error {
+func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Service, src backupFile, what, doing string, restore func(ctx context.Context, r io.Reader, log io.Writer) error) error {
 	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "restore", Actor: actor(r),
 		Steps: []string{"Fetch backup", "Restore " + what}, IdemKey: r.Header.Get("Idempotency-Key"),
@@ -739,7 +764,9 @@ func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Ser
 		defer rc.Close()
 		rep.Step("Restore " + what)
 		rep.Logf("%s", doing)
-		return restore(ctx, rc)
+		lw := rep.Writer()
+		defer lw.Flush()
+		return restore(ctx, rc, lw)
 	})
 	if err != nil {
 		return err

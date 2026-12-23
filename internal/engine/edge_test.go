@@ -27,6 +27,11 @@ func TestEdgeLeftToTheProxy(t *testing.T) {
 	withAlias := summary("c1", false, front)
 	withAlias.NetworkSettings.Networks["pfy-env"].Aliases = []string{"st", composeAlias("st", "front")}
 
+	lost := summary("c1", false, front)
+	delete(lost.NetworkSettings.Networks, "pfy-env")
+	shares := lost
+	shares.HostConfig.NetworkMode = "container:abc"
+
 	cases := []struct {
 		name string
 		s    store.Service
@@ -40,6 +45,8 @@ func TestEdgeLeftToTheProxy(t *testing.T) {
 		{"older compose target leaves and gets its alias", stack, summary("c1", true, front),
 			[]edgeChange{{ID: "c1", LeaveEdge: true, Alias: composeAlias("st", "front")}}},
 		{"compose target with its alias is left alone", stack, withAlias, nil},
+		{"compose target that lost its network gets it back", stack, lost, []edgeChange{{ID: "c1", Alias: composeAlias("st", "front"), Off: true, Of: 1}}},
+		{"one that shares another container's network has none", stack, shares, nil},
 		{"compose database leaves", stack, summary("c2", true, map[string]string{composeServiceLabel: "db"}), []edgeChange{{ID: "c2", LeaveEdge: true}}},
 	}
 	for _, c := range cases {

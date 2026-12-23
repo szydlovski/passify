@@ -117,9 +117,34 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		          JOIN projects p ON p.id=e.project_id WHERE s.id=operations.service_id)
 		WHERE target='' AND service_id IN (SELECT id FROM services)`)
 	// Operations that were running when the daemon died can never finish.
-	_, _ = db.Exec(`UPDATE operations SET state='failed', error='interrupted: daemon restarted', finished_at=?
-	                WHERE state IN ('queued','running')`, now())
+	_, _ = db.Exec(`UPDATE operations SET state='failed', error=?, finished_at=?
+	                WHERE state IN ('queued','running')`, interrupted, now())
 	return &Store{db: db, box: box}, nil
+}
+
+// interrupted is the error of operations that ended with Passify itself.
+const interrupted = "interrupted: daemon restarted"
+
+// InterruptedOps are the last operations of services (not counting cron
+// jobs), where Passify ended before they did, or that failed and are of the
+// kind retry.
+func (s *Store) InterruptedOps(ctx context.Context, retry string) ([]Operation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations o WHERE state='failed' AND (error=? OR kind=?)
+		AND kind NOT LIKE 'job:%' AND service_id IN (SELECT id FROM services)
+		AND NOT EXISTS (SELECT 1 FROM operations n WHERE n.service_id=o.service_id AND n.kind NOT LIKE 'job:%' AND n.created_at>o.created_at)`, interrupted, retry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Operation
+	for rows.Next() {
+		o, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Close() error { return s.db.Close() }

@@ -127,6 +127,9 @@ func (e *Engine) RunJob(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if s.LiveImage == "" || s.DeployedRevision == 0 {
 		return errors.New("the service isn't deployed yet")
 	}
+	if err := e.movePending(ctx, s.ID); err != nil {
+		return err
+	}
 	if x, err := e.at(ctx, s.ID); err != nil {
 		return err
 	} else if x != e {

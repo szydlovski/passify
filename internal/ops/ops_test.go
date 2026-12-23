@@ -87,3 +87,23 @@ func TestIdempotencyKeyReturnsSameOp(t *testing.T) {
 		t.Fatalf("retry with the same key must return %s, got %s (%v)", a.ID, b.ID, err)
 	}
 }
+
+func TestBriefOperationsAreWaitedFor(t *testing.T) {
+	r, _ := newRunner(t)
+	ctx := context.Background()
+	release := make(chan struct{})
+	if _, err := r.Start(ctx, Request{ServiceID: "svc_c", Kind: "clean up", Brief: true}, func(context.Context, *Reporter) error { <-release; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+	stay := make(chan struct{})
+	if _, err := r.Start(ctx, Request{ServiceID: "svc_c", Kind: "deploy"}, func(context.Context, *Reporter) error { <-stay; return nil }); err != nil {
+		t.Fatalf("after a brief operation: %v", err)
+	}
+	var busy *BusyError
+	if _, err := r.Start(ctx, Request{ServiceID: "svc_c", Kind: "deploy"}, nil); !errors.As(err, &busy) {
+		t.Errorf("a deploy is not waited for: %v", err)
+	}
+	close(stay)
+	r.Wait()
+}

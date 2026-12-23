@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"passify/internal/alert"
@@ -49,6 +50,9 @@ type Server struct {
 	hookKey string
 	rel     releaseCache
 
+	redeployMu   sync.Mutex     // redeployKey and redeployTurn
+	redeployTurn map[string]int // how many moves asked for a service
+
 	dns      *dns.Manager
 	panel    fs.FS // built panel to serve, if any
 	version  string
@@ -68,6 +72,7 @@ type Server struct {
 	wildcard      *wildcard.Issuer
 	previews      *previewState
 	fleet         *fleet.Fleet
+	reachOf       func(serverID string) fleet.Reach // tests; nil: the fleet's
 	slots         slotStore
 	registrations regLimit
 	deliveries    deliverySeen
@@ -100,12 +105,15 @@ type Options struct {
 
 func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, gh *github.Client, log *slog.Logger, token, hookKey string) *Server {
 	s := &Server{st: st, eng: eng, runner: runner, hub: hub, gh: gh, log: log, token: token, hookKey: hookKey,
-		limit: &limiter{fails: map[string]*failState{}}, previews: newPreviewState()}
+		limit: &limiter{fails: map[string]*failState{}}, previews: newPreviewState(), redeployTurn: map[string]int{}}
 	if st != nil {
 		s.sessions = st
 	}
 	if eng != nil {
 		eng.SetRouteHook(s.routeHook)
+		if runner != nil {
+			runner.Refuse(s.refuseWhileMoving)
+		}
 	}
 	return s
 }
@@ -519,6 +527,11 @@ func (s *Server) servicesView(ctx context.Context, f store.ServiceFilter) ([]Ser
 	if err != nil {
 		s.log.Warn("docker status unavailable", "err", err)
 		statuses = map[string]engine.Status{}
+		for _, v := range svcs { // "missing" would be a guess
+			if v.DeployedRevision > 0 {
+				statuses[v.ID] = engine.Status{State: "unreachable"}
+			}
+		}
 	}
 	out := make([]ServiceView, 0, len(svcs))
 	urls := s.serviceURLs(ctx)

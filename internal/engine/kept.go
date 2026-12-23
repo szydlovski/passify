@@ -35,6 +35,9 @@ type Kept struct {
 	// External: the volumes were there before the service. Passify forgets
 	// them instead of deleting them.
 	External bool `json:"external,omitempty"`
+	// Unfinished: a move that failed left it, so it may be newer than what
+	// the service runs on.
+	Unfinished bool `json:"unfinished,omitempty"`
 	// Revision is the service's last one that ran on this copy.
 	Revision int       `json:"revision"`
 	Since    time.Time `json:"since"`
@@ -105,6 +108,14 @@ func (e *Engine) DropKept(ctx context.Context, serviceID, id string) error {
 }
 
 func (e *Engine) dropKept(ctx context.Context, k Kept) error {
+	if k.Kind == "move" {
+		if err := e.movePending(ctx, k.ServiceID); err != nil {
+			return err
+		}
+		if s, err := e.st.Service(ctx, k.ServiceID); err == nil && s.DeployedRevision > 0 && e.Placement(k.ServiceID) == k.Server {
+			return errors.New("the service runs on that server again")
+		}
+	}
 	if !k.External && !(k.Server != "" && e.serverGone(ctx, k.Server)) {
 		x, err := e.on(ctx, k.Server)
 		if err != nil {

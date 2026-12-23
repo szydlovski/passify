@@ -173,6 +173,7 @@ func volumeService(vol string) string {
 }
 
 func runDocker(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	defer dockerChanged()
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = cliEnvOf(ctx)
 	cmd.Stdin = stdin

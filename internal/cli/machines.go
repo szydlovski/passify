@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"passify/internal/mcp"
 )
@@ -86,12 +87,14 @@ func (a *app) cmdMove(ctx context.Context, c *mcp.Client, args []string) error {
 	fs := flag.NewFlagSet("move", flag.ContinueOnError)
 	noWait := fs.Bool("no-wait", false, "")
 	yes := fs.Bool("yes", false, "")
+	withData := fs.Bool("with-data", false, "")
+	replace := fs.Bool("replace", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 2 {
-		return errors.New("usage: passify move <project.environment.name> <server|main> [--yes]")
+	if len(pos) != 2 || (*replace && !*withData) {
+		return errors.New("usage: passify move <project.environment.name> <server|main> [--with-data [--replace]] [--yes]")
 	}
 	svc := url.PathEscape(pos[0])
 	var cur struct {
@@ -109,12 +112,15 @@ func (a *app) cmdMove(ctx context.Context, c *mcp.Client, args []string) error {
 		fmt.Fprintf(a.out, "%s already runs on %s\n", pos[0], firstOf(to, "the main server"))
 		return nil
 	}
+	if *withData {
+		return a.moveWithData(ctx, c, svc, pos[0], to, *replace, *yes, !*noWait)
+	}
 	if to == "" {
 		delete(cur.Spec, "server")
 	} else {
 		cur.Spec["server"] = to
 	}
-	// Nothing moves with the service: say what stays behind first.
+	// The data doesn't move this way: say what stays behind first.
 	var plan struct {
 		Warnings []string `json:"warnings"`
 	}
@@ -125,7 +131,7 @@ func (a *app) cmdMove(ctx context.Context, c *mcp.Client, args []string) error {
 		for _, w := range plan.Warnings {
 			fmt.Fprintln(a.out, "warning: "+w)
 		}
-		return errors.New("nothing was changed; run it again with --yes to move it anyway")
+		return errors.New("nothing was changed; run it again with --with-data to take the data along, or with --yes to move without it")
 	}
 	var res struct {
 		Operation *operation `json:"operation"`
@@ -143,6 +149,45 @@ func (a *app) cmdMove(ctx context.Context, c *mcp.Client, args []string) error {
 		return nil
 	}
 	return a.follow(ctx, c, *res.Operation)
+}
+
+// moveWithData shows what a move with data copies, and does it with yes.
+func (a *app) moveWithData(ctx context.Context, c *mcp.Client, svc, name, to string, replace, yes, wait bool) error {
+	var p struct {
+		Volumes []struct {
+			Name  string `json:"name"`
+			Bytes int64  `json:"bytes"`
+		} `json:"volumes"`
+		Bytes    int64    `json:"bytes"`
+		Free     int64    `json:"free"`
+		Replaces []string `json:"replaces"`
+		Callers  []string `json:"callers"`
+		Notes    []string `json:"notes"`
+	}
+	path := "/services/" + svc + "/move"
+	if err := c.JSON(ctx, "POST", path, nil, map[string]any{"server": to, "plan": true}, &p); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "%s moves to %s with %s of data (%s free there)\n", name, firstOf(to, "the main server"), size(p.Bytes), size(p.Free))
+	for _, v := range p.Volumes {
+		fmt.Fprintf(a.out, "  %s  %s\n", v.Name, size(v.Bytes))
+	}
+	if len(p.Callers) > 0 {
+		fmt.Fprintf(a.out, "  deployed again afterwards: %s\n", strings.Join(p.Callers, ", "))
+	}
+	for _, n := range p.Notes {
+		fmt.Fprintln(a.out, "  "+n)
+	}
+	for _, v := range p.Replaces {
+		fmt.Fprintf(a.out, "  data from before there is deleted: %s\n", v)
+	}
+	if len(p.Replaces) > 0 && !replace {
+		return errors.New("nothing was changed; the new server still has data of this service from before. Run it again with --replace --yes to delete that data and move")
+	}
+	if !yes {
+		return errors.New("nothing was changed. The service is away while its data is copied; run it again with --yes")
+	}
+	return a.startOp(ctx, c, path, nil, map[string]any{"server": to, "replace": replace}, wait)
 }
 
 // renameMachine: machines rename <old> <new>. "main" (or the main
