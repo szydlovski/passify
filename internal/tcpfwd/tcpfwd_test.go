@@ -3,6 +3,7 @@ package tcpfwd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -91,4 +92,33 @@ func TestCloseRightAfterSync(t *testing.T) {
 		f.Close()
 	}
 	time.Sleep(50 * time.Millisecond) // a panicking goroutine would take the test down
+}
+
+// A taken port moves elsewhere on the same address when the rule allows it.
+func TestPortTaken(t *testing.T) {
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	port := taken.Addr().(*net.TCPAddr).Port
+	f := New(slog.New(slog.DiscardHandler))
+	defer f.Close()
+	r := Rule{Network: "tcp4", Host: "127.0.0.1", Port: port, Upstream: func(context.Context) (string, error) { return "", errors.New("none") }}
+	f.Sync([]Rule{r})
+	if st := f.Statuses()[0]; st.Listening || st.Actual != 0 {
+		t.Errorf("without leave: %+v", st)
+	}
+	f.Sync(nil)
+	r.Elsewhere = true
+	f.Sync([]Rule{r})
+	st := f.Statuses()[0]
+	if !st.Listening || st.Actual == 0 || st.Actual == port {
+		t.Fatalf("%+v", st)
+	}
+	c, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", st.Actual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
 }

@@ -43,6 +43,9 @@ func (e *Engine) Stats(ctx context.Context, serviceID string) ([]ContainerStats,
 			return nil, err
 		}
 		if x != e {
+			// A server that was just cut off isn't known to be yet.
+			cctx, cancel := context.WithTimeout(cctx, 4*time.Second)
+			defer cancel()
 			return x.Stats(cctx, serviceID)
 		}
 		ctx = cctx
