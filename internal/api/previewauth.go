@@ -142,9 +142,9 @@ func (s *Server) previewFront(w http.ResponseWriter, r *http.Request, ph preview
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.URL.Path {
 	case previewPath + "/check":
-		s.gateCheck(w, r, s.previewGate(ph), host)
+		s.gateCheck(w, r, s.previewGate(ph).on(host), host)
 	case previewPath + "/auth":
-		s.gateAuth(w, r, s.previewGate(ph), host)
+		s.gateAuth(w, r, s.previewGate(ph).on(host), host)
 	default:
 		s.previewWaking(w, r, ph)
 	}

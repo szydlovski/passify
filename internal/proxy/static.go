@@ -49,7 +49,7 @@ func (s *StaticSite) handler() map[string]any {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		hdr[k] = []string{s.Headers[k]}
+		hdr[k] = []string{literal(s.Headers[k])}
 	}
 	routes := []any{
 		map[string]any{"handle": []any{map[string]any{"handler": "headers", "response": map[string]any{"set": hdr, "deferred": true}}}},
