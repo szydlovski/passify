@@ -143,6 +143,14 @@ func Parse(b []byte) (*File, error) {
 				errs = append(errs, fmt.Errorf("services.%s: unknown field %q", name, k))
 			}
 		}
+		if raw, ok := m["domains"]; ok {
+			// A misspelled "access" would leave a domain open to everyone.
+			var ds []spec.Domain
+			if err := strictUnmarshal(raw, &ds); err != nil {
+				errs = append(errs, fmt.Errorf("services.%s: domains: %w", name, err))
+				continue
+			}
+		}
 		sp, _, err := Overlay(nil, f.Services[name], Source{Repo: "placeholder/repo", Branch: "main"}, nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("services.%s: %w", name, err))

@@ -49,9 +49,12 @@ func TestDomainOptionsInTheFile(t *testing.T) {
 	}
 }
 
-// A password has no place in the file: it is refused, not ignored.
+// A password has no place in the file, and a misspelled option would leave
+// the domain open: both are refused, not ignored.
 func TestNoPasswordInTheFile(t *testing.T) {
-	if _, err := Parse([]byte(`{"services":{"web":{"image":"nginx","domains":[{"host":"acme.dev","port":80,"access":"password","password":"sesame"}]}}}`)); err == nil {
-		t.Error("a password in the file went through")
+	for _, bad := range []string{`"access":"password","password":"sesame"`, `"acces":"password"`} {
+		if _, err := Parse([]byte(`{"services":{"web":{"image":"nginx","domains":[{"host":"acme.dev","port":80,` + bad + `}]}}}`)); err == nil {
+			t.Errorf("%s in the file went through", bad)
+		}
 	}
 }

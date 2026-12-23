@@ -144,6 +144,22 @@ func both(a, b []string) []string {
 	return out
 }
 
+// normalizeDomains writes down which page an uptime check asks for, so that
+// turning one on is a change a plan shows.
+func (s *Service) normalizeDomains() {
+	for i := range s.Domains {
+		d := &s.Domains[i]
+		if d.Uptime == nil || d.Uptime.Path != "" {
+			continue
+		}
+		u := *d.Uptime
+		if u.Path = "/"; len(d.Paths) > 0 {
+			u.Path = d.Paths[0]
+		}
+		d.Uptime = &u
+	}
+}
+
 // StrictestGuard is the protection an address needs that stands in for all
 // of a service's domains (its generated one): enough that it is never a way
 // around any of them.

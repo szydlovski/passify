@@ -262,7 +262,7 @@ func (a *app) cmdUptime(ctx context.Context, c *mcp.Client, args []string) error
 		return a.printJSON(out)
 	}
 	if len(out.Targets) == 0 {
-		fmt.Fprintf(a.out, "No domain of %s is checked. Turn it on: passify domains set %s <host> --check /\n", pos[0], pos[0])
+		fmt.Fprintf(a.out, "No deployed domain of %s is checked. Turn it on: passify domains set %s <host> --check /\n", pos[0], pos[0])
 		return nil
 	}
 	w := a.table()

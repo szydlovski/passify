@@ -132,3 +132,16 @@ func TestStrictestGuard(t *testing.T) {
 		t.Errorf("%+v", g)
 	}
 }
+
+// Turning on a check with nothing else set is a change, not an empty one.
+func TestUptimeAloneIsAChange(t *testing.T) {
+	mk := func(u *Uptime) *Service {
+		s := &Service{Kind: KindApp, Image: "nginx", Domains: []Domain{{Host: "acme.dev", Paths: []string{"/api"}, Port: 80, DomainOptions: DomainOptions{Uptime: u}}}}
+		s.Normalize("web")
+		return s
+	}
+	p := Diff(mk(nil), mk(&Uptime{}))
+	if len(p.Changes) != 1 || p.Changes[0].Path != "domains[0].uptime.path" || p.Changes[0].To != "/api" || p.Effect != "routes" {
+		t.Errorf("%+v", p)
+	}
+}

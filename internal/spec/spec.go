@@ -517,6 +517,7 @@ func (s *Service) Normalize(name string) {
 		}
 	}
 	s.Upgrade()
+	s.normalizeDomains()
 	if s.Kind == KindDatabase && s.Database != nil && s.Database.Shared {
 		// Passify names the database and login (store.CreateService) and
 		// keeps them; the server's version is the shared one.
