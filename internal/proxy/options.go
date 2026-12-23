@@ -59,3 +59,12 @@ func responseHeaders(h map[string]string) map[string]any {
 // literal keeps Caddy from filling in {placeholders}, which can read files
 // and the environment.
 func literal(v string) string { return strings.ReplaceAll(v, "{", `\{`) }
+
+// hideCookies takes Passify's own cookies out of a request before a service
+// gets it: they are for passifyd, and would let whoever has them in.
+func hideCookies() map[string]any {
+	drop := func(re string) any { return map[string]any{"search_regexp": re, "replace": ""} }
+	return map[string]any{"handler": "headers", "request": map[string]any{"replace": map[string]any{
+		"Cookie": []any{drop(`(^|;\s*)passify_(access_[A-Za-z0-9_-]+|preview|probe)=[^;]*`), drop(`^;\s*`)},
+	}}}
+}

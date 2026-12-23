@@ -175,10 +175,10 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 		var all []store.Service
 		for i := range plan.Changes {
 			if o := &plan.Changes[i]; o.sp != nil {
-				all = append(all, store.Service{ID: id(o), Name: o.Service, Project: p.Name, Environment: env.Name, Spec: o.sp})
+				all = append(all, store.Service{ID: id(o), EnvID: env.ID, Name: o.Service, Project: p.Name, Environment: env.Name, Spec: o.sp})
 			}
 		}
-		if err := s.domainClash(store.WithPlanned(ctx, all), id(c), c.sp); err != nil {
+		if err := s.domainClash(context.WithValue(store.WithPlanned(ctx, all), stackEnvKey{}, env.ID), id(c), c.sp); err != nil {
 			c.Action, c.Error = "error", errorText(err)
 			return
 		}

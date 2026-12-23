@@ -28,6 +28,9 @@
 #
 #   FLEET       name prefix (default passify-fleet); several can run at once
 #   FLEET_NODES 1 starts main only (default 2)
+#   FLEET_DISK  give each server a disk of its own of this many MiB, which
+#               Docker's data and /data share, so that it can be filled
+#               (needs root)
 #
 # Passify's data is /data on main. passifyd runs under a small loop that
 # stands in for systemd: it restarts it, and puts passifyd.prev back when a
@@ -108,6 +111,16 @@ SUP
   docker exec -d "$1" /opt/passify/supervise
 }
 
+# disk_for BOX: a file system of FLEET_DISK MiB, as the volume BOX-disk.
+disk_for() {
+  local img dev; img="$(mktemp)"
+  truncate -s "${FLEET_DISK}M" "$img"
+  mkfs.ext4 -q -m 0 "$img"
+  dev="$(losetup -f --show "$img")"
+  rm "$img" # the loop device keeps it until down
+  docker volume create -o type=ext4 -o device="$dev" "$1-disk" >/dev/null
+}
+
 up() {
   local bin="${1:-}"; [ -n "$bin" ] || die "usage: fleet.sh up <passifyd> [image…]"
   shift
@@ -117,10 +130,16 @@ up() {
   docker network create "$FLEET" >/dev/null
   local b boxes=("$MAIN")
   [ "${FLEET_NODES:-2}" = 1 ] || boxes+=("$NODE")
+  local disk=()
   for b in "${boxes[@]}"; do
-    docker run -d --privileged --name "$b" --hostname "${b#"$FLEET"-}" --network "$FLEET" \
+    if [ -n "${FLEET_DISK:-}" ]; then disk_for "$b"; disk=(-v "$b-disk:/var/lib/docker"); fi
+    docker run -d --privileged --name "$b" --hostname "${b#"$FLEET"-}" --network "$FLEET" "${disk[@]}" \
       -e DOCKER_TLS_CERTDIR= "$IMAGE" dockerd --host=unix:///var/run/docker.sock >/dev/null
     docker exec "$b" mkdir -p /opt/passify /data
+    if [ -n "${FLEET_DISK:-}" ]; then
+      losetup -d "$(docker volume inspect -f '{{.Options.device}}' "$b-disk")" # goes with the last mount
+      docker exec "$b" sh -c 'mkdir -p /var/lib/docker/passify && mount --bind /var/lib/docker/passify /data'
+    fi
     docker cp -q "$bin" "$b:/opt/passify/passifyd"
   done
   for b in "${boxes[@]}"; do wait_for 60 "Docker on $b" docker exec "$b" docker info; done
@@ -196,6 +215,7 @@ start_() {
 
 down() {
   docker rm -f -v "$MAIN" "$NODE" >/dev/null 2>&1 || true
+  docker volume rm "$MAIN-disk" "$NODE-disk" >/dev/null 2>&1 || true
   docker network rm "$FLEET" >/dev/null 2>&1 || true
 }
 

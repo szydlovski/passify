@@ -181,6 +181,7 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 type sessionStore interface {
 	CreateSession(ctx context.Context, secretHash string, se store.Session) (store.Session, error)
 	SessionByHash(ctx context.Context, secretHash string, now time.Time) (store.Session, error)
+	SessionByID(ctx context.Context, id string, now time.Time) (store.Session, error)
 	TouchSession(ctx context.Context, id string, at time.Time) error
 	Sessions(ctx context.Context, now time.Time) ([]store.Session, error)
 	DeleteSession(ctx context.Context, id string) error
@@ -217,16 +218,73 @@ func (s *Server) current(r *http.Request) (store.Session, bool) {
 	}
 	now := time.Now()
 	se, err := s.sessions.SessionByHash(r.Context(), hashSecret(c.Value), now)
-	if err != nil || subtle.ConstantTimeCompare([]byte(se.TokenFP), []byte(s.tokenFP())) != 1 {
+	if err != nil || !s.live(se, now) {
 		return store.Session{}, false
-	}
-	if se.Method == "oidc" && now.Sub(se.CreatedAt) > oidcSessionTTL {
-		return store.Session{}, false // made before this limit, or simply old
 	}
 	if now.Sub(se.LastSeen) > 5*time.Minute {
 		_ = s.sessions.TouchSession(r.Context(), se.ID, now)
 	}
 	return se, true
+}
+
+// live reports whether an unexpired session still counts.
+func (s *Server) live(se store.Session, now time.Time) bool {
+	if subtle.ConstantTimeCompare([]byte(se.TokenFP), []byte(s.tokenFP())) != 1 {
+		return false
+	}
+	return se.Method != "oidc" || now.Sub(se.CreatedAt) <= oidcSessionTTL // made before this limit, or simply old
+}
+
+// signer names the panel sign-in behind a request, for sign-ins on other
+// hosts that end with it: a session, or the token an agent sent.
+func (s *Server) signer(r *http.Request) (string, bool) {
+	id, ok := s.identify(r, false)
+	if !ok {
+		return "", false
+	}
+	switch {
+	case id.Kind == "session":
+		se, ok := s.current(r)
+		return "session." + se.ID, ok
+	case id.Kind == "token" && id.ReadOnly:
+		if t := s.viewerToken(r.Context()); t != nil {
+			return "viewer." + t.Hash, true
+		}
+	case id.Kind == "token":
+		return "token." + s.tokenFP(), true
+	}
+	return "", false
+}
+
+// stillSigned reports whether a signer's panel sign-in still counts.
+func (s *Server) stillSigned(ctx context.Context, signer string) bool {
+	kind, ref, _ := strings.Cut(signer, ".")
+	switch kind {
+	case "session":
+		if s.sessions == nil {
+			return false
+		}
+		now := time.Now()
+		se, err := s.sessions.SessionByID(ctx, ref, now)
+		return err == nil && s.live(se, now)
+	case "viewer":
+		t := s.viewerToken(ctx)
+		return t != nil && t.Hash == ref
+	case "token":
+		return ref == s.tokenFP()
+	}
+	return false
+}
+
+// guessKey is who wrong passwords count for: an address, or the /64
+// network of an IPv6 one, which a single customer usually has whole.
+func guessKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() || a.Is4In6() {
+		return ip
+	}
+	p, _ := a.WithZone("").Prefix(64)
+	return p.String()
 }
 
 // session returns who a valid session cookie belongs to.
@@ -312,7 +370,8 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	ip := s.clientIP(r)
-	if d := s.limit.wait(ip); d > 0 {
+	guess := guessKey(ip)
+	if d := s.limit.wait(guess); d > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
 		return errf(429, "too_many_attempts", "", "too many failed sign-in attempts: try again in %d seconds", int(d.Seconds())+1)
 	}
@@ -323,7 +382,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	method, ok := s.checkSecret(r.Context(), strings.TrimSpace(req.Secret))
-	s.limit.record(ip, ok)
+	s.limit.record(guess, ok)
 	if !ok {
 		return errf(401, "wrong_secret", "the API token is in data/api-token on the server; a read-only token comes from Settings → Access", "wrong token")
 	}

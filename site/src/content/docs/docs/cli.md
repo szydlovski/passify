@@ -71,7 +71,7 @@ passify stack link acme/app --branch main
 passify templates                   # then: passify new umami stats
 ```
 
-`passify up --plan` uploads the folder too (the server plans from what it would build), then changes nothing.
+`passify up --plan` uploads the folder too (the server plans from what it would build), then changes nothing. It and `passify stack plan` exit with an error when the file can't be applied, so a CI job can check it.
 
 `passify up` needs no Git. It packs the folder (leaving out `.git`, `node_modules`, `.env` files and whatever `.gitignore`, `.dockerignore` or `.passifyignore` name), uploads it, and builds on the server exactly as from a clone. A folder without `passify.json` deploys as one service: its Dockerfile (port from `EXPOSE`), a static site if it's only files, else Railpack.
 

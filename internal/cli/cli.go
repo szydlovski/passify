@@ -145,7 +145,8 @@ Folders and stack files:
   env pull [file]            write a service's variables to .env (or -)
   stack export [-o file]     write passify.json from what an environment runs
   stack link <owner/repo>    make the environment follow the repo's passify.json
-  stack plan|apply [file]    show or apply the linked (or a local) stack file
+  stack plan|apply [file]    show or apply the linked (or a local) stack file;
+                             plan fails when the file can't be applied
   templates                  templates to start from
   new <template> <project> [NAME=value…]
                              start a project from a template
