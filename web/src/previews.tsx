@@ -71,7 +71,7 @@ export function ProjectPreviews({ project, envs, services }: { project: string; 
             <span>{cfg.protection === "signin" ? "Visitors sign in to the panel" : cfg.protection === "password" ? "Shared password" : "Public"}</span>
           </div>
         )}
-        <div><button type="button" className="btn sm" onClick={() => setEditing(!editing)}>{editing ? "Close settings" : "Settings"}</button></div>
+        <div><button type="button" className="btn sm ro-hide" onClick={() => setEditing(!editing)}>{editing ? "Close settings" : "Settings"}</button></div>
         {editing && <PreviewSettingsForm project={project} v={v} envs={envs} services={services} onDone={() => setEditing(false)} />}
       </div>
 
@@ -107,7 +107,7 @@ function PreviewList({ project, v }: { project: string; v: Previews }) {
 
   return (
     <>
-      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+      <div className="row ro-hide" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
         <label className="field" style={{ flex: "0 1 200px" }}><span>Pull request number</span>
           <input className="input mono" inputMode="numeric" value={number} placeholder="12" onChange={(e) => setNumber(e.target.value.replace(/\D/g, ""))} /></label>
         <button type="button" className="btn" style={{ flex: "none" }} disabled={!number || !v.settings.enabled || busy === "new"}
@@ -164,8 +164,8 @@ function PreviewList({ project, v }: { project: string; v: Previews }) {
                       {p.expiresAt && <div>Removed in {left(p.expiresAt)}</div>}
                     </td>
                     <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                      {p.state === "sleeping" && <button type="button" className="btn sm" disabled={!!busy} onClick={() => act("w" + p.number, () => api.wakePreview(project, p.number), `Waking #${p.number}`)}>Wake</button>}
-                      {p.state === "ready" && <button type="button" className="btn sm" disabled={!!busy} onClick={() => act("s" + p.number, () => api.sleepPreview(project, p.number), `#${p.number} is going to sleep`)}>Sleep</button>}{" "}
+                      {p.state === "sleeping" && <button type="button" className="btn sm ro-hide" disabled={!!busy} onClick={() => act("w" + p.number, () => api.wakePreview(project, p.number), `Waking #${p.number}`)}>Wake</button>}
+                      {p.state === "ready" && <button type="button" className="btn sm ro-hide" disabled={!!busy} onClick={() => act("s" + p.number, () => api.sleepPreview(project, p.number), `#${p.number} is going to sleep`)}>Sleep</button>}{" "}
                       <button type="button" className="btn sm danger" onClick={() => remove(p.number)}>Remove…</button>
                     </td>
                   </tr>

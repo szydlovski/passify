@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNod
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Operation, type Service } from "../api";
-import { ago, Crumbs, sourceLine, describeError, Icon, Menu, useConfirm, useToast } from "../ui";
+import { ago, Crumbs, sourceLine, describeError, Icon, Menu, useConfirm, useReadOnly, useToast } from "../ui";
 import { fromDataTransfer, fromFiles, pack, send, siteName, size, tidy, type DropFile } from "../drop";
 import { copyText } from "../clipboard";
 
@@ -109,6 +109,7 @@ export function DropPage() {
     }
   };
 
+  const readOnly = useReadOnly();
   const live = job?.serviceId ? (services.data ?? []).find((s) => s.id === job.serviceId) : undefined;
   const noPlatform = platform.isSuccess && !platform.data.domain;
 
@@ -130,10 +131,10 @@ export function DropPage() {
         </div>
       )}
 
-      <DropZone disabled={busy} onRead={(read) => run(read)}>
+      {!readOnly && <DropZone disabled={busy} onRead={(read) => run(read)}>
         {job ? <JobView job={job} op={op.data} live={live} onReset={() => setJob(null)} />
           : <ZoneIdle platform={platform.data?.domain} onFiles={(files) => run(() => fromFiles(files))} />}
-      </DropZone>
+      </DropZone>}
 
       {drops.length > 0 && (
         <div className="col-main" style={{ gap: 10 }}>
@@ -190,7 +191,7 @@ function Pickers({ onFiles, compact }: { onFiles: (files: File[]) => void; compa
   };
   const dirAttrs = { webkitdirectory: "", directory: "" } as Record<string, string>;
   return (
-    <div className="actions" style={{ justifyContent: "center" }}>
+    <div className="actions ro-hide" style={{ justifyContent: "center" }}>
       <input ref={folder} type="file" hidden multiple {...dirAttrs} onChange={(e) => take(e.currentTarget)} />
       {!compact && <input ref={zip} type="file" hidden accept=".zip,application/zip,.html,text/html" onChange={(e) => take(e.currentTarget)} />}
       <button type="button" className={"btn" + (compact ? " sm" : "")} onClick={() => folder.current?.click()}>{compact ? "Update" : "Choose folder"}</button>

@@ -189,6 +189,7 @@ export function PortsCard({ s, value, saved, onChange }: { s: Service; value: Po
 
 export function LimitsCard({ value, onChange }: { value: Spec["limits"]; onChange: (v: Spec["limits"]) => void }) {
   const l = value ?? {};
+  const [cpus, setCpus] = useState(""); // as typed: "0." is on its way to 0.5
   const set = (patch: NonNullable<Spec["limits"]>) => {
     const n = { ...l, ...patch };
     if (!n.cpus) delete n.cpus;
@@ -200,8 +201,13 @@ export function LimitsCard({ value, onChange }: { value: Spec["limits"]; onChang
       <div className="card-title">Resources</div>
       <div className="row" style={{ flexWrap: "wrap" }}>
         <label className="field" style={{ flex: "1 1 140px" }}><span>CPU limit (cores)</span>
-          <input className="input mono" value={l.cpus ?? ""} placeholder="no limit" inputMode="decimal"
-            onChange={(e) => { const v = e.target.value.replace(",", ".").replace(/[^\d.]/g, ""); set({ cpus: v ? Number(v) : undefined }); }} />
+          <input className="input mono" value={(Number(cpus) || undefined) === l.cpus ? cpus : l.cpus ?? ""} placeholder="no limit" inputMode="decimal"
+            onChange={(e) => {
+              const [whole, ...part] = e.target.value.replace(/,/g, ".").replace(/[^\d.]/g, "").split(".");
+              const v = part.length ? `${whole}.${part.join("")}` : whole;
+              setCpus(v);
+              set({ cpus: Number(v) || undefined });
+            }} />
           <small>0.5 is half a core. Above it the service is slowed, not stopped.</small></label>
         <label className="field" style={{ flex: "1 1 140px" }}><span>Memory limit (MiB)</span>
           <input className="input mono" value={l.memory ?? ""} placeholder="no limit" inputMode="numeric"

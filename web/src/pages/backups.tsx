@@ -293,7 +293,8 @@ function RestoreDatabase({ run, item, info, onClose }: { run: BackupRun; item: B
   // In a compose stack, a dump goes back into the same compose service.
   const part = item.database?.includes("/") ? item.database.split("/")[0] + "/" : "";
   const choices = (target?.databases ?? []).filter((d) => d.startsWith(part));
-  const [replaceDb, setReplaceDb] = useState(item.database && choices.includes(item.database) ? item.database : choices[0] ?? "");
+  const [picked, setReplaceDb] = useState(item.database ?? "");
+  const replaceDb = choices.includes(picked) ? picked : choices[0] ?? ""; // another service has other databases
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
   const [from, setFrom] = useState("");

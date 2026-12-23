@@ -7,7 +7,8 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ref, type Service } from "./api";
 import { EnvEditor } from "./envEditor";
-import { Icon, useConfirm, useToast } from "./ui";
+import { applyEdits, editsOf, overwritten, type Edits } from "./edits";
+import { Icon, isStale, useConfirm, useToast } from "./ui";
 import { Waiting } from "./loading";
 import { copyText } from "./clipboard";
 
@@ -16,28 +17,26 @@ export function SharedVariables({ project, env, services }: { project: string; e
   const toast = useToast();
   const ask = useConfirm();
   const q = useQuery({ queryKey: ["envvars", project, env], queryFn: () => api.envVars(project, env) });
-  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [edits, setEdits] = useState<Edits>({});
   const saved = q.data?.vars ?? {};
-  const cur = draft ?? saved;
-  const dirty = draft !== null && JSON.stringify(sortObj(draft)) !== JSON.stringify(sortObj(saved));
-
-  const changed = useMemo(() => {
-    const out: string[] = [];
-    for (const k of new Set([...Object.keys(saved), ...Object.keys(cur)])) if (saved[k] !== cur[k]) out.push(k);
-    return out.sort();
-  }, [saved, cur]);
+  // What someone else saves meanwhile shows up under the edits made here.
+  const cur = useMemo(() => applyEdits(saved, edits), [saved, edits]);
+  const changed = useMemo(() => Object.keys(editsOf(saved, cur)).sort(), [saved, cur]);
+  const dirty = changed.length > 0;
 
   if (!q.data) return <Waiting q={q} what="the variables" />;
   const usedBy = q.data.usedBy ?? {};
   const affected = [...new Set(changed.flatMap((k) => usedBy[k] ?? []))].sort();
 
   const save = async () => {
+    const theirs = overwritten(saved, edits);
     let redeploy: string[] = [];
     const ok = await ask({
       title: `Save shared variables of ${env}?`, confirmLabel: "Save", busyLabel: "Saving",
       body: (
         <>
           <div>Changed: {changed.map((k) => <span key={k} className="mono chip">{k}</span>)}</div>
+          {theirs.length > 0 && <div style={{ marginTop: 8 }}>Someone else changed {theirs.map((k) => <span key={k} className="mono chip">{k}</span>)} since you started. Saving replaces their value with yours.</div>}
           <div style={{ marginTop: 8 }}>
             {affected.length
               ? <>Used by {affected.map((s) => <b key={s}>{s} </b>)}. They pick up the change on their next deploy; you can redeploy them right after saving.</>
@@ -46,14 +45,18 @@ export function SharedVariables({ project, env, services }: { project: string; e
         </>
       ),
       run: async () => {
-        const res = await api.putEnvVars(project, env, cur, q.data!.revision);
+        const res = await api.putEnvVars(project, env, cur, q.data!.revision).catch((e) => {
+          if (!isStale(e)) throw e;
+          void q.refetch();
+          throw new Error("Someone else saved these variables just now. Nothing was overwritten: close this, look at the changes again and save");
+        });
         redeploy = res.redeploy;
         qc.setQueryData(["envvars", project, env], res.variables);
         qc.invalidateQueries({ queryKey: ["activity"] });
       },
     });
     if (!ok) return;
-    setDraft(null);
+    setEdits({});
     if (redeploy.length) {
       const go = await ask({
         title: `Redeploy ${redeploy.length} service${redeploy.length > 1 ? "s" : ""}?`, confirmLabel: "Redeploy", busyLabel: "Starting",
@@ -78,7 +81,7 @@ export function SharedVariables({ project, env, services }: { project: string; e
             </div>
           </div>
         </div>
-        <EnvEditor key={q.data.revision} value={cur} onChange={setDraft} />
+        <EnvEditor key={q.data.revision} value={cur} onChange={(next) => setEdits((before) => editsOf(saved, next, before))} />
         {Object.keys(usedBy).length > 0 && (
           <div className="used-by">
             {Object.entries(usedBy).map(([k, svcs]) => (
@@ -96,7 +99,7 @@ export function SharedVariables({ project, env, services }: { project: string; e
         <div className="save-bar" role="region" aria-label="Unsaved changes">
           <span><b>Unsaved changes</b> <span className="muted">· {changed.length} variable{changed.length > 1 ? "s" : ""}</span></span>
           <span style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setDraft(null)}>Discard</button>
+            <button type="button" className="btn" onClick={() => setEdits({})}>Discard</button>
             <button type="button" className="btn primary" onClick={save}>Review & save</button>
           </span>
         </div>
@@ -146,8 +149,4 @@ function ReferenceGuide({ services }: { services: Service[] }) {
       </table>
     </div>
   );
-}
-
-function sortObj(o: Record<string, string>) {
-  return Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
 }

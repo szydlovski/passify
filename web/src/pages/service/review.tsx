@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { api, type Plan, type Service, type Spec } from "../../api";
-import { describeError, Dialog, useToast } from "../../ui";
+import { describeError, Dialog, isStale, useToast } from "../../ui";
 import { ChangeList } from "../../changes";
 
 export function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
@@ -12,6 +13,7 @@ export function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
   const [saving, setSaving] = useState<"save" | "deploy" | null>(null);
   const toast = useToast();
   const nav = useNavigate();
+  const qc = useQueryClient();
 
   useEffect(() => {
     api.plan(s.id, spec).then(setPlan).catch((e) => setErr(describeError(e)));
@@ -27,7 +29,10 @@ export function ReviewDialog({ s, spec, baseRev, onClose, onSaved }: {
       onSaved(res.service);
       if (res.operation) nav(`/p/${s.project}/${s.environment}/${s.name}/deployments?op=${res.operation.id}`);
     } catch (e) {
-      setErr(describeError(e));
+      if (isStale(e)) {
+        void qc.invalidateQueries({ queryKey: ["service"] });
+        setErr({ title: "Someone else saved this service meanwhile", body: "Nothing was overwritten. Close this and choose Discard to load their settings, then make your change again." });
+      } else setErr(describeError(e));
       setSaving(null);
     }
   };
