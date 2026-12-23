@@ -1,6 +1,6 @@
 # Builds the landing page and docs in site/ and publishes them to GitHub
 # Pages at https://szydlovski.github.io/passify/. Runs on GitHub's hosted
-# runners (the site needs nothing from balto). release.yml starts it after
+# runners. release.yml starts it after
 # each release, so the docs never describe a version that isn't out yet; for
 # a correction in between, run it by hand on a branch that holds only that.
 name: pages
