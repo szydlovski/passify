@@ -40,6 +40,14 @@ for (const [net, limits] of [["", null], [" on a slow connection", slow]]) {
       // from here comes up to half a second late.
       await p.addInitScript(({ source, flags }) => {
         const text = new RegExp(source, flags);
+        // Something to see: the loading screen, or the page. The browser's
+        // own first-contentful-paint leaves out a spinner drawn with borders.
+        const seen = () => {
+          const e = document.querySelector(".boot .spinner, main");
+          if (e && e.getClientRects().length && performance.getEntriesByName("first-paint").length) window.__seen = performance.now();
+          else requestAnimationFrame(seen);
+        };
+        requestAnimationFrame(seen);
         const look = () => {
           const main = document.querySelector("main");
           if (main && [...main.querySelectorAll("*")].some((e) => !e.children.length && text.test(e.textContent.trim()) || text.test([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join("").trim()))) {
@@ -51,7 +59,7 @@ for (const [net, limits] of [["", null], [" on a slow connection", slow]]) {
       const open = async (what) => {
         await p.goto(base + path, { waitUntil: "commit" });
         await p.waitForFunction(() => window.__shown, null, { timeout: 60_000 });
-        const [first, content] = await p.evaluate(() => [performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null, window.__shown]);
+        const [first, content] = await p.evaluate(() => [window.__seen ?? null, window.__shown]);
         if (first !== null) out.push({ name: `${what}${name}${net}, first sight`, ms: first });
         out.push({ name: `${what}${name}${net}, its content`, ms: content });
       };

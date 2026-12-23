@@ -36,6 +36,7 @@ var scenarios = []scenario{
 	{"databases", "what idle databases cost", 1, []string{appImage, dbImage}, seedDatabases, runDatabases},
 	{"unreachable", "pages while the second server doesn't answer", 2, []string{appImage}, seedUnreachable, runUnreachable},
 	{"large", "back up and restore a database and a volume of --gb each", 1, []string{appImage, dbImage, "alpine:3"}, seedLarge, runLarge},
+	{"move", "move a database and a volume of --gb each to another server and back", 2, []string{appImage, dbImage, "alpine:3"}, seedLarge, runMove},
 	{"loop", "deploy, stop, start and read in a loop (--minutes); what grows", 1, []string{appImage}, seedLoop, runLoop},
 }
 
@@ -58,7 +59,7 @@ func main() {
 	services := flag.Int("services", 100, "how many services to fill the server with")
 	cpus := flag.Float64("cpus", 0, "limit the server to this many cores")
 	minutes := flag.Float64("minutes", 10, "how long the loop scenario runs")
-	gb := flag.Int("gb", 5, "size of the database and of the volume in the large scenario")
+	gb := flag.Int("gb", 5, "size of the database and of the volume in the large and move scenarios")
 	out := flag.String("out", "", "write every number here, as JSON")
 	keep := flag.Bool("keep", false, "leave the server running afterwards")
 	flag.Usage = func() {
