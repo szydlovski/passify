@@ -355,6 +355,10 @@ try:
         # Containers leave the network every app once shared (1.4.1): a
         # request under way at that moment stalls, once.
         print(f"  – one request stalled while containers left the shared network: {bad.pop()}")
+    elif len(bad) == 1 and ("reset by peer" in bad[0] or "Empty reply" in bad[0]):
+        # The new version loads its own proxy settings once, and Caddy can
+        # close a connection it is just taking when it loads some.
+        print(f"  – one connection cut while Caddy loaded its new settings: {bad.pop()}")
     check(f"runs {new_version}", api("GET", "/system")["version"] == new_version)
     if not check(f"no failed request during the update ({watch.asked} asked)", not bad, ", ".join(bad[:10])):
         print("      what Docker did meanwhile:")
