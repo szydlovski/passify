@@ -38,4 +38,4 @@ Passify can't tell you that its own main server is down: use a check from outsid
 
 Each channel has a **Test** button. Every channel gets every alert. Read-only users see neither the Discord URL nor the bot's token.
 
-Agents: `PUT /api/v1/system/alerts` takes `discordUrl`, `telegram: {botToken, chat}`, `serverOffline` and `certificates`. Fields you leave out keep their value.
+Agents: `PUT /api/v1/system/alerts` takes `discordUrl`, `telegram: {botToken, chat}`, `serverOffline` and `certificates`. Fields you leave out keep their value; `null` turns off `email` or `telegram`, and an empty address turns off the webhook or Discord.

@@ -23,6 +23,8 @@
 - `PASSIFY_TRUSTED_PROXIES` covers domains too: with another proxy in front, `allow` and the apps see the visitor's address.
 - Services no longer receive the cookies Passify sets on a protected host.
 - Wrong passwords count per network for IPv6 (/64). A dot at the end of a host name is dropped.
+- `passify domains add|set|remove` shows the warnings the panel shows, such as a password that isn't set yet.
+- `passify stack plan` and `passify up --plan` list every problem and exit with an error when the file can't be applied.
 - Header values of static sites are sent exactly as written.
 - More of a compose file needs **Allow host access** now, because it reaches past the stack: a network driver other than `bridge` on the `default` network too, a bridge by name, another stack's network as `network_mode`, a subnet that is public or in use by the server, `provider`, privileged hooks, and builds that are privileged, use the server's network, or read or write files outside the checkout.
 
