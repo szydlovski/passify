@@ -696,10 +696,14 @@ type composeContainer struct {
 		Type   string `json:"type"`
 		Source string `json:"source"`
 	} `json:"volumes"`
-	EnvFile []struct {
+	Networks map[string]any `json:"networks"`
+	Secrets  []composeUse   `json:"secrets"`
+	Configs  []composeUse   `json:"configs"`
+	EnvFile  []struct {
 		Path string `json:"path"`
 	} `json:"env_file"`
 	Build *struct {
+		Secrets            []composeUse      `json:"secrets"`
 		Context            string            `json:"context"`
 		Dockerfile         string            `json:"dockerfile"`
 		AdditionalContexts map[string]string `json:"additional_contexts"`
@@ -710,6 +714,11 @@ type composeContainer struct {
 		CacheFrom          []string          `json:"cache_from"`
 		CacheTo            []string          `json:"cache_to"`
 	} `json:"build"`
+}
+
+// composeUse names a secret or config of the file.
+type composeUse struct {
+	Source string `json:"source"`
 }
 
 type composeHook struct {
@@ -861,6 +870,30 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 				add("bind mount " + v.Source)
 			}
 		}
+		// What only a job or a pre_start container uses is missing from
+		// Docker Compose's lists, so it can't be checked, and such a volume
+		// is mounted by its plain name, whoever it belongs to.
+		for _, v := range sv.Volumes {
+			if _, listed := doc.Volumes[v.Source]; v.Source != "" && !listed && (v.Type == "volume" || v.Type == "cluster") {
+				add("volume " + v.Source + " is used only here, so it isn't the stack's own (mount it in a service of the stack too)")
+			}
+		}
+		for _, k := range sortedKeys(sv.Networks) {
+			if _, listed := doc.Networks[k]; !listed && k != "default" {
+				add("network " + k + " is used only here (add it to a service of the stack too)")
+			}
+		}
+		for _, u := range []struct {
+			what string
+			uses []composeUse
+			all  map[string]fileRef
+		}{{"secret", sv.Secrets, doc.Secrets}, {"config", sv.Configs, doc.Configs}} {
+			for _, x := range u.uses {
+				if _, listed := u.all[x.Source]; !listed {
+					add(u.what + " " + x.Source + " is used only here (add it to a service of the stack too)")
+				}
+			}
+		}
 		for _, f := range sv.EnvFile {
 			// One with a variable still in it (see composeConfig) could be
 			// any file.
@@ -879,6 +912,11 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			}
 			if len(b.Entitlements) > 0 {
 				add("build entitlements " + strings.Join(b.Entitlements, ","))
+			}
+			for _, x := range b.Secrets {
+				if _, listed := doc.Secrets[x.Source]; !listed {
+					add("build secret " + x.Source + " is used only here (add it to a service of the stack too)")
+				}
 			}
 			if b.Privileged {
 				add("build privileged")
