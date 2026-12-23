@@ -295,6 +295,9 @@ func (a *app) printApply(res applyAnswer, applied bool) {
 	}
 }
 
+// quietWait is how long to wait for a deploy while nothing runs at all.
+var quietWait = 2 * time.Minute
+
 // followDeploys prints the deploys an apply started, prefixed by service,
 // until all have finished.
 func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []string, since time.Time) error {
@@ -304,14 +307,23 @@ func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []
 	}
 	seen := map[string]int{} // op id -> log lines printed
 	done := map[string]operation{}
+	waits := map[string]bool{} // services said to wait for another operation
 	deadline := time.Now().Add(time.Hour)
-	for len(done) < len(want) && time.Now().Before(deadline) {
+	active := time.Now()
+	for len(done) < len(want) && time.Now().Before(deadline) && time.Since(active) < quietWait {
 		var ops []operation
 		if err := c.JSON(ctx, "GET", "/operations", url.Values{"project": {l.Project}, "limit": {"100"}}, nil, &ops); err != nil {
 			return err
 		}
 		for _, op := range ops {
+			if want[op.Target] && (op.State == "running" || op.State == "queued") {
+				active = time.Now()
+			}
 			t, err := time.Parse(time.RFC3339Nano, op.CreatedAt)
+			if want[op.Target] && op.State == "running" && err == nil && t.Before(since) && !waits[op.Target] {
+				waits[op.Target] = true
+				fmt.Fprintf(a.err, "%s deploys when what runs there now (%s) has finished.\n", op.Target, op.Kind)
+			}
 			if !want[op.Target] || op.Kind != "deploy" || err != nil || t.Before(since) {
 				continue
 			}
@@ -344,10 +356,12 @@ func (a *app) followDeploys(ctx context.Context, c *mcp.Client, l Link, names []
 			failed = append(failed, t+": "+firstOf(op.Error, op.State))
 		}
 	}
-	sort.Strings(failed)
-	if len(done) < len(want) {
-		failed = append(failed, "timed out waiting for the deploys")
+	for t := range want {
+		if _, ok := done[t]; !ok {
+			failed = append(failed, t+": no deploy finished; see its Deployments page")
+		}
 	}
+	sort.Strings(failed)
 	if len(failed) > 0 {
 		return errors.New("deploy failed:\n  " + strings.Join(failed, "\n  "))
 	}

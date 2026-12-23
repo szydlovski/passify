@@ -31,7 +31,7 @@ Before you save, Passify can **plan** a change: it shows a line-by-line diff and
 
 ## Operations
 
-Every change is an **operation** (`op_…`) with steps and a log: deploys, restarts, backups, restores. One operation runs per service at a time. A second request gets `409 busy` with the running operation's id instead of piling up. Every operation records who started it: you in the panel, the API token, a push from GitHub, or an assistant through MCP.
+Every change is an **operation** (`op_…`) with steps and a log: deploys, restarts, backups, restores. One operation runs per service at a time. A second request gets `409 busy` with the running operation's id instead of piling up. Pushes and applied `passify.json` files wait instead: once the service is free, its newest version deploys, once. Every operation records who started it: you in the panel, the API token, a push from GitHub, or an assistant through MCP.
 
 ## Zero-downtime deploys
 

@@ -10,34 +10,17 @@ import (
 	"passify/internal/store"
 )
 
-func deployedService(t *testing.T, f *full, name string, sp map[string]any) string {
-	t.Helper()
-	f.do("POST", "/api/v1/projects", map[string]any{"name": "acme"}, nil)
-	var c createdSvc
-	f.want(201, "POST", "/api/v1/services", map[string]any{"project": "acme", "name": name, "deploy": true, "spec": sp}, &c)
-	if op := f.waitOp(c.Operation.ID); op.State != "succeeded" {
-		t.Fatalf("first deploy %s: %s", op.State, op.Error)
-	}
-	return c.Service.ID
-}
-
 // A rename that is refused because the service is busy changes nothing.
 func TestRenameWhileBusy(t *testing.T) {
 	f := fullServer(t)
 	id := deployedService(t, f, "web", map[string]any{"kind": "app", "image": "nginx:alpine"})
-	release := make(chan struct{})
-	op, err := f.runner.Start(context.Background(), ops.Request{ServiceID: id, Kind: "deploy"},
-		func(context.Context, *ops.Reporter) error { <-release; return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := f.hold(id)
 	rename := map[string]any{"name": "site"}
 	f.want(409, "POST", "/api/v1/services/"+id+"/rename", rename, nil)
 	if v, _ := f.st.Service(t.Context(), id); v.Name != "web" {
 		t.Errorf("refused, yet it is called %s", v.Name)
 	}
-	close(release)
-	f.waitOp(op.ID)
+	release()
 
 	// The same when it can't start for another reason.
 	if err := f.runner.Close(t.Context()); err != nil {
