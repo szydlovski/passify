@@ -847,8 +847,9 @@ func whileReachable(ctx context.Context) (context.Context, func()) {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
+	every, patience := cliCheck, cliPatience
 	go func() {
-		t := time.NewTicker(cliCheck)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		var since time.Time
 		for {
@@ -861,7 +862,7 @@ func whileReachable(ctx context.Context) (context.Context, func()) {
 				since = time.Time{}
 			} else if since.IsZero() {
 				since = time.Now()
-			} else if time.Since(since) >= cliPatience {
+			} else if time.Since(since) >= patience {
 				cancel(err)
 				return
 			}
