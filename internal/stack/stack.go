@@ -143,6 +143,14 @@ func Parse(b []byte) (*File, error) {
 				errs = append(errs, fmt.Errorf("services.%s: unknown field %q", name, k))
 			}
 		}
+		if raw, ok := m["domains"]; ok {
+			// A misspelled "access" would leave a domain open to everyone.
+			var ds []spec.Domain
+			if err := strictUnmarshal(raw, &ds); err != nil {
+				errs = append(errs, fmt.Errorf("services.%s: domains: %w", name, err))
+				continue
+			}
+		}
 		sp, _, err := Overlay(nil, f.Services[name], Source{Repo: "placeholder/repo", Branch: "main"}, nil)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("services.%s: %w", name, err))
@@ -311,6 +319,10 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 	if mapHost != nil {
 		var ds []spec.Domain
 		for _, d := range sp.Domains {
+			if !d.Serves() {
+				continue // a preview has no use for the real site's old addresses
+			}
+			d.Uptime = nil
 			if !d.Platform() {
 				d.Host = mapHost(d.Host)
 				if d.Host == "" {
@@ -319,7 +331,7 @@ func Overlay(cur *spec.Service, raw json.RawMessage, src Source, mapHost func(st
 			}
 			ds = append(ds, d)
 		}
-		sp.Domains = dedupeDomains(ds)
+		sp.Domains = spec.MergeDomains(ds)
 	}
 	return &sp, fields, nil
 }
@@ -368,22 +380,6 @@ func keepHostMounts(cur, next []spec.Volume) []spec.Volume {
 		}
 	}
 	return next
-}
-
-// dedupeDomains drops a domain that routes the same host and paths as an
-// earlier one, which mapping hosts can produce.
-func dedupeDomains(ds []spec.Domain) []spec.Domain {
-	seen := map[string]bool{}
-	var out []spec.Domain
-	for _, d := range ds {
-		k := d.Host + " " + strings.Join(d.Paths, ",")
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		out = append(out, d)
-	}
-	return out
 }
 
 func firstKind(a, b spec.Kind) spec.Kind {
@@ -619,7 +615,7 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 		sp.Files = files
 		if sp.Kind == spec.KindStatic {
 			for i := range sp.Domains {
-				if sp.Domains[i].Port == 80 {
+				if sp.Domains[i].Port == 80 && sp.Domains[i].Serves() {
 					sp.Domains[i].Port = 0
 				}
 			}

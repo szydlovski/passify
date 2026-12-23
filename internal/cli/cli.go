@@ -78,6 +78,8 @@ Everyday:
   logs <service>             recent logs (-n 200, -f to follow)
   traffic <service>          requests, errors, latency, visitors, top paths
                              (--range 1h|24h|7d|30d)
+  uptime <service>           its checked domains: up or down, uptime, incidents
+                             (--range 24h|7d|30d)
   drill [run]                the last restore drill, or run one and follow it
                              (exits 1 when it failed)
   ops [service]              recent operations
@@ -86,6 +88,19 @@ Everyday:
                              route a host to it and deploy (--port, --path,
                              --target for compose, --no-https; "platform" for
                              its platform address)
+  domains set <service> <host>
+                             change a domain. Options for add and set:
+                             --redirect <host> [--permanent]  send visitors on
+                             --access password|signin|public  who gets in
+                             --allow 203.0.113.0/24,…         only from these
+                             --open /api/webhooks,…           open to everyone
+                             --header "Name: value"           on every response
+                             --strict-https                   HTTPS only (HSTS)
+                             --check /health [--check-status 200] | --no-check
+                                                              uptime, every minute
+                             an empty value takes an option off (--allow "")
+  domains password <service> the password for --access password (on stdin;
+                             --remove takes it away)
   domains remove <service> <host> [--path /api]
   domains cert <host>        get its certificate through the connected DNS zone
                              now, before the domain points at the server
@@ -246,6 +261,8 @@ func (a *app) main(ctx context.Context, args []string) error {
 		return a.cmdTraffic(ctx, c, rest)
 	case "drill":
 		return a.cmdDrill(ctx, c, rest)
+	case "uptime":
+		return a.cmdUptime(ctx, c, rest)
 	case "domains":
 		return a.cmdDomains(ctx, c, rest)
 	case "registries":

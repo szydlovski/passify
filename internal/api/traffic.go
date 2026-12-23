@@ -28,13 +28,14 @@ func TrafficEnabled(ctx context.Context, st *store.Store) bool {
 	return on
 }
 
-// routeHook adjusts routes before the proxy loads them: previews, then
+// routeHook adjusts routes before the proxy loads them: previews,
+// protected domains, then
 // access logs for traffic analytics.
 func (s *Server) routeHook(ctx context.Context, routes []proxy.Route) []proxy.Route {
-	routes = s.previewRoutes(ctx, routes)
+	routes = s.accessRoutes(ctx, s.previewRoutes(ctx, routes))
 	if s.traffic != nil && s.traffic.Enabled() {
 		for i := range routes {
-			if routes[i].ServiceID != "" {
+			if routes[i].ServiceID != "" && routes[i].Redirect == nil {
 				routes[i].AccessLog = true
 			}
 		}

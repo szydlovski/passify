@@ -28,7 +28,8 @@ const (
 type remoteList struct {
 	mu      sync.Mutex
 	items   []container.Summary
-	at      time.Time // of items
+	ended   map[string]bool // see finishedOnes
+	at      time.Time       // of items
 	done    chan struct{}
 	started time.Time
 	err     error // of the last read that ended
@@ -36,7 +37,7 @@ type remoteList struct {
 
 // remoteContainers lists a server's Passify containers without waiting
 // longer than listWait. ok is false when the server doesn't answer.
-func (e *Engine) remoteContainers(ctx context.Context, serverID string) (items []container.Summary, ok bool) {
+func (e *Engine) remoteContainers(ctx context.Context, serverID string) (items []container.Summary, ended map[string]bool, ok bool) {
 	e.mu.Lock()
 	l := e.lists[serverID]
 	if l == nil {
@@ -46,7 +47,7 @@ func (e *Engine) remoteContainers(ctx context.Context, serverID string) (items [
 	e.mu.Unlock()
 	v, err := e.on(ctx, serverID)
 	if err != nil {
-		return nil, false // known to be out of reach
+		return nil, nil, false // known to be out of reach
 	}
 	l.mu.Lock()
 	if l.done == nil {
@@ -62,13 +63,13 @@ func (e *Engine) remoteContainers(ctx context.Context, serverID string) (items [
 	case <-done:
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		return l.items, l.err == nil
+		return l.items, l.ended, l.err == nil
 	case <-wait.C:
 	case <-ctx.Done():
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.items, time.Since(l.at) < listKeep
+	return l.items, l.ended, time.Since(l.at) < listKeep
 }
 
 func (l *remoteList) read(v *Engine) {
@@ -77,10 +78,14 @@ func (l *remoteList) read(v *Engine) {
 	res, err := v.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", LabelService),
 	})
+	var ended map[string]bool
+	if err == nil {
+		ended = finishedOnes(ctx, v.docker, res.Items)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.err = err; err == nil {
-		l.items, l.at = res.Items, time.Now()
+		l.items, l.ended, l.at = res.Items, ended, time.Now()
 	}
 	close(l.done)
 	l.done = nil

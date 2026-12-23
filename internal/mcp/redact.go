@@ -29,7 +29,7 @@ func secretMap(parent, key string) bool {
 func secretKey(key string) bool {
 	k := strings.ToLower(key)
 	return strings.Contains(k, "password") || strings.Contains(k, "secret") ||
-		strings.Contains(k, "token") || k == "apikey" || k == "privatekey" || k == "backupkey"
+		strings.Contains(k, "token") || k == "apikey" || k == "webhookurl" || k == "discordurl" || k == "privatekey" || k == "backupkey"
 }
 
 var urlPassword = regexp.MustCompile(`(://[^:/@\s]+:)[^@\s]+@`)

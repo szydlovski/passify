@@ -179,8 +179,19 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The proxy sends preview hosts here for sign-in and waking; such a
 		// host never reaches the panel or the API.
+		if strings.HasPrefix(r.URL.Path, accessPath+"/") {
+			s.accessFront(w, r)
+			return
+		}
 		if ph, ok := s.previewHostInfo(r.Host); ok {
 			s.previewFront(w, r, ph)
+			return
+		}
+		if r.URL.Path == gatePath || strings.HasPrefix(r.URL.Path, gatePath+"/") {
+			// A check for a host that isn't known (yet, right after a
+			// restart): refuse, or the panel's page would answer 200 and
+			// let the visitor in.
+			http.Error(w, "Passify can't check who you are right now. Try again in a minute.", http.StatusServiceUnavailable)
 			return
 		}
 		m.ServeHTTP(w, r)
@@ -457,7 +468,7 @@ func (s *Server) serviceURLs(ctx context.Context) map[string][]string {
 	out := map[string][]string{}
 	seen := map[string]bool{}
 	for _, r := range routes {
-		if r.ServiceID == "" || r.ServiceID == PreviewRouteID {
+		if r.ServiceID == "" || r.ServiceID == PreviewRouteID || r.Redirect != nil {
 			continue
 		}
 		scheme := "http://"
@@ -676,7 +687,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
-	ws := s.domainWarnings(r.Context(), nil, body.Spec)
+	ws := append(s.domainWarnings(r.Context(), nil, body.Spec), s.accessWarnings(r.Context(), v.ID, body.Spec)...)
 	if g := body.Spec.Git; g != nil && !strings.HasPrefix(g.Repo, engine.UploadPrefix) && g.Repo != engine.UploadWaiting {
 		switch {
 		case !body.Spec.AutoDeploy:
@@ -807,7 +818,7 @@ func (s *Server) dataSwitch(ctx context.Context, v *store.Service, new *spec.Ser
 	if new == nil || new.Database == nil || v.Spec == nil || v.Spec.Database == nil {
 		return nil
 	}
-	if s.eng.UpgradePending(ctx, v.ID) {
+	if s.eng != nil && s.eng.UpgradePending(ctx, v.ID) {
 		return errf(409, "upgrading", "try again when it is done", "this database is being upgraded")
 	}
 	new.Database.Volume = v.Spec.Database.Volume
@@ -912,6 +923,9 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	// Published TCP ports: fill in the free ones, refuse taken ones.
 	if err := s.eng.AssignPorts(ctx, selfID, sp); err != nil {
 		return &apiError{Status: 409, Code: "port_taken", Message: err.Error(), Hint: "leave public at 0 to let Passify pick a free port"}
+	}
+	if err := s.checkRedirects(ctx, selfID, sp); err != nil {
+		return err
 	}
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
@@ -1312,6 +1326,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
+	old.KeepAccess(v.Spec)
 	if err := s.dataSwitch(r.Context(), &v, old); err != nil {
 		return err
 	}
@@ -1459,6 +1474,10 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 		}
 		if s.traffic != nil {
 			_ = s.traffic.Forget(ctx, v.ID)
+		}
+		_ = s.st.SetSetting(ctx, keyAccess+v.ID, nil)
+		if u := s.uptimeChecker(); u != nil {
+			_ = u.Forget(ctx, v.ID)
 		}
 		return s.eng.SyncRoutes(ctx)
 	})

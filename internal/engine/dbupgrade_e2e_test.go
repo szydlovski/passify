@@ -492,7 +492,9 @@ func TestE2EUpgradeKilled(t *testing.T) {
 		svcs, _ := b.e.st.Services(context.Background(), store.ServiceFilter{})
 		s := b.service(svcs[0].ID)
 		if kept := b.e.KeptCopies(context.Background(), s.ID); len(kept) > 0 {
-			b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.SwitchBack(ctx, rep, s, kept[0], "test") })
+			b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error {
+				return b.e.SwitchBack(ctx, rep, s, kept[0], "test")
+			})
 			return
 		}
 		b.must(s.ID, b.upgrade(s, "17-alpine", ""))

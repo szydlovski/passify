@@ -207,7 +207,7 @@ func (e *Engine) deploySiteServer(ctx context.Context, rep *ops.Reporter, s stor
 func siteServerSpec(sp *spec.Service, image string) *spec.Service {
 	app := &spec.Service{Kind: spec.KindApp, Image: image, Server: sp.Server, Limits: sp.Limits,
 		Health: &spec.Health{StableFor: 2}}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		d.Port = SiteServerPort
 		app.Domains = append(app.Domains, d)
 	}

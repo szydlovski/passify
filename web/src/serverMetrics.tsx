@@ -11,7 +11,7 @@ const pct = (v: number) => `${v.toFixed(0)}%`;
 
 // ServerHistory shows the server's stored metrics: host charts over a range,
 // disk use, and which services use the most.
-export function ServerHistory({ id }: { id: string }) {
+export function ServerHistory({ id, sharedHost }: { id: string; sharedHost?: string }) {
   const [range, setRange] = useState<(typeof RANGES)[number]>("1h");
   const q = useQuery({ queryKey: ["server-metrics", id, range], queryFn: () => api.serverMetrics(id, range), refetchInterval: 15_000 });
   const when = (t: number) => {
@@ -50,6 +50,11 @@ export function ServerHistory({ id }: { id: string }) {
   return (
     <>
       {head}
+      {sharedHost && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          Shared host ({sharedHost === "openvz" ? "OpenVZ" : sharedHost.toUpperCase()}): load, CPU and disk activity may include other customers' servers.
+        </div>
+      )}
       <div className="metric-grid">
         <Metric title="CPU" value={pct(last.cpu)} sub={`load ${last.load.toFixed(2)}`} points={series((p) => p.cpu)} fmt={pct} when={when} />
         <Metric title="Memory" value={bytes(last.memUsed)} sub={`of ${bytes(last.memTotal)} · ${pct(memPct(last))}`} points={series(memPct)} fmt={pct} when={when} />

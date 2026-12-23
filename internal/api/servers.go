@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -48,6 +49,10 @@ type serverView struct {
 	// when it last answered over the mesh.
 	Problem   string    `json:"problem,omitempty"`
 	ReachedAt time.Time `json:"reachedAt,omitzero"`
+	// SharedHost names the container technology (lxc, openvz) when the
+	// server is one of several on a shared host: its load, CPU and disk
+	// activity may include the others.
+	SharedHost string `json:"sharedHost,omitempty"`
 }
 
 // meshView is a server's side of the WireGuard mesh.
@@ -75,7 +80,7 @@ func remoteView(r store.RemoteServer, now time.Time) serverView {
 		m.Mode, m.Error, m.PublicKey = in.Mesh.Mode, in.Mesh.Error, in.Mesh.PublicKey
 		m.Joined = in.Mesh.PublicKey != "" && r.ControlKey != ""
 	}
-	v := serverView{Remote: true, LastSeen: r.LastSeen, Hostname: in.Hostname, Version: in.Version, Mesh: m,
+	v := serverView{Remote: true, LastSeen: r.LastSeen, Hostname: in.Hostname, Version: in.Version, Mesh: m, SharedHost: in.SharedHost,
 		ServerInfo: engine.ServerInfo{ID: r.ID, Name: r.Name, OS: in.OS, Docker: in.Docker, CPUs: in.CPUs, MemoryBytes: in.MemoryBytes,
 			Containers: in.Containers, ContainersRunning: in.ContainersRunning, Images: in.Images, Status: "online"}}
 	switch {
@@ -106,7 +111,7 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	if name, err := s.st.Setting(r.Context(), mainServerNameKey); err == nil && len(name) > 0 {
 		info.Name = string(name) // renamed in the panel; otherwise Docker's host name
 	}
-	local := serverView{ServerInfo: info}
+	local := serverView{ServerInfo: info, SharedHost: metrics.SharedHost()}
 	remotes, err := s.st.RemoteServers(r.Context())
 	if err != nil {
 		return err
@@ -173,6 +178,9 @@ func (s *Server) serverCheck(ctx context.Context, sp *spec.Service) error {
 // the new one; say what it leaves behind.
 func (s *Server) moveWarnings(ctx context.Context, v store.Service, sp *spec.Service) []string {
 	out := s.domainWarnings(ctx, v.Spec, sp)
+	if v.Spec != nil && sp != nil && !reflect.DeepEqual(v.Spec.Domains, sp.Domains) {
+		out = append(out, s.accessWarnings(ctx, v.ID, sp)...)
+	}
 	if w := s.serverMoveWarning(ctx, v, sp); w != "" {
 		out = append(out, w)
 	}

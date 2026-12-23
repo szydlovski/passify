@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -186,13 +187,13 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	}
 
 	// Railpack images listen on $PORT, like on Railway.
-	if _, ok := sp.Env["PORT"]; !ok && len(sp.Domains) > 0 &&
+	if _, ok := sp.Env["PORT"]; !ok && len(sp.Served()) > 0 &&
 		(x.builtBy(ctx, image) == spec.BuilderRailpack || (sp.Git != nil && sp.Build != nil && sp.Build.Builder == spec.BuilderRailpack)) {
 		if sp.Env == nil {
 			sp.Env = map[string]string{}
 		}
-		sp.Env["PORT"] = strconv.Itoa(sp.Domains[0].Port)
-		rep.Logf("PORT=%d (the domain's port)", sp.Domains[0].Port)
+		sp.Env["PORT"] = strconv.Itoa(sp.Served()[0].Port)
+		rep.Logf("PORT=%d (the domain's port)", sp.Served()[0].Port)
 	}
 
 	if sp.Kind == spec.KindBucket {
@@ -494,8 +495,8 @@ func (e *Engine) waitHealthy(ctx context.Context, rep *ops.Reporter, name string
 		stableFor = 5 * time.Second
 	}
 	port := h.Port
-	if port == 0 && len(sp.Domains) > 0 {
-		port = sp.Domains[0].Port
+	if port == 0 && len(sp.Served()) > 0 {
+		port = sp.Served()[0].Port
 	}
 	probe := h.Path != "" && port > 0 && (e.cfg.ProbeDirect || e.Remote())
 	if h.Path != "" && !probe {
@@ -899,10 +900,12 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 	items := res.Items
 	where := map[string]string{} // container id → server
 	unreachable := map[string]bool{}
+	ended := finishedOnes(ctx, e.docker, items)
 	if e.fleet != nil {
 		servers, _ := e.st.RemoteServers(ctx)
 		type answer struct {
 			items []container.Summary
+			ended map[string]bool
 			ok    bool
 		}
 		answers := make([]answer, len(servers))
@@ -911,7 +914,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				answers[i].items, answers[i].ok = e.remoteContainers(ctx, srv.ID)
+				answers[i].items, answers[i].ended, answers[i].ok = e.remoteContainers(ctx, srv.ID)
 			}()
 		}
 		wg.Wait()
@@ -924,9 +927,11 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 				where[c.ID] = srv.ID
 			}
 			items = append(items, answers[i].items...)
+			maps.Copy(ended, answers[i].ended)
 		}
 	}
 	out := map[string]Status{}
+	done := map[string]int{}
 	for _, c := range items {
 		id := c.Labels[LabelService]
 		if where[c.ID] != e.Placement(id) {
@@ -941,6 +946,9 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		st.Total++
 		if c.State == container.StateRunning {
 			st.Running++
+		}
+		if ended[c.ID] {
+			done[id]++
 		}
 		if c.State == container.StateRestarting {
 			st.State = "restarting"
@@ -997,6 +1005,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 	}
 	for id, st := range out {
+		st = st.done(done[id])
 		if st.State == "" {
 			switch {
 			case st.Running == st.Total:

@@ -8,6 +8,11 @@ export interface Domain {
   port: number;
   target?: string;
   https?: boolean; proxied?: boolean;
+  redirect?: { to: string; permanent?: boolean };
+  access?: "public" | "password" | "signin";
+  allow?: string[]; open?: string[];
+  headers?: Record<string, string>; strictHttps?: boolean;
+  uptime?: { path?: string; status?: number };
 }
 
 export interface Volume {
