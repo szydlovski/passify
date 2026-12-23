@@ -265,8 +265,6 @@ func (m *Manager) loadHistory(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", k, err))
 		}
 	}
-	// Downloads that a restart cut short.
-	_ = os.RemoveAll(m.fetchDir())
 	return errors.Join(errs...)
 }
 
@@ -334,6 +332,24 @@ func (m *Manager) loadKind(ctx context.Context, k Kind) error {
 		}
 	}
 	return nil
+}
+
+// snapPrefix starts the names of folders with unpacked databases, made while
+// those are copied or checked. They are in Passify's own folder, not the
+// system's, so that what a kill left can be removed at the next start.
+const snapPrefix = ".snap-"
+
+func (m *Manager) tmpDir() string { return filepath.Join(m.dataDir, "backups") }
+
+// clearTmp removes what a kill left behind: whole copies of databases, and
+// downloads.
+func (m *Manager) clearTmp() {
+	old, _ := filepath.Glob(filepath.Join(m.tmpDir(), snapPrefix+"*"))
+	for _, p := range append(old, m.fetchDir()) {
+		if err := os.RemoveAll(p); err != nil {
+			m.log.Warn("remove what a cut-short backup left behind", "path", p, "err", err)
+		}
+	}
 }
 
 func (m *Manager) fetchDir() string { return filepath.Join(m.dataDir, "backups", ".fetch") }

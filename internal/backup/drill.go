@@ -356,14 +356,14 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 	de, ok := m.eng.(DrillEngine)
 	switch {
 	case t.item.Kind == "data":
-		in, err := drillData(ctx, rc)
+		in, err := m.drillData(ctx, rc)
 		if err != nil {
 			c.Error = err.Error()
 			return c
 		}
 		c.Result = fmt.Sprintf("%d projects, %d services, %d secrets opened", in.Projects, in.Services, in.Secrets)
 	case t.item.Kind == "sqlite":
-		in, err := sqlitefile.Check(ctx, rc)
+		in, err := sqlitefile.Check(ctx, rc, m.tmpDir())
 		if err != nil {
 			c.Error = err.Error()
 			return c
@@ -457,8 +457,8 @@ type readCloser struct {
 
 // drillData unpacks Passify's data archive to a temporary folder and
 // inspects the database with the restored master key.
-func drillData(ctx context.Context, r io.Reader) (store.Inspection, error) {
-	dir, err := os.MkdirTemp("", "passify-drill-")
+func (m *Manager) drillData(ctx context.Context, r io.Reader) (store.Inspection, error) {
+	dir, err := os.MkdirTemp(m.tmpDir(), snapPrefix)
 	if err != nil {
 		return store.Inspection{}, err
 	}

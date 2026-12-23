@@ -28,6 +28,8 @@
 - A deleted service no longer leaves a backup job behind that fails every night.
 - A backup that a restart cut short is marked as failed and sends the usual alert;
   it used to stay "running" for good.
+- Being killed during a backup no longer leaves copies of databases on the
+  disk: they are removed at the next start.
 - The assistants' backups tool no longer fails while a backup runs.
 
 **To do by hand:** nothing. Settings and history are taken over. To use a NAS,
