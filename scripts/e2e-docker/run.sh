@@ -11,7 +11,7 @@
 # everything else is gone afterwards.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-RUN="${1:-^(TestDrill|TestE2E)}"
+RUN="${1:-^(TestDrill|TestE2E|TestClients)}"
 GO_VERSION="$(awk '$1 == "go" {print $2}' go.mod)"
 NAME="passify-e2e-$$"
 docker build -q --build-arg GO_VERSION="$GO_VERSION" -t passify-e2e scripts/e2e-docker >/dev/null

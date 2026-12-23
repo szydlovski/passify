@@ -30,11 +30,12 @@ race:
 	$(GO) test -race ./...
 
 # Against a real Docker: restore drills, the proxy's private admin socket,
-# edge-network isolation.
+# edge-network isolation, and the CLI and MCP (TestClients, which CI leaves to
+# releases because they take minutes).
 # On a machine that runs Passify, or to run every one of them:
 # scripts/e2e-docker/run.sh
 e2e:
-	PASSIFY_E2E_DOCKER=1 $(GO) test -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
+	PASSIFY_E2E_DOCKER=1 $(GO) test -p 1 -count=1 -run '^(TestDrill|TestE2E|TestClients)' -v ./internal/engine/ ./internal/e2e/
 
 cover:
 	$(GO) test -coverprofile=cover.out ./...
@@ -60,3 +61,14 @@ acme:
 	rm -rf /tmp/pebble && git clone -q --depth 1 https://github.com/letsencrypt/pebble /tmp/pebble
 	cd /tmp/pebble && $(GO) build -o pebble ./cmd/pebble
 	PEBBLE=/tmp/pebble/pebble PEBBLE_DIR=/tmp/pebble $(GO) test -count=1 -run TestObtainWithPebble -v ./internal/wildcard/
+
+# Two real servers in containers on this machine: a cut link, killed daemons,
+# and the update from the last release (OLD, downloaded with gh).
+OLD ?= 1.6.4
+.PHONY: e2e-fleet
+e2e-fleet: panel
+	mkdir -p dist
+	CGO_ENABLED=0 $(GO) build -tags embedpanel -ldflags "-X main.version=99.0.0" -o dist/passifyd-fleet ./cmd/passifyd
+	CGO_ENABLED=0 $(GO) build -o dist/passify-fleet ./cmd/passify
+	scripts/e2e-fleet/run.sh dist/passifyd-fleet dist/passify-fleet
+	scripts/e2e-fleet/update.py dist/passifyd-fleet dist/passify-fleet --from $(OLD)

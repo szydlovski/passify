@@ -20,9 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"passify/internal/alert"
 	"passify/internal/api"
 	"passify/internal/backup"
+	"passify/internal/dns"
 	"passify/internal/engine"
+	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
@@ -179,7 +183,8 @@ func start(t *testing.T) *daemon {
 	}
 	adminDir := filepath.Join(dir, "caddy-admin")
 	caddy := proxy.New(proxy.Config{AdminSocket: proxy.AdminSocketPath(adminDir), HTTPPort: httpPort, HTTPSPort: httpsPort})
-	eng, err := engine.New(engine.Config{DataDir: dir, CaddyImage: "caddy:2", HTTPPort: httpPort, HTTPSPort: httpsPort,
+	dnsm := dns.New(st, log)
+	eng, err := engine.New(engine.Config{DNS: dnsm, DataDir: dir, CaddyImage: "caddy:2", HTTPPort: httpPort, HTTPSPort: httpsPort,
 		AdminDir: adminDir, Listen: "127.0.0.1:0", ProbeDirect: true}, st, caddy, log)
 	if err != nil {
 		t.Fatal(err)
@@ -187,11 +192,15 @@ func start(t *testing.T) *daemon {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
-		// Whatever the test left: its services' containers, the proxy,
-		// the networks and volumes it made.
-		ids, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+engine.LabelProject+"=e2e").Output()
+		// Whatever the test left: its services' containers and volumes, the
+		// proxy, the networks. Every container of this harness is "e2e-…".
+		ids, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+engine.LabelProject, "--filter", "name=^e2e-").Output()
 		for _, id := range strings.Fields(string(ids)) {
+			vols, _ := exec.Command("docker", "inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", id).Output()
 			_ = exec.Command("docker", "rm", "-f", id).Run()
+			for _, v := range strings.Fields(string(vols)) {
+				_ = exec.Command("docker", "volume", "rm", "-f", v).Run()
+			}
 		}
 		_ = exec.Command("docker", "rm", "-f", engine.CaddyName).Run()
 		_ = exec.Command("docker", "volume", "rm", "-f", "passify_caddy_data", "passify_caddy_config").Run()
@@ -212,7 +221,11 @@ func start(t *testing.T) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(st, eng, runner, hub, nil, log, token, "").With(api.Options{Version: "e2e", Backups: backups})
+	gh := github.New(st)
+	nowhere := httptest.NewServer(http.NotFoundHandler()) // GitHub, without the internet
+	t.Cleanup(nowhere.Close)
+	gh.SetAPIBase(nowhere.URL)
+	srv := api.New(st, eng, runner, hub, gh, log, token, "").With(api.Options{Version: "e2e", DNS: dnsm, Backups: backups, Alerts: alert.New(st, log), MCP: mcp.HTTPHandler})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &daemon{t: t, url: ts.URL, dir: dir, eng: eng, srv: srv}

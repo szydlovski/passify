@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Operation, type Service } from "../api";
 import { ago, Crumbs, sourceLine, describeError, Icon, Menu, useConfirm, useToast } from "../ui";
 import { fromDataTransfer, fromFiles, pack, send, siteName, size, tidy, type DropFile } from "../drop";
+import { copyText } from "../clipboard";
 
 // Drop: drag a folder (or a .zip) onto the page and it's a site, served as
 // files at its generated address. Each drop is a static service in the
@@ -233,7 +234,7 @@ function JobView({ job, op, live, onReset }: { job: Job; op?: Operation; live?: 
           <div className="drop-url">
             <a href={url} target="_blank" rel="noreferrer" className="mono">{url.replace(/^https?:\/\//, "")}</a>
             <button type="button" className="icon-btn" aria-label="Copy address" onClick={() => {
-              void navigator.clipboard.writeText(url).then(() => toast({ title: "Address copied" }));
+              void copyText(url).then(() => toast({ title: "Address copied" }));
             }}><Icon name="copy" /></button>
           </div>
         ) : (
@@ -340,7 +341,7 @@ function DropRow({ s, busy, onRead }: { s: Service; busy: boolean; onRead: (read
         <div className="actions" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
           {!busy && <Pickers compact onFiles={(files) => onRead(() => fromFiles(files))} />}
           <Menu label={`More actions for ${s.name}`} items={[
-            ...(url ? [{ label: "Copy address", onSelect: () => void navigator.clipboard.writeText(url).then(() => toast({ title: "Address copied" })) }] : []),
+            ...(url ? [{ label: "Copy address", onSelect: () => void copyText(url).then(() => toast({ title: "Address copied" })) }] : []),
             { label: "Open service", onSelect: () => nav(to) },
             "sep",
             { label: "Delete", danger: true, onSelect: () => void ask({

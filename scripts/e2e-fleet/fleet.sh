@@ -31,7 +31,8 @@
 #
 # Passify's data is /data on main. passifyd runs under a small loop that
 # stands in for systemd: it restarts it, and puts passifyd.prev back when a
-# new version fails to start, like passify-rollback.service.
+# new version fails to start, like passify-rollback.service. INVOCATION_ID
+# tells passifyd that something restarts it, so it can update itself.
 # Needs Docker, leave to run privileged containers, curl and jq.
 set -euo pipefail
 
@@ -126,7 +127,7 @@ up() {
   load "${BASE_IMAGES[@]}" "$@"
 
   docker exec -i "$MAIN" sh -c 'cat > /opt/passify/cmd' <<'CMD'
-export PASSIFY_DATA=/data PASSIFY_LISTEN=0.0.0.0:7171
+export PASSIFY_DATA=/data PASSIFY_LISTEN=0.0.0.0:7171 INVOCATION_ID=fleet
 exec /opt/passify/passifyd
 CMD
   supervise "$MAIN"
@@ -134,6 +135,7 @@ CMD
   [ "${FLEET_NODES:-2}" = 1 ] && return
   local tok; tok="$(api POST /servers '{"name":"node2"}' | jq -r .token)"
   docker exec -i "$NODE" sh -c 'cat > /opt/passify/cmd' <<CMD
+export INVOCATION_ID=fleet
 exec /opt/passify/passifyd agent -server http://$(ip_of "$MAIN"):7171 -token $tok
 CMD
   supervise "$NODE"

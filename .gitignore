@@ -9,3 +9,4 @@ dist/
 *.tsbuildinfo
 cover.out
 /passify
+web/e2e/results/

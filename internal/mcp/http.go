@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +48,16 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	go func() {
 		defer func() {
+			// net/http catches a handler's panic for requests from outside.
+			// Here nothing else would, and it would end all of Passify.
+			if p := recover(); p != nil {
+				if p != http.ErrAbortHandler {
+					slog.Error("request failed", "method", in.Method, "path", in.URL.Path, "panic", p, "stack", string(debug.Stack()))
+				}
+				rw.start(http.StatusInternalServerError)
+				_ = pw.CloseWithError(errors.New("internal error"))
+				return
+			}
 			rw.start(http.StatusOK)
 			_ = pw.Close()
 		}()

@@ -15,6 +15,7 @@ import (
 
 	"passify/internal/backup"
 	"passify/internal/engine"
+	"passify/internal/mcp"
 	"passify/internal/store"
 )
 
@@ -23,6 +24,10 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == backup.HelperCommand {
 		os.Exit(backup.RunHelper(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == mcp.ScriptChildArg {
+		mcp.ServeScriptChild() // run_script starts passifyd, which here is this test
+		return
 	}
 	os.Exit(m.Run())
 }

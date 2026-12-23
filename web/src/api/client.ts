@@ -15,12 +15,15 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
+// crypto.randomUUID is missing on http://<server address>:7171, a plain-HTTP
+// address that isn't localhost.
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
 export async function call<T>(method: string, path: string, body?: unknown, idempotent = false, timeout = READ_TIMEOUT_MS): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   // A fresh key per user action: a retried request never acts twice.
-  // randomUUID is missing on pages opened over plain http.
-  if (idempotent) headers["Idempotency-Key"] = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (idempotent) headers["Idempotency-Key"] = newKey();
   const read = method === "GET";
   let res: Response;
   let data;

@@ -6,6 +6,7 @@ import { Empty, Icon, OpCard, opTitle, Help, useDomainHref, useOperation, useToa
 import { BucketConnection } from "../../serviceExtras";
 import { DeployButton } from "./deployButton";
 import { parseLine } from "./logs";
+import { copyText } from "../../clipboard";
 
 // The overview answers "is it healthy, and what is it doing": the last 24
 // hours, recent output and the last operation. Configuration lives under
@@ -18,7 +19,7 @@ export function Overview({ s }: { s: Service }) {
   const hooks = useQuery({ queryKey: ["github"], queryFn: api.github }).data?.webhooks;
   const jobs = useQuery({ queryKey: ["service", s.id, "jobs"], queryFn: () => api.jobs(s.id), enabled: (s.spec?.cron?.length ?? 0) > 0 && s.deployedRevision > 0 });
   const sp = s.spec!;
-  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }));
+  const copy = (text: string) => copyText(text).then(() => toast({ title: "Copied" }));
   const base = `/p/${s.project}/${s.environment}/${s.name}`;
   const deployed = s.deployedRevision > 0;
   const next = (jobs.data?.jobs ?? []).filter((j) => j.next && !j.paused).sort((a, b) => Date.parse(a.next!) - Date.parse(b.next!))[0];

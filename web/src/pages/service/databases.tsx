@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { PgDatabase, Service } from "../../api";
 import { Icon, Help, useToast, ENGINE, ENGINE_PORT } from "../../ui";
 import type { Edit } from "./draft";
+import { copyText } from "../../clipboard";
 
 // SharedDatabase: a database and login on the shared Postgres server.
 function SharedDatabase({ s, e, refRow }: { s: Service; e: Edit; refRow: (r: string, what: string) => ReactNode }) {
@@ -37,7 +38,7 @@ export function DatabasesTab({ s, e }: { s: Service; e: Edit }) {
   const saved = new Set((s.spec?.database?.databases ?? []).map((d) => d.name));
   const setDb = (i: number, patch: Partial<PgDatabase>) =>
     e.set((d) => ({ ...d, database: { ...d.database!, databases: (d.database?.databases ?? []).map((x, j) => (j === i ? { ...x, ...patch } : x)) } }));
-  const copy = (t: string) => { navigator.clipboard.writeText(t); toast({ title: "Copied", body: t }); };
+  const copy = (t: string) => { copyText(t).then(() => toast({ title: "Copied", body: t })); };
   const refRow = (r: string, what: string) => (
     <span className="ref-row"><span className="mono">{`\${{${r}}}`}</span> <span className="muted">{what}</span>
       <button type="button" className="icon-btn" title="Copy" onClick={() => copy(`\${{${r}}}`)}><Icon name="copy" size={13} /></button></span>

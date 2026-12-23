@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type MovePlan, type Service } from "../../api";
 import { describeError, Dialog, ENGINE, Help, useConfirm, useReadOnly, useToast } from "../../ui";
+import { copyText } from "../../clipboard";
 
 const MOVABLE = ["postgres", "mysql", "mariadb"];
 
@@ -102,7 +103,7 @@ function PlanView({ p, stack }: { p: MovePlan; stack: string }) {
           <summary style={{ fontSize: 13, cursor: "pointer" }}>Show the new file</summary>
           <pre className="diff code" style={{ maxHeight: 320, overflow: "auto", margin: "8px 0 0", whiteSpace: "pre" }}>{p.edit.file}</pre>
         </details>
-        {!p.inline && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => { navigator.clipboard.writeText(p.edit.file); toast({ title: "Copied" }); }}>Copy new file</button>}
+        {!p.inline && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => { copyText(p.edit.file).then(() => toast({ title: "Copied" })); }}>Copy new file</button>}
       </>}
     </>
   );
