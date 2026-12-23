@@ -45,7 +45,7 @@ export function RestoreDrills() {
             </div>
           </div>
           <div className="actions" style={{ flexWrap: "nowrap" }}>
-            <button type="button" className="btn sm" onClick={() => setEditing(true)}>Schedule</button>
+            <button type="button" className="btn sm ro-hide" onClick={() => setEditing(true)}>Schedule</button>
             <button type="button" className="btn sm primary" disabled={!!d.running} onClick={run}>{d.running ? <><span className="spinner" /> Restoring…</> : "Run drill now"}</button>
           </div>
         </div>

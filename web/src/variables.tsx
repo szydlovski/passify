@@ -493,7 +493,10 @@ function CopyEnvSheet({ project, vars, onClose }: { project: string; vars: Proje
       </>}>
       <div className="row">
         <label className="field"><span>From</span>
-          <select className="select" value={from} onChange={(e) => setFrom(e.target.value)}>{vars.environments.map((e) => <option key={e}>{e}</option>)}</select>
+          <select className="select" value={from} onChange={(e) => {
+            setFrom(e.target.value);
+            if (to === e.target.value) setTo(vars.environments.find((x) => x !== e.target.value) ?? "");
+          }}>{vars.environments.map((e) => <option key={e}>{e}</option>)}</select>
         </label>
         <label className="field"><span>To</span>
           <select className="select" value={to} onChange={(e) => setTo(e.target.value)}>

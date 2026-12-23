@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
 import type { ReleaseInfo, SystemInfo, VersionNote } from "../api";
-import { ago, Crumbs, describeError, useConfirm } from "../ui";
+import { ago, Crumbs, describeError, useConfirm, useReadOnly, useToast } from "../ui";
 import { startUpdating } from "../updating";
 import { SkelCard, Waiting } from "../loading";
 import { VersionNotes } from "../notes";
@@ -57,13 +57,20 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
   const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, meta: { quiet: true } });
   const ask = useConfirm();
   const qc = useQueryClient();
+  const toast = useToast();
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [repo, setRepo] = useState("");
   const r = rel.data;
   const check = async () => {
     setChecking(true);
-    try { qc.setQueryData(["release"], await api.release(true)); } finally { setChecking(false); }
+    try {
+      qc.setQueryData(["release"], await api.release(true));
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    } finally {
+      setChecking(false);
+    }
   };
   const install = async () => {
     if (!r?.latest) return;
@@ -76,8 +83,12 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
     if (ok) startUpdating(sys.startedAt, releaseNotes(r));
   };
   const saveRepo = async () => {
-    qc.setQueryData(["release"], await api.setReleaseRepo(repo.trim()));
-    setEditing(false);
+    try {
+      qc.setQueryData(["release"], await api.setReleaseRepo(repo.trim()));
+      setEditing(false);
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    }
   };
   if (rel.isLoading) return <div className="card card-pad"><div className="muted" style={{ fontSize: 13 }}><span className="spinner" /> Checking GitHub for a newer Passify…</div></div>;
   if (!r) return <Waiting q={rel} what="the newest release" />;
@@ -89,7 +100,7 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
     </span>
   ) : (
     <>from <a href={`https://github.com/${r.repo}/releases`} target="_blank" rel="noreferrer" className="mono">{r.repo}</a>{" "}
-      <button type="button" className="linkish" onClick={() => { setRepo(r.repo); setEditing(true); }}>change</button></>
+      <button type="button" className="linkish ro-hide" onClick={() => { setRepo(r.repo); setEditing(true); }}>change</button></>
   );
   const footer = (
     <div className="muted" style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -137,6 +148,7 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
 function AutoUpdateCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["auto-update"], queryFn: api.autoUpdate });
+  const readOnly = useReadOnly();
   const [err, setErr] = useState("");
   const v = q.data;
   if (!v) return <Waiting q={q} what="automatic updates" />;
@@ -149,9 +161,9 @@ function AutoUpdateCard() {
     <div className="card card-pad">
       <div className="card-head"><div className="card-title">Automatic updates</div></div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 13 }}>
-        <label className="check"><input type="checkbox" checked={v.enabled} onChange={(e) => save({ enabled: e.target.checked, hour: v.hour })} /> Install new releases automatically</label>
+        <label className="check"><input type="checkbox" checked={v.enabled} disabled={readOnly} onChange={(e) => save({ enabled: e.target.checked, hour: v.hour })} /> Install new releases automatically</label>
         <span className="muted">daily at</span>
-        <select className="select sm" style={{ width: "auto" }} value={v.hour} aria-label="Update hour" onChange={(e) => save({ enabled: v.enabled, hour: +e.target.value })}>
+        <select className="select sm" style={{ width: "auto" }} value={v.hour} disabled={readOnly} aria-label="Update hour" onChange={(e) => save({ enabled: v.enabled, hour: +e.target.value })}>
           {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
         </select>
       </div>
@@ -201,7 +213,7 @@ function ThisInstallCard({ sys: i }: { sys: SystemInfo }) {
         {i.canUpdate && (
           <>
             <input ref={input} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) pick(f); }} />
-            <button type="button" className="btn sm" title="Install a passifyd binary built with scripts/release.sh" onClick={() => input.current?.click()}>Install from file…</button>
+            <button type="button" className="btn sm ro-hide" title="Install a passifyd binary built with scripts/release.sh" onClick={() => input.current?.click()}>Install from file…</button>
           </>
         )}
       </div>

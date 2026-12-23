@@ -88,7 +88,7 @@ function CleanupButton() {
       qc.invalidateQueries({ queryKey: ["servers"] });
     },
   });
-  return <button type="button" className="btn sm" style={{ marginLeft: 8 }} onClick={run}>Clean up…</button>;
+  return <button type="button" className="btn sm ro-hide" style={{ marginLeft: 8 }} onClick={run}>Clean up…</button>;
 }
 
 // PassifyCard shows which Passify runs here and links to the update
@@ -233,7 +233,7 @@ function RenameServer({ s }: { s: ServerInfo }) {
   };
   return (
     <>
-      <button type="button" className="btn" onClick={() => setName(s.name)}>Rename…</button>
+      <button type="button" className="btn ro-hide" onClick={() => setName(s.name)}>Rename…</button>
       {name !== null && (
         <Dialog title={`Rename ${s.name}`} size="sm" onClose={() => !busy && setName(null)} footer={
           <>

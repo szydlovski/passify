@@ -84,6 +84,7 @@ function LogHistory({ s, switcher }: { s: Service; switcher: React.ReactNode }) 
 }
 
 const KEEP = 3000;
+const STAMPED = /^(?:([\w.-]+)\s+\|\s?)?(\d{4}-\d\d-\d\dT\S+)/; // docker's times sort as text
 type Numbered = LogLine & { n: number };
 
 const LiveLine = memo(function LiveLine({ l, color }: { l: LogLine; color: number }) {
@@ -100,6 +101,7 @@ const LiveLine = memo(function LiveLine({ l, color }: { l: LogLine; color: numbe
 function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
   const [lines, setLines] = useState<Numbered[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [ended, setEnded] = useState(false);
   const [paused, setPaused] = useState(false);
   const [min, setMin] = useState<"all" | "warn" | "error">("all");
   const [find, setFind] = useState("");
@@ -114,11 +116,26 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
     const ac = new AbortController();
     let rest = "", n = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let again: ReturnType<typeof setTimeout> | undefined, open: ReturnType<typeof setTimeout> | undefined;
     got.current = [];
     setLines([]);
     setErr(null);
+    setEnded(false);
+    // The newest line of each part of a stack. A stream opened again repeats
+    // old lines first: those up to here are known.
+    const newest = new Map<string, string>();
+    let known = new Map<string, string>(), repeating = false;
+    const isNew = (l: string) => {
+      const m = STAMPED.exec(l);
+      if (!m) return !repeating;
+      const [, part = "", at] = m;
+      if (at <= (known.get(part) ?? "")) return false;
+      repeating = false;
+      if (at > (newest.get(part) ?? "")) newest.set(part, at);
+      return true;
+    };
     const take = (parts: string[]) => {
-      const add = parts.map(parseLine).filter((l) => l.text.trim()).map((l) => ({ ...l, n: n++ }));
+      const add = parts.filter(isNew).map(parseLine).filter((l) => l.text.trim()).map((l) => ({ ...l, n: n++ }));
       if (!add.length) return;
       got.current = [...got.current, ...add].slice(-KEEP);
       timer ??= setTimeout(() => {
@@ -126,17 +143,35 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
         if (!pausedRef.current) setLines(got.current);
       }, 150);
     };
-    streamLogs(s.id, 500, (chunk) => {
-      const parts = (rest + chunk).split("\n");
-      rest = parts.pop()!;
-      take(parts);
-    }, ac.signal).catch((e) => {
-      if (!ac.signal.aborted) setErr(describeError(e).title);
-    }).finally(() => {
-      // A program that crashes often stops in the middle of a line.
-      if (!ac.signal.aborted && rest) take([rest]);
-    });
-    return () => { ac.abort(); clearTimeout(timer); };
+    // The stream ends with the container, also when it only restarts, and
+    // when Passify does: it is opened again until the page is left.
+    let wait = 1000;
+    const follow = () => {
+      rest = "";
+      const before = n;
+      streamLogs(s.id, 500, (chunk) => {
+        // A stopped container repeats its last lines and ends at once.
+        open ??= setTimeout(() => { setErr(null); setEnded(false); }, 500);
+        const parts = (rest + chunk).split("\n");
+        rest = parts.pop()!;
+        take(parts);
+      }, ac.signal).catch((e) => {
+        if (!ac.signal.aborted) setErr(describeError(e).title);
+      }).finally(() => {
+        clearTimeout(open);
+        open = undefined;
+        if (ac.signal.aborted) return;
+        // A program that crashes often stops in the middle of a line.
+        if (rest) take([rest]);
+        setEnded(true);
+        known = new Map(newest);
+        repeating = true;
+        wait = n > before ? 1000 : Math.min(wait * 2, 15_000);
+        again = setTimeout(follow, wait);
+      });
+    };
+    follow();
+    return () => { ac.abort(); clearTimeout(timer); clearTimeout(again); clearTimeout(open); };
   }, [s.id, s.status.container]);
 
   useEffect(() => {
@@ -152,7 +187,7 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
   return (
     <div className="terminal">
       <div className="terminal-head">
-        <span style={{ display: "flex", gap: 10, alignItems: "center" }}>{switcher}{err ? <span style={{ color: "var(--bad)" }}>● {err}</span> : paused ? "Paused" : <><span style={{ color: "var(--ok)" }}>●</span> Streaming · {s.status.container ?? s.name}</>}</span>
+        <span style={{ display: "flex", gap: 10, alignItems: "center" }}>{switcher}{err ? <span style={{ color: "var(--bad)" }}>● {err}</span> : paused ? "Paused" : ended ? <span className="muted">● Ended · looking for new output</span> : <><span style={{ color: "var(--ok)" }}>●</span> Streaming · {s.status.container ?? s.name}</>}</span>
         <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <div className="seg sm" role="tablist" aria-label="Level">
             <button type="button" className={min === "all" ? "on" : ""} onClick={() => setMin("all")}>All</button>

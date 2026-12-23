@@ -39,7 +39,7 @@ export function summary(d: Domain): string[] {
   if (d.uptime) out.push("Uptime check");
   const headers = Object.keys(d.headers ?? {}).length;
   if (headers) out.push(`${headers} header${headers === 1 ? "" : "s"}`);
-  if (d.strictHttps) out.push("Strict HTTPS");
+  if (d.strictHttps && d.https !== false) out.push("Strict HTTPS");
   return out;
 }
 

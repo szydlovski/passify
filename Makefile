@@ -25,6 +25,7 @@ panel:
 
 test:
 	$(GO) test ./...
+	cd web && pnpm install --frozen-lockfile && pnpm test
 
 race:
 	$(GO) test -race ./...

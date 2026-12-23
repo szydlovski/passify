@@ -1,21 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon, useToast } from "./ui";
 import { copyText } from "./clipboard";
-
-// parseEnv reads KEY=value lines, ignoring blanks and # comments.
-export function parseEnv(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const i = line.indexOf("=");
-    if (i <= 0) continue;
-    let v = line.slice(i + 1);
-    if (/^".*"$/.test(v) || /^'.*'$/.test(v)) v = v.slice(1, -1);
-    out[line.slice(0, i).trim().replace(/^export\s+/, "")] = v;
-  }
-  return out;
-}
+import { parseEnv, toDotenv } from "./dotenv";
 
 type Row = { id: number; key: string; value: string };
 
@@ -26,8 +12,6 @@ const toEnv = (rows: Row[]) => {
   for (const r of rows) if (r.key.trim()) out[r.key.trim()] = r.value;
   return out;
 };
-const quote = (v: string) => (/[\s#"'\\]/.test(v) || v === "" ? JSON.stringify(v) : v);
-export const toDotenv = (env: Record<string, string>) => Object.entries(env).map(([k, v]) => `${k}=${quote(v)}`).join("\n");
 const same = (a: Record<string, string>, b: Record<string, string>) => JSON.stringify(a) === JSON.stringify(b);
 const validKey = (k: string) => /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(k);
 
@@ -117,7 +101,7 @@ export function EnvEditor({ value, onChange, disabled, note }: {
           <textarea className="textarea mono" rows={Math.min(24, Math.max(8, raw.split("\n").length + 1))} value={raw} disabled={disabled}
             spellCheck={false} aria-label="Variables as a .env file" placeholder={"DATABASE_URL=postgres://…\n# comments are fine"}
             onChange={(e) => { setRaw(e.target.value); const env = parseEnv(e.target.value); if (!same(env, value)) onChange(env); }} />
-          <small className="muted" style={{ fontSize: 12 }}>One <span className="mono">KEY=value</span> per line. Switch back to Table to check what was read.</small>
+          <small className="muted" style={{ fontSize: 12 }}>One <span className="mono">KEY=value</span> per line; a value in quotes may have line breaks. Switch back to Table to check what was read.</small>
         </>
       ) : (
         <div className="env-table">

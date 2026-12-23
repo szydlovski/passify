@@ -25,6 +25,7 @@ import { ComposeTab } from "./compose";
 import { StackDatabaseMoves } from "./moveDatabase";
 import { SettingsTab } from "./general";
 import { useServiceData } from "../../queries";
+import { drafts } from "../../drafts";
 import { isGone, SkelCard, SkelPage, SkelRows, Waiting } from "../../loading";
 
 // xterm.js is large; load it only when a terminal is opened.
@@ -75,12 +76,13 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const act = useServiceAction();
   const backups = useBackups();
 
-  const [draft, setDraft] = useState<Draft>(() => toDraft(current));
+  const [kept] = useState(() => drafts.get(s.id)); // left here unsaved, on another page since
+  const [draft, setDraft] = useState<Draft>(() => kept?.draft ?? toDraft(current));
   const [reviewing, setReviewing] = useState(false);
-  const baseRev = useRef(s.revision);
+  const baseRev = useRef(kept?.revision ?? s.revision);
   // What the draft started from: edits are what differs from it, so a change
   // made elsewhere meanwhile doesn't look like one made here.
-  const baseSpec = useRef(current);
+  const baseSpec = useRef(kept?.spec ?? current);
   const saved = useMemo(() => stable(fromDraft(toDraft(current))), [current]);
   const now = stable(fromDraft(draft));
   const edited = now !== stable(fromDraft(toDraft(baseSpec.current)));
@@ -95,6 +97,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.revision, dirty]);
   useUnsaved(dirty);
+  useEffect(() => {
+    if (dirty) drafts.set(s.id, { draft, revision: baseRev.current, spec: baseSpec.current });
+    else drafts.delete(s.id);
+  }, [s.id, dirty, draft]);
 
   const reset = () => rebase(s);
   // An environment managed by its passify.json changes in the file: the

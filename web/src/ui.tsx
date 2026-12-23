@@ -150,6 +150,9 @@ export function describeError(e: unknown): { title: string; body?: string } {
   return { title: sentence(e instanceof Error ? e.message : String(e)) };
 }
 
+// isStale: someone else saved the same thing since it was read.
+export const isStale = (e: unknown) => e instanceof ApiError && e.code === "stale_revision";
+
 // ---------- status ----------
 export function statusOf(s: Service): { label: string; tone: "ok" | "warn" | "bad" | "info" | "idle" } {
   if (s.activeOperationId) return { label: "Working", tone: "info" };
@@ -619,16 +622,65 @@ function ConfirmDialog({ p, onDone }: { p: Pending; onDone: (ok: boolean) => voi
 }
 
 // ---------- dialog ----------
-export function Dialog({ title, onClose, children, footer, size }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; size?: "sm" }) {
+// Open dialogs and sheets, the topmost last: keys go to that one only.
+const modals: object[] = [];
+const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
+const TYPED = "textarea, input:not([type=checkbox], [type=radio], [type=file], [type=search])";
+
+// useModal keeps the keyboard inside a dialog while it is open and gives the
+// focus back afterwards. Escape and a click beside it close it, but ask
+// first once something was typed.
+function useModal(onClose: () => void) {
+  const box = useRef<HTMLDivElement>(null);
+  const typed = useRef(false);
+  const ask = useConfirm();
+  const [opener] = useState(() => document.activeElement);
+  const dismiss = () => {
+    if (!typed.current) return onClose();
+    void ask({ title: "Close this window?", body: "What you typed in it is lost unless you saved it.", confirmLabel: "Close", danger: true }).then((ok) => ok && onClose());
+  };
+  const latest = useRef(dismiss);
+  latest.current = dismiss;
   useEffect(() => {
-    // A field that used Escape itself (closing a list) marks it handled.
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
+    const me = {};
+    modals.push(me);
+    const el = box.current!;
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      // A field that used a key itself (closing a list) marks it handled.
+      if (modals.at(-1) !== me || e.defaultPrevented) return;
+      if (e.key === "Escape") return latest.current();
+      if (e.key !== "Tab") return;
+      const all = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.tabIndex >= 0 && !x.matches(":disabled") && x.getClientRects().length > 0);
+      const at = document.activeElement, first = all[0], last = all.at(-1);
+      const out = !el.contains(at) || at === el;
+      const to = e.shiftKey ? (out || at === first ? last : null) : !el.contains(at) || at === last ? first : null;
+      if (to || !all.length) e.preventDefault();
+      to?.focus();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      modals.splice(modals.indexOf(me), 1);
+      // Not when something else has taken the focus since.
+      const at = document.activeElement;
+      if (opener instanceof HTMLElement && (!at || at === document.body || el.contains(at))) opener.focus({ preventScroll: true });
+    };
+  }, [opener]);
+  return {
+    box,
+    overlay: {
+      onInput: (e: React.FormEvent) => { if ((e.target as Element).matches(TYPED)) typed.current = true; },
+      onMouseDown: (e: React.MouseEvent) => { if (e.target === e.currentTarget) dismiss(); },
+    },
+  };
+}
+
+export function Dialog({ title, onClose, children, footer, size }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; size?: "sm" }) {
+  const { box, overlay } = useModal(onClose);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={"dialog" + (size ? " " + size : "")} role="dialog" aria-modal="true" aria-label={title}>
+    <div className="overlay" {...overlay}>
+      <div ref={box} tabIndex={-1} className={"dialog" + (size ? " " + size : "")} role="dialog" aria-modal="true" aria-label={title}>
         <div className="dialog-head">
           <h2>{title}</h2>
           <button type="button" className="btn sm" onClick={onClose} aria-label="Close">
@@ -646,16 +698,15 @@ export function Dialog({ title, onClose, children, footer, size }: { title: stri
 // A secondary surface that slides in from the right (full screen on phones),
 // for details that should not crowd the page they open from.
 export function Sheet({ title, onClose, children, footer, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const { box, overlay } = useModal(onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
-    window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
-  }, [onClose]);
+    return () => { document.body.style.overflow = prev; };
+  }, []);
   return (
-    <div className="sheet-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className={"sheet" + (wide ? " wide" : "")} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}>
+    <div className="sheet-overlay" {...overlay}>
+      <aside ref={box} tabIndex={-1} className={"sheet" + (wide ? " wide" : "")} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}>
         <div className="sheet-head">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>

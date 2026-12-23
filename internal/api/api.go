@@ -1261,6 +1261,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		if v, err = s.st.UpdateSpec(r.Context(), v.ID, body.Revision, actor(r), body.Spec); err != nil {
 			return err
 		}
+		s.notify("activity") // other open pages show the new settings
 	}
 	resp["service"] = s.view(v, nil)
 	if r.URL.Query().Get("deploy") == "1" && plan.Effect != "none" {

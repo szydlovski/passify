@@ -33,6 +33,8 @@ Nothing to do after the update: settings, services and history are taken over. T
 - A failed deploy whose old version still runs is shown calmly, with the container's last lines.
 - Services on a server that can't be reached can be deleted.
 - A stack whose migration finished well shows Running.
+- **Raw .env keeps every value.** If you used it before, check values with quotes, backslashes or line breaks: older versions added backslashes.
+- Two people can edit at once without undoing each other.
 - Deploying and copying work when you open the panel by the server's address, without HTTPS.
 
 ### Works differently

@@ -25,6 +25,7 @@ export function fromDraft(d: Draft): Spec {
     if (o.uptime) o.uptime = { ...(o.uptime.path ? { path: o.uptime.path } : {}), ...(o.uptime.status ? { status: o.uptime.status } : {}) };
     for (const k of ["access", "allow", "open", "headers", "strictHttps", "uptime", "https", "proxied"] as const) if (o[k] === undefined) delete o[k];
     if (platform) { delete o.proxied; delete o.https; }
+    if (o.https === false) delete o.strictHttps; // its box is hidden then
     if (paths.length) o.paths = paths; else delete o.paths;
     return o;
   });
