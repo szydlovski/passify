@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -75,13 +76,15 @@ func (e *Engine) composePaths(s store.Service) (string, string, error) {
 // commitKey holds the commit a stack is deployed at instead of its branch.
 type commitKey struct{}
 
-func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+// syncComposeSource brings the stack's files up to date; with shared, a
+// running stack can write to some of them meanwhile.
+func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, shared bool) error {
 	root := e.composeRoot(s)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
 	if sp.Compose.Inline != "" {
-		return os.WriteFile(filepath.Join(root, "docker-compose.yml"), []byte(sp.Compose.Inline), 0o600)
+		return writeNew(filepath.Join(root, "docker-compose.yml"), []byte(sp.Compose.Inline))
 	}
 	repo := filepath.Join(root, "repo")
 	if id, ok := UploadID(sp.Git.Repo); ok {
@@ -93,15 +96,27 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 	env := e.gitEnv(ctx, url)
 	w := rep.Writer()
 	defer w.Flush()
+	if err := ownGit(ctx, root); err != nil {
+		return fmt.Errorf("check the checkout's .git: %w", err)
+	}
+	reset := func(commit string) error {
+		if shared {
+			return checkoutBeside(ctx, w, env, root, commit)
+		}
+		return run(ctx, w, repo, env, "git", "reset", "--hard", commit)
+	}
 	if sha, _ := ctx.Value(commitKey{}).(string); sha != "" {
 		// Going back to what ran before, whatever is on the branch now.
 		rep.Logf("going back to commit %.12s", sha)
 		if err := run(ctx, w, repo, env, "git", "cat-file", "-e", sha+"^{commit}"); err != nil {
+			if err := run(ctx, w, repo, env, "git", "remote", "set-url", "origin", url); err != nil {
+				return err
+			}
 			if err := run(ctx, w, repo, env, "git", "fetch", "--depth", "1", "origin", sha); err != nil {
 				return err
 			}
 		}
-		return run(ctx, w, repo, env, "git", "reset", "--hard", sha)
+		return reset(sha)
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
 		rep.Logf("git clone %s (%s)", sp.Git.Repo, sp.Git.Branch)
@@ -117,7 +132,7 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 			return err
 		}
 		// reset keeps untracked files, which is where bind-mounted data lives.
-		if err := run(ctx, w, repo, env, "git", "reset", "--hard", "FETCH_HEAD"); err != nil {
+		if err := reset("FETCH_HEAD"); err != nil {
 			return err
 		}
 	}
@@ -155,14 +170,20 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 			return err
 		}
 	}
+	dir, file, err := e.composePaths(s)
+	if err != nil {
+		return err
+	}
+	var writes []string
+	if !sp.Compose.Host {
+		if writes, err = e.checkRunning(ctx, x, s, file); err != nil {
+			return err
+		}
+	}
 	if sp.Git != nil {
 		rep.Step("Fetch source")
 	}
-	if err := e.syncComposeSource(ctx, rep, s, sp); err != nil {
-		return err
-	}
-	dir, file, err := e.composePaths(s)
-	if err != nil {
+	if err := e.syncComposeSource(ctx, rep, s, sp, len(writes) > 0); err != nil {
 		return err
 	}
 	if _, err := os.Stat(file); err != nil {
@@ -187,7 +208,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}
-	override, services, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env)
+	override, services, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env, writes)
 	if err != nil {
 		return err
 	}
@@ -203,7 +224,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		}
 	}
 	proj := composeProject(s)
-	env, loggedOut, err := e.withRegistries(ctx, env, e.composeImages(ctx, dir, file, proj, env)...)
+	files := append([]string{"compose", "-p", proj}, e.composeFileArgs(s, dir, file)...)
+	compose := func(args ...string) []string {
+		return slices.Concat(files, []string{"-f", override}, args)
+	}
+	env, loggedOut, err := e.withRegistries(ctx, env, e.composeImages(ctx, dir, files, env)...)
 	if err != nil {
 		return err
 	}
@@ -211,18 +236,18 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	w := rep.Writer()
 	if NoCache(ctx) {
 		rep.Logf("rebuilding without cache and pulling fresh images")
-		if err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable"); err != nil {
+		if err := run(ctx, w, dir, env, "docker", compose("pull", "--ignore-buildable")...); err != nil {
 			rep.Logf("pull: %v", err)
 		}
-		if err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build", "--no-cache", "--pull"); err != nil {
+		if err := run(ctx, w, dir, env, "docker", compose("build", "--no-cache", "--pull")...); err != nil {
 			w.Flush()
 			return err
 		}
 	}
 	if ctx.Value(prepareOnlyKey{}) != nil {
-		err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable", "--policy", "missing")
+		err := run(ctx, w, dir, env, "docker", compose("pull", "--ignore-buildable", "--policy", "missing")...)
 		if err == nil {
-			err = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build")
+			err = run(ctx, w, dir, env, "docker", compose("build")...)
 		}
 		w.Flush()
 		return err
@@ -237,7 +262,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 			}
 		}()
 	}
-	up := []string{"compose", "-p", proj, "-f", file, "-f", override, "up", "-d", "--build", "--pull", "missing"}
+	up := compose("up", "-d", "--build", "--pull", "missing")
 	if e.Converting(ctx, s.ID) == nil {
 		up = append(up, "--remove-orphans")
 	} // else the old database stays until the new file runs
@@ -246,8 +271,8 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err != nil {
 		return err
 	}
-	_ = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
-		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
+	_ = run(ctx, w, dir, env, "docker", compose("ps", "-a",
+		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")...)
 	w.Flush()
 	if _, moving := e.moves(ctx)[s.ID]; moving {
 		if err := x.stackSettles(ctx, s); err != nil {
@@ -301,9 +326,10 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	return nil
 }
 
-// composeImages lists the images a compose file names (best effort).
-func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env []string) []string {
-	out, err := composeRead(ctx, dir, env, "-p", proj, "-f", file, "config", "--images")
+// composeImages lists the images a compose file names (best effort); files
+// are the arguments that name it.
+func (e *Engine) composeImages(ctx context.Context, dir string, files, env []string) []string {
+	out, err := composeRead(ctx, dir, env, append(slices.Clone(files[1:]), "config", "--images")...)
 	if err != nil {
 		return nil
 	}
@@ -336,7 +362,8 @@ func (e *Engine) retireStack(ctx context.Context, rep *ops.Reporter, s store.Ser
 	rep.Logf("taking the stack down on %s (its volumes stay there)", serverLabel(from.serverName(ctx)))
 	w := rep.Writer()
 	defer w.Flush()
-	if err := run(fctx, w, dir, cliEnvOf(fctx), "docker", "compose", "-p", composeProject(s), "-f", file, "down", "--remove-orphans"); err != nil {
+	down := slices.Concat([]string{"compose", "-p", composeProject(s)}, e.composeFileArgs(s, dir, file), []string{"down", "--remove-orphans"})
+	if err := run(fctx, w, dir, cliEnvOf(fctx), "docker", down...); err != nil {
 		if from.Remote() {
 			e.retired(ctx, rep, s, s.Spec, serverID, err)
 			return
@@ -374,7 +401,8 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // composeOverride writes a second compose file that joins every service to
 // the edge network (with a stable alias the proxy can dial) and labels
 // containers so Passify can find them. The user's file is never modified.
-func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (path string, names []string, err error) {
+// writes are the places the running stack can write to.
+func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env, writes []string) (path string, names []string, err error) {
 	// Read as the deploy will run it: variables filled in from .env.
 	raw, err := composeConfig(ctx, dir, file, composeProject(s), env)
 	if err != nil {
@@ -389,13 +417,34 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return "", nil, fmt.Errorf("compose config: %w", err)
 	}
+	checked := filepath.Join(e.composeRoot(s), checkedFile)
+	if err := os.Remove(checked); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", nil, err
+	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
-		risks, err := composeHostAccess(raw, composeProject(s), e.stackPlace(s, file))
+		at := e.stackPlace(s, file)
+		at.writes = writes
+		risks, err := composeHostAccess(raw, composeProject(s), at)
 		if err != nil {
 			return "", nil, err
 		}
 		if len(risks) > 0 {
 			return "", nil, fmt.Errorf("the compose file reaches the server itself (%s); allow host access on the service's Compose tab if you trust everyone who can change it", strings.Join(risks, "; "))
+		}
+	}
+	if s.Spec != nil && s.Spec.Compose != nil && !s.Spec.Compose.Host {
+		more, err := writableBinds(raw)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(writes)+len(more) > 0 {
+			b, err := checkedCopy(raw)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := writeNew(checked, b); err != nil {
+				return "", nil, err
+			}
 		}
 	}
 	services := map[string]any{}
@@ -446,7 +495,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 	}
 	b, _ := json.MarshalIndent(doc, "", "  ")
 	path = filepath.Join(e.composeRoot(s), "passify.override.json")
-	return path, sortedKeys(parsed.Services), os.WriteFile(path, b, 0o600)
+	return path, sortedKeys(parsed.Services), writeNew(path, b)
 }
 
 func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
@@ -467,13 +516,18 @@ func (e *Engine) composeRun(ctx context.Context, rep *ops.Reporter, s store.Serv
 		return err
 	}
 	rep.Step("compose " + args[0])
-	full := []string{"compose", "-p", composeProject(s), "-f", file}
-	if o := filepath.Join(e.composeRoot(s), "passify.override.json"); fileExists(o) {
-		full = append(full, "-f", o)
-	}
 	x, xctx, err := e.atCLI(ctx, s.ID)
 	if err != nil {
 		return err
+	}
+	full := []string{"compose", "-p", composeProject(s)}
+	if e.byName(ctx, s) || x != e && x.byName(ctx, s) {
+		dir = e.cfg.DataDir // has no compose file to find
+	} else {
+		full = append(full, e.composeFileArgs(s, dir, file)...)
+		if o := filepath.Join(e.composeRoot(s), "passify.override.json"); fileExists(o) {
+			full = append(full, "-f", o)
+		}
 	}
 	// Written down first, so that it is finished when it is cut off.
 	ran := false
@@ -512,7 +566,7 @@ func writeEnvFile(path string, env map[string]string) error {
 		}
 		fmt.Fprintf(&b, "%s=%s\n", k, v)
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
+	return writeNew(path, []byte(b.String()))
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -563,9 +617,10 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 
 // stackPlace is where a stack's files are and where it runs.
 type stackPlace struct {
-	dir    string // the compose file's folder
-	repo   string // the checkout around it, "" when that is dir
-	remote bool   // on another server
+	dir    string   // the compose file's folder
+	repo   string   // the checkout around it, "" when that is dir
+	remote bool     // on another server
+	writes []string // where its running containers can write
 }
 
 func (e *Engine) stackPlace(s store.Service, file string) stackPlace {
@@ -611,13 +666,47 @@ func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([
 	if err != nil {
 		return nil, err
 	}
+	if composeListsFiles(ctx) {
+		return raw, nil
+	}
 	// Some versions of Docker Compose list the files a service reads its
-	// variables and labels from only with the variables left unfilled.
+	// variables and labels from only with the variables left unfilled, which
+	// they refuse where a value is checked, such as pull_policy: ${X:-always}.
 	plain, err := read("--no-interpolate")
+	if err != nil && noFileLists(file) {
+		return raw, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return addFileLists(raw, plain)
+}
+
+// composeListsFiles reports whether this Docker Compose lists the env and
+// label files of a service in one reading, so that composeConfig needs no
+// other.
+func composeListsFiles(ctx context.Context) bool {
+	dir, err := os.MkdirTemp("", "passify-compose-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "probe.yml")
+	if os.WriteFile(file, []byte("services: {a: {image: x, env_file: [probe.yml], label_file: [probe.yml]}}\n"), 0o600) != nil {
+		return false
+	}
+	raw, err := composeRead(ctx, dir, nil, "-p", "probe", "-f", file, "config", "--format", "json", "--no-env-resolution")
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Services map[string]composeContainer `json:"services"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	a := doc.Services["a"]
+	return len(a.EnvFile) > 0 && len(a.LabelFile) > 0
 }
 
 // addFileLists puts the env and label files that only one reading of a
@@ -703,8 +792,9 @@ type composeContainer struct {
 	LabelFile   []string      `json:"label_file"`
 	VolumesFrom []string      `json:"volumes_from"`
 	Volumes     []struct {
-		Type   string `json:"type"`
-		Source string `json:"source"`
+		Type     string `json:"type"`
+		Source   string `json:"source"`
+		ReadOnly bool   `json:"read_only"`
 	} `json:"volumes"`
 	Networks map[string]any `json:"networks"`
 	Secrets  []composeUse   `json:"secrets"`
@@ -813,7 +903,21 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		_, declared := doc.Networks[key]
 		return !ok || !declared
 	}
+	mounted, err := writableBinds(config)
+	if err != nil {
+		return nil, err
+	}
+	writes := append(slices.Clone(at.writes), mounted...)
 	var out []string
+	if at.repo != "" && !under(at.repo, at.dir) {
+		out = append(out, "the compose file's folder is a link out of the repository")
+	}
+	// steady flags what a deploy reads from a folder the stack can write to.
+	steady := func(add func(string), what, p string) {
+		if w := inWritable(writes, p); w != "" {
+			add(what + " " + p + " is inside " + w + ", which the stack can change (mount that read-only, or move one of them)")
+		}
+	}
 	check := func(name string, sv composeContainer) {
 		add := func(what string) { out = append(out, name+": "+what) }
 		if sv.Privileged {
@@ -863,6 +967,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			if strings.Contains(f, "$") || !inRepo(f) {
 				add("label_file " + f)
 			}
+			steady(add, "label_file", f)
 		}
 		for _, o := range sv.SecurityOpt {
 			// Everything else replaces a limit Docker sets on its own.
@@ -876,9 +981,17 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			}
 		}
 		for _, v := range sv.Volumes {
-			if v.Type == "bind" && !inside(v.Source) {
-				add("bind mount " + v.Source)
+			if v.Type != "bind" {
+				continue
 			}
+			if !inside(v.Source) {
+				add("bind mount " + v.Source)
+				continue
+			}
+			if what := at.ownFiles(v.Source); what != "" && !v.ReadOnly {
+				add("writable bind mount " + v.Source + " (" + what + "; add :ro, or mount a folder inside it)")
+			}
+			steady(add, "bind mount", v.Source)
 		}
 		// What only a job or a pre_start container uses is missing from
 		// Docker Compose's lists, so it can't be checked, and such a volume
@@ -910,15 +1023,18 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			if f.Path != "" && (strings.Contains(f.Path, "$") || !inside(f.Path)) {
 				add("env_file " + f.Path)
 			}
+			steady(add, "env_file", f.Path)
 		}
 		if b := sv.Build; b != nil {
 			if localPath(b.Context) && !inRepo(b.Context) {
 				add("build context " + b.Context)
 			}
+			steady(add, "build context", b.Context)
 			for k, c := range b.AdditionalContexts {
 				if (localPath(c) || strings.HasPrefix(strings.ToLower(c), "oci-layout:")) && !inRepo(c) {
 					add("build additional_contexts " + k + " " + c)
 				}
+				steady(add, "build additional_contexts "+k, c)
 			}
 			if len(b.Entitlements) > 0 {
 				add("build entitlements " + strings.Join(b.Entitlements, ","))
@@ -941,6 +1057,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 				if !inRepo(f) {
 					add("build dockerfile " + b.Dockerfile)
 				}
+				steady(add, "build dockerfile in", filepath.Dir(f))
 			}
 			for _, k := range b.SSH {
 				if strings.Contains(k, "=") {
@@ -998,6 +1115,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			if f.File != "" && !inside(f.File) {
 				out = append(out, kind.what+" "+k+": reads "+f.File)
 			}
+			steady(func(what string) { out = append(out, what) }, kind.what+" "+k+":", f.File)
 			if external(f.External) {
 				out = append(out, kind.what+" "+k+": external")
 			}
@@ -1055,7 +1173,10 @@ func freeSubnet(subnet string, remote bool) bool {
 // resolveLinks follows the symbolic links along an absolute path whose
 // end may not exist, as the kernel would when the path gets created. It
 // gives up (false) on a loop or anything it can't read.
-func resolveLinks(p string) (string, bool) {
+func resolveLinks(p string) (string, bool) { return walkLinks(p, func(string) {}) }
+
+// walkLinks is resolveLinks that also shows each place on the way.
+func walkLinks(p string, visit func(string)) (string, bool) {
 	p = filepath.Clean(p)
 	for hops := 0; hops < 40; hops++ {
 		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
@@ -1063,8 +1184,10 @@ func resolveLinks(p string) (string, bool) {
 		linked := false
 		for i, part := range parts {
 			next := filepath.Join(cur, part)
+			visit(next)
 			fi, err := os.Lstat(next)
 			if os.IsNotExist(err) {
+				visit(filepath.Join(append([]string{next}, parts[i+1:]...)...))
 				return filepath.Join(append([]string{next}, parts[i+1:]...)...), true
 			}
 			if err != nil {
@@ -1233,9 +1356,16 @@ func (e *Engine) copyStackFiles(ctx context.Context, rep *ops.Reporter, s store.
 	if err := e.volumeHelper(ctx); err != nil {
 		return err
 	}
+	// Only the stack's own folders: it may have left links in them.
+	var binds []string
+	for _, own := range []string{"compose/" + s.ID, "files/" + s.ID} {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(seen)), func(f string) bool { return strings.HasPrefix(filepath.ToSlash(f), own+"/") }) {
+			binds = append(binds, filepath.Join(data, filepath.FromSlash(own))+":/passify-data/"+own)
+		}
+	}
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config:     &container.Config{Image: volumeHelperImage, Cmd: []string{"true"}, Labels: map[string]string{LabelManaged: "true"}},
-		HostConfig: &container.HostConfig{Binds: []string{data + ":/passify-data"}},
+		HostConfig: &container.HostConfig{Binds: binds},
 	})
 	if err != nil {
 		return err

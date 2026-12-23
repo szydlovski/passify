@@ -6,7 +6,7 @@ of work that aren't released yet are in `changes/`.
 
 ## 2.0.0 (2026-12-23)
 
-Settings, services and history are taken over. There is nothing to do, unless a compose stack uses a GPU or another rare option (see Works differently). The next deploy of an app without a Dockerfile builds everything again.
+Settings, services and history are taken over. There is nothing to do, unless a compose stack uses a GPU, mounts `./` or needs a rare option (see Works differently). The next deploy of an app without a Dockerfile builds everything again.
 
 ### New
 
@@ -42,7 +42,7 @@ Settings, services and history are taken over. There is nothing to do, unless a 
 - A domain listed by name always wins over a wildcard that covers it.
 - `passify.json` refuses unknown fields inside `domains`, so a typo can't leave a domain open.
 - Backups kept on this server are counted for each database or volume, not for each run.
-- A compose stack with a GPU, its own runtime or security profile, or a few rarer options needs **Allow host access** on its Compose tab before its next deploy. The error names what it found, and the running version stays up.
+- A compose stack with a GPU, its own runtime or security profile, its whole folder mounted writable (`./:/app`) or a rarer option needs **Allow host access** to deploy again. The error says why, and the running version stays up.
 - A server can't be removed while something still runs on it.
 - **Going back to 1.6.4 opens protected domains to everyone**, because it doesn't know passwords, sign-ins and address lists. Passify says so and asks first. Don't save backup or storage settings there: it would drop the new places.
 

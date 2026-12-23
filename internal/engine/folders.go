@@ -39,7 +39,9 @@ func clearStackFolder(ctx context.Context, root string) error {
 	if !fileExists(root) {
 		return nil
 	}
-	_ = os.Remove(filepath.Join(root, "passify.override.json"))
+	for _, name := range []string{"passify.override.json", checkedFile} {
+		_ = os.Remove(filepath.Join(root, name))
+	}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // a folder the stack closed off: not Passify's
@@ -66,9 +68,26 @@ func clearStackFolder(ctx context.Context, root string) error {
 			if !fileExists(filepath.Join(repo, ".git")) {
 				return nil // an upload: no telling what the stack added
 			}
-			out, err := output(ctx, repo, nil, "git", "status", "--porcelain", "--ignored")
+			if err := ownGit(ctx, root); err != nil {
+				return nil
+			}
+			out, err := output(ctx, repo, nil, "git", "status", "--porcelain", "--ignored", "--ignore-submodules=all")
 			if err != nil {
 				return nil
+			}
+			// git would run what a repository in a submodule's place names,
+			// so whatever is there counts as the stack's own.
+			links, err := output(ctx, repo, nil, "git", "ls-files", "-s", "-z")
+			if err != nil {
+				return nil
+			}
+			for _, l := range strings.Split(links, "\x00") {
+				if name, ok := strings.CutPrefix(l, "160000 "); ok {
+					_, name, _ = strings.Cut(name, "\t")
+					if in, _ := os.ReadDir(filepath.Join(repo, filepath.FromSlash(name))); len(in) > 0 {
+						return nil
+					}
+				}
 			}
 			for _, l := range strings.Split(out, "\n") {
 				if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " D ") && !strings.HasPrefix(l, "D ") {
@@ -90,7 +109,7 @@ const clearFolderScript = `cd /passify-data || exit 0
 rm -rf "files/$1"
 if [ "$2" = purge ]; then rm -rf "compose/$1"; exit 0; fi
 [ -d "compose/$1" ] || exit 0
-rm -f "compose/$1/passify.override.json"
+rm -f "compose/$1"/passify.*
 find "compose/$1" -name .env -type f | while read -r f; do
 	for c in "${f%/.env}"/*compose*.y*ml; do [ -e "$c" ] && rm -f "$f"; done
 done
