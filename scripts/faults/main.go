@@ -34,6 +34,7 @@ var cases = []kase{
 	{"backup", "kill during a backup of a database and a volume, and of Passify itself", 1, []string{appImage, dbImage, "alpine:3"}, killBackup},
 	{"restore", "kill during the restore of a database and of a volume", 1, []string{appImage, dbImage, "alpine:3"}, killRestore},
 	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{appImage, dbImage, newDBImage, "alpine:3"}, killUpgrade},
+	{"shared-bucket", "kill while shared buckets are made, deleted, stopped and started", 1, []string{appImage, "dxflrs/garage:v2.6.0", "alpine:3"}, killBucket},
 	{"update", "kill while Passify replaces its own binary and starts the new one", 1, []string{appImage}, killUpdate},
 	{"compose-move", "kill while a database moves out of a compose stack", 1, []string{appImage, dbImage, "alpine:3"}, killConvert},
 	{"second-server", "lose the second server for a minute during deploys to it", 2, []string{appImage}, lostServer},
