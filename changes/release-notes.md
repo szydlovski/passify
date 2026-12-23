@@ -37,8 +37,8 @@
 
 **For the release**
 
-- `CHANGELOG.md` has the 2.0.0 section, dated 2026-12-26. Set the real date if
-  the release is on another day. 1.6.4 shows only its first 4,000 characters, so
+- `CHANGELOG.md` has the 2.0.0 section, dated the day the last fixes went in.
+  1.6.4 shows only its first 4,000 characters, so
   keep it shorter.
 - The 2.0 pages are in `site/` and go online with the release; the notes point to
   "Try your NAS".
