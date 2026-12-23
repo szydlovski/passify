@@ -99,6 +99,10 @@ func apiWithImages(t *testing.T) *client.Client {
 			_, _ = io.WriteString(w, `{"Id":"sha256:abc","Config":{"WorkingDir":"/srv"}}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/info") { // the older image store
+			_, _ = io.WriteString(w, `{"Driver":"overlay2","DriverStatus":[["Backing Filesystem","extfs"]]}`)
+			return
+		}
 		http.NotFound(w, r)
 	})}
 	go func() { _ = srv.Serve(ln) }()
@@ -352,6 +356,7 @@ func TestRailpackPrepare(t *testing.T) {
 func TestRailpackBuildStampsLabels(t *testing.T) {
 	calls, envOf := fakeDockerCLI(t, "exit 0")
 	e, st := testEngine(t, Config{})
+	e.docker = apiWithImages(t)
 	app, work := t.TempDir(), t.TempDir()
 	env := map[string]string{"SECRET": "s-value", "VITE_X": "v"}
 	// No steps: not a plan steadyPlan knows, so every variable is a secret.

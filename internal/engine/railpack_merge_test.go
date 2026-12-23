@@ -1,9 +1,38 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"passify/internal/ops"
 )
+
+func TestRailpackBuildWithTheOlderImageStore(t *testing.T) {
+	calls, _ := fakeDockerCLI(t, "exit 0")
+	e, st := testEngine(t, Config{})
+	e.docker = apiWithImages(t)
+	app, work := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "plan.json"), []byte(`{"deploy":{"base":{"image":"run"},"inputs":[{"step":"build","include":["."]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := withRep(t, st, func(ctx context.Context, rep *ops.Reporter) error {
+		return e.railpackBuild(ctx, rep, app, work, "passify/x:1", "svc_1", nil, nil, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := filepath.Join(work, "steady.json")
+	if c := calls(); len(c) != 2 || !strings.Contains(strings.Join(c[0], " "), "-f "+changed) {
+		t.Fatalf("calls %v, want a build of the changed plan", c)
+	}
+	if plan, err := os.ReadFile(changed); err != nil || strings.Count(string(plan), noFiles) != 2 {
+		t.Errorf("plan %s: %v", plan, err)
+	}
+}
 
 func TestMergesLayers(t *testing.T) {
 	if !mergesLayers([][2]string{{"driver-type", "io.containerd.snapshotter.v1"}}) {
