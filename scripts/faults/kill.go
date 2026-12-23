@@ -262,7 +262,7 @@ func (l *lab) stuff() (stuff, error) {
 	// The database, its journal, and what the proxy and backups keep on
 	// purpose are left out.
 	out, err := l.Sh("main", `docker ps -a --format '{{.Names}}'; echo ==; docker volume ls -q; echo ==; docker network ls --format '{{.Name}}'; echo ==;
-cd /data && find . -mindepth 1 -maxdepth 4 \( -name 'passify.db*' -o -path './caddy-admin*' -o -path './backups/*' \) -prune -o -print; find ./backups -name '.snap-*' 2>/dev/null; ls -d /tmp/* 2>/dev/null; true`)
+cd /data && find . -mindepth 1 -maxdepth 4 \( -name 'passify.db*' -o -path './caddy-admin*' -o -path './backups/*' \) -prune -o ! -path ./compose -print; find ./backups -name '.snap-*' 2>/dev/null; ls -d /tmp/* 2>/dev/null; true`)
 	if err != nil {
 		return stuff{}, err
 	}
