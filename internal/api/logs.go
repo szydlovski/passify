@@ -256,17 +256,22 @@ func (s *Server) removeLogShipper(r *http.Request, server string) {
 	if !ok {
 		return
 	}
-	_, err := s.runner.Start(r.Context(), ops.Request{
+	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor(r),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
-		if err := s.eng.Remove(ctx, rep, v, v.Spec, true); err != nil {
+		if err := s.eng.Remove(ctx, rep, v, v.Spec, true, true); err != nil {
 			rep.Logf("the server can't be reached (%v): its log shipper container stays there", err)
 		}
 		return s.st.DeleteService(ctx, v.ID)
 	})
 	if err != nil {
 		s.log.Warn("log history: remove shipper", "server", server, "err", err)
+		return
 	}
+	// Once the server is forgotten, its container can't be removed any more.
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	_, _ = s.waitOp(ctx, op.ID)
 }
 
 // upsertAndDeploy creates a service of the logs project, or saves a new

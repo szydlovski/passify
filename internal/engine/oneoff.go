@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -144,9 +145,18 @@ func (e *Engine) RunJob(ctx context.Context, rep *ops.Reporter, s store.Service,
 // stopped mid-run.
 func (e *Engine) CleanOneOffs(ctx context.Context) {
 	if e == e.main {
+		var wg sync.WaitGroup
 		for _, v := range e.allViews(ctx)[1:] {
-			v.CleanOneOffs(ctx)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				// Part of the start: a server that is away doesn't hold it up.
+				vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				v.CleanOneOffs(vctx)
+			}()
 		}
+		wg.Wait()
 	}
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
 		All: true, Filters: make(client.Filters).Add("label", LabelOneOff),

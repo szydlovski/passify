@@ -147,7 +147,7 @@ func TestE2ESharedPostgres(t *testing.T) {
 	}
 
 	// Delete with purge drops the database and the login.
-	op(b, func(ctx context.Context, rep *ops.Reporter) error { return e.Remove(ctx, rep, b, bSpec, true) })
+	op(b, func(ctx context.Context, rep *ops.Reporter) error { return e.Remove(ctx, rep, b, bSpec, true, false) })
 	out, err := e.sharedSQL(ctx, `SELECT count(*) FROM pg_database WHERE datname = :'d';`, map[string]string{"d": bSpec.Database.Database})
 	if err != nil || strings.TrimSpace(lastLine(out)) != "0" {
 		t.Fatalf("staging's database after delete: %q %v", out, err)

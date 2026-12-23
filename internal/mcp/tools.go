@@ -141,6 +141,7 @@ type deleteIn struct {
 	serviceRef
 	Confirm      string `json:"confirm" jsonschema:"repeat the service as project.environment.name to confirm"`
 	PurgeVolumes bool   `json:"purgeVolumes,omitempty" jsonschema:"also delete the service's volumes: its data is gone for good"`
+	Force        bool   `json:"force,omitempty" jsonschema:"when its server can't be reached: delete it now anyway; its containers are removed when the server answers again"`
 	waitOpts
 }
 
@@ -701,9 +702,12 @@ func (t *tools) deleteService(ctx context.Context, _ *sdk.CallToolRequest, in de
 	if !confirmRe.MatchString(in.Confirm) || in.Confirm != path {
 		return nil, nil, fmt.Errorf("not deleted: confirm must be %q", path)
 	}
-	var q url.Values
+	q := url.Values{}
 	if in.PurgeVolumes {
-		q = url.Values{"purge": {"1"}}
+		q.Set("purge", "1")
+	}
+	if in.Force {
+		q.Set("force", "1")
 	}
 	r, err := t.c.Do(ctx, http.MethodDelete, "/services/"+esc(str(svc, "id")), q, nil)
 	if err != nil {
