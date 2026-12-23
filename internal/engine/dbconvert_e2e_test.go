@@ -286,7 +286,7 @@ func TestE2EConvertRefused(t *testing.T) {
 	}
 	s := b.stack("changed", strings.Replace(shopFile, "    healthcheck:", "    command: [postgres, -c, max_connections=33]\n    ports: ['127.0.0.1::5432']\n    healthcheck:", 1))
 	p, err := b.e.PlanConvert(context.Background(), s, "db", "new-db")
-	if err != nil || len(p.Spec.Command) != 3 || len(p.Lost) != 1 || p.EditProblem != "" {
+	if err != nil || len(p.Spec.Command) != 3 || len(p.Lost) != 2 || p.EditProblem != "" {
 		t.Errorf("plan %+v %v", p, err)
 	}
 	b.in(composeProject(s)+"-db-1", "ALTER ROLE shop PASSWORD 'new'")
@@ -429,11 +429,23 @@ func TestE2EConvertKeepsTheClock(t *testing.T) {
 		return docker(t, "exec", "-e", "MYSQL_PWD=r00t-pw", ctr, "mysql", "-h127.0.0.1", "-uroot", "-NB", "shop", "-e", clock)
 	}
 	was := ask(composeProject(s) + "-db-1")
-	db, p, job := b.convert(s, "shop-db")
-	if !slices.Equal(p.Lost, []string{"its shared memory size (shm_size)"}) {
+	// Another service of the environment that knows it by the stack's name.
+	report := &spec.Service{Kind: spec.KindApp, Image: "alpine:3", Env: map[string]string{"DATABASE": "mysql://shop-db:3306/shop"}}
+	report.Normalize("report")
+	if _, err := b.e.st.CreateService(t.Context(), b.env.ID, "report", "test", report); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := b.e.PlanConvert(t.Context(), s, "db", "shop-db"); err != nil || !slices.Equal(p.Lost, []string{"its shared memory size (shm_size)"}) {
+		t.Errorf("under the same name: %v, lost %q", err, p.Lost)
+	}
+	db, p, job := b.convert(s, "orders-db")
+	if len(p.Lost) != 2 || !strings.Contains(p.Lost[1], "shop-db") || !strings.Contains(p.Lost[1], "(report)") {
 		t.Errorf("lost %q", p.Lost)
 	}
-	b.must(s.ID, job)
+	// The data is in a folder of the server, and still counts.
+	if log := b.must(s.ID, job); !strings.Contains(log, "the data takes ") || strings.Contains(log, "the data takes 0") {
+		t.Error(log)
+	}
 	if is := ask(b.e.Live(db.ID)); is != was || !strings.HasSuffix(is, "\t9") {
 		t.Errorf("clock %q before, %q after", was, is)
 	}

@@ -45,7 +45,13 @@ passify db back acme.production.db --yes
 
 ## Not copied
 
-Replication slots, certificates inside the data folder and an edited
-`pg_hba.conf`. The operation's log names the ones you have. Databases that use
+- Postgres: replication slots, certificates inside the data folder, an edited
+  `pg_hba.conf`, and what was put into `template1`. Subscriptions are copied but
+  switched off: turn them on again with `ALTER SUBSCRIPTION … ENABLE`, or drop
+  them, because their publisher keeps its log until they read it.
+- MySQL and MariaDB: remote servers (`CREATE SERVER`), plugins, components and
+  loadable functions.
+
+The operation's log names the ones you have. Databases that use
 tablespaces outside the data folder, or whose data is in a folder of the
 server instead of a volume, are refused.

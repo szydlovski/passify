@@ -46,7 +46,7 @@ Services use the same references for both, such as `${{files.endpoint}}` and
 mesh.
 
 Shared or dedicated is fixed once a bucket is created. Stopping a shared bucket
-closes its key. Deleting it keeps the files, closed, unless you delete the data
+closes its key (Passify starts the storage server for that if it is down). Deleting it keeps the files, closed, unless you delete the data
 too. **Settings → Servers & updates** lists files kept this way, and can delete them.
 
 ## Domains

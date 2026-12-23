@@ -26,7 +26,16 @@
 
 - A database that moves out of a stack keeps its container's variables, such as
   its time zone. What it can't keep (shared memory size, ulimits, variables
-  that name a file) is listed before you confirm.
+  that name a file) is listed before you confirm, and so are the services
+  outside the stack that call it by a name it loses.
+- An upgrade's log names everything it doesn't copy, at the start and again at
+  the end: subscriptions, which come back switched off, what was put into
+  `template1`, and MySQL's remote servers, plugins and components.
+- A MySQL or MariaDB whose root login was limited to some machines stays that
+  way after an upgrade or a move out of a stack.
+- The disk space check counts a compose database that is kept in a folder.
+- An upgrade that can't record its end, on a full disk for example, goes back to
+  the old version. A move out of a stack that was cut off at any point finishes.
 
 **Decisions**
 

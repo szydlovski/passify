@@ -293,6 +293,7 @@ func (e *Engine) PlanMove(ctx context.Context, s store.Service, to string) (*Mov
 	if need := p.Bytes + p.Bytes/10 + 200<<20; p.Free < need {
 		return nil, fmt.Errorf("not enough disk space on %s: the copy needs about %s, %s are free", serverLabel(to), humanBytes(need), humanBytes(p.Free))
 	}
+	p.Notes = append(p.Notes, "Access lists (ACLs) and extended attributes of files aren't copied; owners, permissions and links are.")
 	if y.meshActive(ctx) {
 		var stacks []string
 		p.Callers, stacks = e.callersOf(ctx, s)
@@ -373,17 +374,27 @@ func (x *Engine) movable(ctx context.Context, s store.Service, p *MovePlan) (map
 	return all, nil
 }
 
+// volumeSizeScript prints the space a volume takes in KiB, and what its files
+// take when they are written out in full: a copy fills the holes of sparse
+// files. A file with several names counts once.
+const volumeSizeScript = `set -e; du -sk /v | cut -f1
+find /v -type f -print0 | xargs -0 -r stat -c '%i %s' | awk '!seen[$1]++ { n += $2 } END { printf "%.0f\n", n }'`
+
 func volumeSize(ctx context.Context, vol string) (int64, error) {
 	var out strings.Builder
-	if err := runDocker(ctx, nil, &out, "run", "--rm", "--network", "none", "-v", vol+":/v:ro", volumeHelperImage, "du", "-sk", "/v"); err != nil {
+	if err := runDocker(ctx, nil, &out, "run", "--rm", "--network", "none", "-v", vol+":/v:ro", volumeHelperImage, "sh", "-c", volumeSizeScript); err != nil {
 		return 0, err
 	}
-	kb, _, _ := strings.Cut(lastLine(out.String()), "\t")
-	n, err := strconv.ParseInt(strings.TrimSpace(kb), 10, 64)
-	if err != nil {
+	f := strings.Fields(out.String())
+	if len(f) != 2 {
 		return 0, fmt.Errorf("can't tell the size of volume %s: %q", vol, out.String())
 	}
-	return n << 10, nil
+	kb, err := strconv.ParseInt(f[0], 10, 64)
+	full, ferr := strconv.ParseInt(f[1], 10, 64)
+	if err := errors.Join(err, ferr); err != nil {
+		return 0, fmt.Errorf("can't tell the size of volume %s: %w", vol, err)
+	}
+	return max(kb<<10, full), nil
 }
 
 // diskFree is the space left where Docker keeps volumes.
@@ -782,6 +793,18 @@ func (e *Engine) whileReachable(ctx context.Context, limit time.Duration, server
 	return ctx, func() { cancel(nil) }
 }
 
+// sameAs fails when a copy of a volume isn't what the original was.
+func sameAs(ctx context.Context, id, vol, was string) error {
+	now, _, err := fingerprint(ctx, id, vol)
+	if err != nil {
+		return err
+	}
+	if was != now {
+		return errors.New("the copy is different from the original")
+	}
+	return nil
+}
+
 // copyVolume makes a volume on y with what the one on x holds, and compares
 // them. Nothing may run on either.
 func copyVolume(ctx context.Context, rep *ops.Reporter, x, y *Engine, id string, v MoveVolume) error {
@@ -844,12 +867,8 @@ func copyVolume(ctx context.Context, rep *ops.Reporter, x, y *Engine, id string,
 	if err != nil {
 		return err
 	}
-	now, _, err := fingerprint(yctx, id, v.Volume)
-	if err != nil {
+	if err := sameAs(yctx, id, v.Volume, was); err != nil {
 		return err
-	}
-	if was != now {
-		return errors.New("the copy is different from the original")
 	}
 	rep.Logf("%s: %s files copied and compared in %s", v.Name, files, time.Since(start).Round(100*time.Millisecond))
 	return nil

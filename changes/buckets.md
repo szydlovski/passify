@@ -18,6 +18,10 @@
 - The panel preselects Shared for a new bucket. The API, CLI and MCP still make
   a dedicated one unless asked.
 
+- Stopping or deleting a shared bucket or database starts its server when that
+  is down, because only the server can close the key or login. Before, they
+  opened it again as soon as the server was back.
+
 **Decisions**
 
 - A dedicated bucket whose backup policy copies its volume keeps doing that. New
