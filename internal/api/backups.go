@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"passify/internal/backup"
@@ -21,11 +24,12 @@ import (
 // Backups come in two separate systems (see internal/backup):
 //
 //   - "system": Passify itself (its data directory), nightly by default,
-//     kept here and, once set, in a storage location.
+//     kept here and in storage locations, once set.
 //   - "apps": client apps' databases and volumes, only those a service's
-//     policy names, each on its own schedule, here and/or in a location.
+//     policy names, each on its own schedule, here and/or in storage locations.
 //
-// Storage locations (S3 buckets) are defined once under /api/v1/storage.
+// Storage locations are defined once under /api/v1/storage. Each system
+// copies its files to any number of them, and a service may name its own.
 
 type s3View struct {
 	Endpoint    string `json:"endpoint"`
@@ -49,22 +53,82 @@ type storageRef struct {
 	Name string `json:"name"`
 }
 
+type targetView struct {
+	Storage    storageRef `json:"storage"`
+	KeepDays   int        `json:"keepDays"`
+	KeepWeeks  int        `json:"keepWeeks"`
+	KeepMonths int        `json:"keepMonths"`
+	// Status says since when copies fail to arrive, and why.
+	Status *backup.TargetStatus `json:"status,omitempty"`
+}
+
 type destinationView struct {
-	Local     bool        `json:"local"`
-	KeepLocal int         `json:"keepLocal"`
-	KeepDays  int         `json:"keepDays"`
-	Storage   *storageRef `json:"storage,omitempty"`
+	Local     bool         `json:"local"`
+	KeepLocal int          `json:"keepLocal"`
+	Targets   []targetView `json:"targets"`
+	// KeepDays and Storage repeat the first target, as clients from before
+	// there could be several expect.
+	KeepDays int         `json:"keepDays"`
+	Storage  *storageRef `json:"storage,omitempty"`
+}
+
+func (s *Server) viewTargets(ctx context.Context, ts []backup.Target) []targetView {
+	out := []targetView{}
+	status := s.backups.TargetStatuses(ctx)
+	for _, t := range ts {
+		v := targetView{Storage: storageRef{ID: t.Storage, Name: "(missing)"}, KeepDays: t.KeepDays, KeepWeeks: t.KeepWeeks, KeepMonths: t.KeepMonths}
+		if l, err := s.backups.Location(ctx, t.Storage); err == nil {
+			v.Storage.Name = l.Name
+		}
+		if st, ok := status[t.Storage]; ok {
+			v.Status = &st
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func (s *Server) viewDest(ctx context.Context, d backup.Destination) destinationView {
-	v := destinationView{Local: d.Local, KeepLocal: d.KeepLocal, KeepDays: d.KeepDays}
-	if d.Storage != "" {
-		v.Storage = &storageRef{ID: d.Storage, Name: "(missing)"}
-		if l, err := s.backups.Location(ctx, d.Storage); err == nil {
-			v.Storage.Name = l.Name
-		}
+	v := destinationView{Local: d.Local, KeepLocal: d.KeepLocal, KeepDays: d.KeepDays, Targets: s.viewTargets(ctx, d.Targets)}
+	if len(v.Targets) > 0 {
+		v.Storage, v.KeepDays = &v.Targets[0].Storage, v.Targets[0].KeepDays
 	}
 	return v
+}
+
+// failing describes the targets that take no copies, "" when all do.
+func failing(ts []targetView) string {
+	var out []string
+	for _, t := range ts {
+		if t.Status != nil && !t.Status.FailingSince.IsZero() {
+			out = append(out, fmt.Sprintf("%s has taken no copies since %s: %s", t.Storage.Name, t.Status.FailingSince.Local().Format("2 Jan 15:04"), t.Status.Error))
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+// destinationInput is where backups should go. "storage" and "keepDays"
+// alone still work, for clients from before there could be several targets.
+type destinationInput struct {
+	KeepLocal int              `json:"keepLocal"`
+	Targets   *[]backup.Target `json:"targets"`
+	Storage   string           `json:"storage"`
+	KeepDays  int              `json:"keepDays"`
+}
+
+func (in destinationInput) dest(local bool, now backup.Destination) backup.Destination {
+	d := backup.Destination{Local: local, KeepLocal: in.KeepLocal, KeepDays: in.KeepDays, Storage: in.Storage}
+	switch {
+	case in.Targets != nil:
+		d.Targets = append([]backup.Target{}, *in.Targets...)
+	case len(now.Targets) > 0 && in.Storage == now.Targets[0].Storage:
+		// It knows neither the others nor weeks and months: leave them.
+		d.Targets = slices.Clone(now.Targets)
+		if in.KeepDays > 0 {
+			d.Targets[0].KeepDays = in.KeepDays
+		}
+	}
+	return d
 }
 
 type systemBackupsView struct {
@@ -84,6 +148,8 @@ type appServiceView struct {
 	Databases []string       `json:"databases"`
 	Volumes   []string       `json:"volumes"`
 	Policy    *backup.Policy `json:"policy,omitempty"`
+	// Targets is where its copies go: its own choice, or the usual ones.
+	Targets []targetView `json:"targets"`
 }
 
 type appBackupsView struct {
@@ -129,8 +195,10 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 	switch {
 	case !sys.Enabled:
 		v.System.Warning = "nightly backups of Passify are off"
-	case sys.Storage == "":
+	case len(sys.Targets) == 0:
 		v.System.Warning = "Passify's backups stay on this server only; pick a storage location so they survive losing it"
+	default:
+		v.System.Warning = failing(v.System.Targets)
 	}
 
 	apps, err := s.backups.AppConfig(ctx)
@@ -165,9 +233,24 @@ func (s *Server) backupsState(ctx context.Context) (backupsView, error) {
 				a.Policy = &p
 			}
 		}
+		a.Targets = s.viewTargets(ctx, apps.TargetsOf(sv.ID))
 		v.Apps.Services = append(v.Apps.Services, a)
 	}
-	if len(apps.Policies) > 0 && apps.Storage == "" {
+	var all []targetView // of the services that are backed up
+	seen, here := map[string]bool{}, false
+	for _, a := range v.Apps.Services {
+		if a.Policy == nil {
+			continue
+		}
+		here = here || len(a.Targets) == 0 && a.Policy.Targets == nil
+		for _, t := range a.Targets {
+			if !seen[t.Storage.ID] {
+				seen[t.Storage.ID], all = true, append(all, t)
+			}
+		}
+	}
+	v.Apps.Warning = failing(all)
+	if here {
 		v.Apps.Warning = "app backups stay on this server only; pick a storage location so they survive losing it"
 	}
 	return v, nil
@@ -185,54 +268,119 @@ func (s *Server) getBackups(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// putSystemBackups: PUT /api/v1/backups/system
-// {"enabled","hour","keepLocal","keepDays","storage"}; storage is a
-// location id, "" for this server only.
+// putSystemBackups: PUT /api/v1/backups/system {"enabled","hour",
+// "keepLocal","targets":[{"storage","keepDays","keepWeeks","keepMonths"}]};
+// storage is a location id, and no targets means this server only.
 func (s *Server) putSystemBackups(w http.ResponseWriter, r *http.Request) error {
 	if err := s.backupsOff(); err != nil {
 		return err
 	}
 	var req struct {
-		Enabled   bool   `json:"enabled"`
-		Hour      int    `json:"hour"`
-		KeepLocal int    `json:"keepLocal"`
-		KeepDays  int    `json:"keepDays"`
-		Storage   string `json:"storage"`
+		Enabled bool `json:"enabled"`
+		Hour    int  `json:"hour"`
+		destinationInput
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	_, err := s.backups.SetSystemConfig(r.Context(), backup.SystemConfig{Enabled: req.Enabled, Hour: req.Hour,
-		Destination: backup.Destination{Local: true, KeepLocal: req.KeepLocal, KeepDays: req.KeepDays, Storage: req.Storage}})
+	now, err := s.backups.SystemConfig(r.Context())
+	if err != nil {
+		return err
+	}
+	c, err := s.backups.SetSystemConfig(r.Context(), backup.SystemConfig{Enabled: req.Enabled, Hour: req.Hour, Destination: req.dest(true, now.Destination)})
 	if err != nil {
 		return errf(400, "invalid", "", "%s", err)
 	}
-	s.log.Info("Passify backup settings saved", "by", actor(r), "storage", req.Storage)
+	s.log.Info("Passify backup settings saved", "by", actor(r), "targets", len(c.Targets))
 	s.notify("backups")
 	return s.getBackups(w, r)
 }
 
 // putAppBackups sets where app backups go: PUT /api/v1/backups/apps
-// {"local","keepLocal","keepDays","storage"}.
+// {"local","keepLocal","targets":[{"storage","keepDays","keepWeeks","keepMonths"}]}.
 func (s *Server) putAppBackups(w http.ResponseWriter, r *http.Request) error {
 	if err := s.backupsOff(); err != nil {
 		return err
 	}
-	var req backup.Destination
+	var req struct {
+		Local bool `json:"local"`
+		destinationInput
+	}
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	if _, err := s.backups.SetAppDestination(r.Context(), req); err != nil {
+	now, err := s.backups.AppConfig(r.Context())
+	if err != nil {
+		return err
+	}
+	c, err := s.backups.SetAppDestination(r.Context(), req.dest(req.Local, now.Destination))
+	if err != nil {
 		return errf(400, "invalid", "", "%s", err)
 	}
-	s.log.Info("app backup destination saved", "by", actor(r), "local", req.Local, "storage", req.Storage)
+	s.log.Info("app backup destination saved", "by", actor(r), "local", c.Local, "targets", len(c.Targets))
 	s.notify("backups")
 	return s.getBackups(w, r)
 }
 
+// listRuns pages through a system's history, further back than GET
+// /api/v1/backups goes: GET /api/v1/backups/{kind}/runs?before=RUN&service=ID&limit=N.
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) error {
+	if err := s.backupsOff(); err != nil {
+		return err
+	}
+	k, err := parseKind(r.PathValue("kind"))
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	before := q.Get("before")
+	if before != "" && !runIDRe.MatchString(before) {
+		return errf(400, "invalid", "", "before must be a run id, such as 20261210-030000")
+	}
+	limit := 60
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 200 {
+			return errf(400, "invalid", "", "limit must be 1–200")
+		}
+	}
+	svc := q.Get("service")
+	if svc != "" {
+		if v, err := s.loadService(r.Context(), svc); err == nil {
+			svc = v.ID // a deleted service is only known by its id
+		}
+	}
+	out := []backup.Run{}
+	more := true
+	for more && len(out) < limit {
+		page, err := s.backups.RunsBefore(r.Context(), k, before, 200)
+		if err != nil {
+			return err
+		}
+		more = len(page) == 200
+		for i, run := range page {
+			before = run.ID
+			if svc != "" {
+				run.Items = slices.DeleteFunc(run.Items, func(it backup.Item) bool { return it.ServiceID != svc })
+				if len(run.Items) == 0 {
+					continue
+				}
+			}
+			out = append(out, run)
+			if len(out) == limit {
+				more = more || i < len(page)-1
+				break
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"runs": out, "more": more})
+	return nil
+}
+
 // putBackupPolicy chooses what of one service is backed up, and when:
-// PUT /api/v1/backups/apps/services/{id} {"enabled","hour","databases","volumes","sqlite"}.
-// Naming nothing removes the policy.
+// PUT /api/v1/backups/apps/services/{id} {"enabled","hour","databases",
+// "volumes","sqlite","targets"}. Naming nothing removes the policy. Targets
+// are this service's own storage locations: null for the usual ones, [] for
+// this server only; left out, they stay as they are.
 func (s *Server) putBackupPolicy(w http.ResponseWriter, r *http.Request) error {
 	if err := s.backupsOff(); err != nil {
 		return err
@@ -241,11 +389,28 @@ func (s *Server) putBackupPolicy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var req backup.Policy
-	if err := readJSON(r, &req); err != nil {
+	var in struct {
+		backup.Policy
+		Targets json.RawMessage `json:"targets"`
+	}
+	if err := readJSON(r, &in); err != nil {
 		return err
 	}
+	req := in.Policy
 	req.ServiceID = v.ID
+	if len(in.Targets) > 0 {
+		if err := json.Unmarshal(in.Targets, &req.Targets); err != nil {
+			return errf(400, "invalid", `targets look like [{"storage":"<location id>","keepDays":14}]`, "unreadable targets: %s", err)
+		}
+	} else if now, err := s.backups.AppConfig(r.Context()); err != nil {
+		return err
+	} else {
+		for _, p := range now.Policies {
+			if p.ServiceID == v.ID {
+				req.Targets = p.Targets
+			}
+		}
+	}
 	if _, err := s.backups.SetPolicy(r.Context(), req); err != nil {
 		return errf(400, "invalid", "", "%s", err)
 	}
@@ -371,7 +536,7 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) error {
 	}
 	p := filepath.Join(s.backups.Dir(k), run, file)
 	if _, err := os.Stat(p); err != nil {
-		return errf(404, "not_found", "it may only be in S3 now", "%s/%s is not on this server", run, file)
+		return errf(404, "not_found", "a storage location may still have it", "%s/%s is not on this server", run, file)
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="passify-`+string(k)+`-`+run+`-`+file+`"`)
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -380,7 +545,8 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request) error {
 }
 
 // restoreBackup loads an app backup into a service, as an operation on it:
-// POST /api/v1/backups/restore {"run","file","service", and either
+// POST /api/v1/backups/restore {"run","file","service", "from"? (which copy:
+// "local" or a storage location's id; default the first good one), and either
 // "database","newDatabase" (a Postgres dump), "volume" (a volume archive) or
 // "database" as "<volume>/<path>" (a SQLite file, default: where it came from)}.
 // With newDatabase the dump goes into a database that must not exist yet
@@ -398,14 +564,21 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 		Database    string `json:"database"`
 		NewDatabase bool   `json:"newDatabase"`
 		Volume      string `json:"volume"`
+		From        string `json:"from"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
+	}
+	if req.From != "" && req.From != "local" {
+		if _, err := s.backups.Location(r.Context(), req.From); err != nil {
+			return errf(400, "invalid", `"from" is "local" or a storage location's id`, "no storage location %s", req.From)
+		}
 	}
 	v, err := s.loadService(r.Context(), req.Service)
 	if err != nil {
 		return err
 	}
+	src := backupFile{req.Run, req.File, req.From}
 	if v.DeployedRevision == 0 {
 		return errf(400, "invalid", "", "%s is not deployed", target(v))
 	}
@@ -415,19 +588,32 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch {
 	case spec.DumpFamily(req.File) != "":
-		return s.restoreDatabase(w, r, v, sp, req.Run, req.File, req.Database, req.NewDatabase)
+		return s.restoreDatabase(w, r, v, sp, src, req.Database, req.NewDatabase)
 	case strings.HasPrefix(req.File, "vol-"):
-		return s.restoreVolume(w, r, v, sp, req.Run, req.File, req.Volume)
+		return s.restoreVolume(w, r, v, sp, src, req.Volume)
 	case strings.HasPrefix(req.File, "sq-"):
-		return s.restoreSQLite(w, r, v, sp, req.Run, req.File, req.Database)
+		return s.restoreSQLite(w, r, v, sp, src, req.Database)
 	}
 	return errf(400, "invalid", "pick a database dump (pg-…, my-…, mg-… or sq-…) or a volume archive (vol-…) from an app backup; Passify's own backup is restored with `passifyd backup restore-data`",
 		"%s can't be restored here", req.File)
 }
 
+// backupFile names a file of an app backup, and optionally which copy.
+type backupFile struct{ run, file, from string }
+
+func (s *Server) openBackup(ctx context.Context, f backupFile, rep *ops.Reporter) (io.ReadCloser, error) {
+	rep.Logf("%s/%s", f.run, f.file)
+	rc, src, err := s.backups.OpenFrom(ctx, backup.Apps, f.run, f.file, f.from)
+	if err != nil {
+		return nil, err
+	}
+	rep.Logf("reading the copy from %s", src)
+	return rc, nil
+}
+
 // restoreDatabase restores a dump into a database service, or into a
 // database adopted from a compose stack (database "<compose service>/<db>").
-func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, run, file, db string, newDB bool) error {
+func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, src backupFile, db string, newDB bool) error {
 	where, part, inStack := "", "", false
 	if sp.Kind == spec.KindCompose {
 		part, db, inStack = strings.Cut(db, "/")
@@ -467,8 +653,8 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 	default:
 		return errf(400, "invalid", "", "%s is not a database service with databases", target(v))
 	}
-	if f := spec.DumpFamily(file); f != dbs.Family() {
-		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", file, f, target(v), dbs.Engine)
+	if f := spec.DumpFamily(src.file); f != dbs.Family() {
+		return errf(400, "invalid", "", "%s is a %s dump; %s runs %s", src.file, f, target(v), dbs.Engine)
 	}
 	if newDB == slices.Contains(known, db) {
 		if newDB {
@@ -481,12 +667,11 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 		Steps: []string{"Fetch backup", "Restore database"}, IdemKey: r.Header.Get("Idempotency-Key"),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
 		rep.Step("Fetch backup")
-		rc, err := s.backups.Open(ctx, backup.Apps, run, file)
+		rc, err := s.openBackup(ctx, src, rep)
 		if err != nil {
 			return err
 		}
 		defer rc.Close()
-		rep.Logf("%s/%s", run, file)
 		rep.Step("Restore database")
 		mode := "replacing its contents"
 		if newDB {
@@ -500,12 +685,12 @@ func (s *Server) restoreDatabase(w http.ResponseWriter, r *http.Request, v store
 	if err != nil {
 		return err
 	}
-	s.log.Info("database restore started", "service", target(v), "database", db, "from", run+"/"+file, "by", actor(r))
+	s.log.Info("database restore started", "service", target(v), "database", db, "from", src.run+"/"+src.file, "by", actor(r))
 	writeJSON(w, 202, op)
 	return nil
 }
 
-func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, run, file, vol string) error {
+func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, src backupFile, vol string) error {
 	v.Spec = sp
 	b, err := s.backups.BackupableOf(r.Context(), v)
 	if err != nil {
@@ -518,12 +703,12 @@ func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.S
 	if v.Desired != "stopped" {
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a volume can only be restored while it is stopped", target(v))
 	}
-	return s.restoreFile(w, r, v, run, file, "volume", "replacing the contents of "+vol,
+	return s.restoreFile(w, r, v, src, "volume", "replacing the contents of "+vol,
 		func(ctx context.Context, rc io.Reader) error { return s.eng.RestoreVolume(ctx, dv, rc) })
 }
 
 // restoreSQLite puts one SQLite file back; the volume's other files stay.
-func (s *Server) restoreSQLite(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, run, file, name string) error {
+func (s *Server) restoreSQLite(w http.ResponseWriter, r *http.Request, v store.Service, sp *spec.Service, src backupFile, name string) error {
 	v.Spec = sp
 	b, err := s.backups.BackupableOf(r.Context(), v)
 	if err != nil {
@@ -536,23 +721,22 @@ func (s *Server) restoreSQLite(w http.ResponseWriter, r *http.Request, v store.S
 	if v.Desired != "stopped" {
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a SQLite database can only be restored while it is stopped", target(v))
 	}
-	return s.restoreFile(w, r, v, run, file, "SQLite database", "replacing "+name,
+	return s.restoreFile(w, r, v, src, "SQLite database", "replacing "+name,
 		func(ctx context.Context, rc io.Reader) error { return s.eng.RestoreSQLite(ctx, dv, path, rc) })
 }
 
 // restoreFile runs a restore from a backup file as an operation.
-func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Service, run, file, what, doing string, restore func(context.Context, io.Reader) error) error {
+func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Service, src backupFile, what, doing string, restore func(context.Context, io.Reader) error) error {
 	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "restore", Actor: actor(r),
 		Steps: []string{"Fetch backup", "Restore " + what}, IdemKey: r.Header.Get("Idempotency-Key"),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
 		rep.Step("Fetch backup")
-		rc, err := s.backups.Open(ctx, backup.Apps, run, file)
+		rc, err := s.openBackup(ctx, src, rep)
 		if err != nil {
 			return err
 		}
 		defer rc.Close()
-		rep.Logf("%s/%s", run, file)
 		rep.Step("Restore " + what)
 		rep.Logf("%s", doing)
 		return restore(ctx, rc)
@@ -560,7 +744,7 @@ func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request, v store.Ser
 	if err != nil {
 		return err
 	}
-	s.log.Info("restore started", "service", target(v), "what", what, "from", run+"/"+file, "by", actor(r))
+	s.log.Info("restore started", "service", target(v), "what", what, "from", src.run+"/"+src.file, "by", actor(r))
 	writeJSON(w, 202, op)
 	return nil
 }

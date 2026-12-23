@@ -20,10 +20,9 @@ import (
 )
 
 // Restore drills: a backup is only as good as its last restore. A drill
-// takes the newest copy of every backed-up file (Passify's own data and
-// each service's databases and volumes), reads it from S3 when the run went
-// offsite (the copy that matters when this server is gone), decrypts it
-// and restores it somewhere harmless:
+// takes the newest of every backed-up file (Passify's own data and each
+// service's databases and volumes), decrypts it and restores it somewhere
+// harmless:
 //
 //   - Passify's data: unpacked to a temporary folder; the database must
 //     pass SQLite's integrity check and every stored secret must open with
@@ -31,6 +30,12 @@ import (
 //   - Database dumps: loaded into a throwaway server of the same engine and
 //     version, with no network; tables and rows are counted.
 //   - Volume archives: unpacked in a throwaway container; files counted.
+//
+// It reads the file on this server when its checksum still matches, and
+// downloads it otherwise. The copies in storage locations, which matter when
+// this server is gone, are then checked against that: all of them must be
+// there in the right size, and from each location one file a week, taking
+// turns, is downloaded and must match its checksum.
 //
 // Drills run weekly (DrillConfig) and on demand. A failed drill alerts,
 // and automatic updates wait until the last drill passed.
@@ -60,13 +65,28 @@ type Check struct {
 	Backup  string  `json:"backup"` // system/<run> or apps/<run>
 	File    string  `json:"file"`
 	Service string  `json:"service,omitempty"`
-	Source  string  `json:"source,omitempty"` // "s3" or "local"
+	Source  string  `json:"source,omitempty"` // which copy was restored: "local", or a type of storage location
+	From    string  `json:"from,omitempty"`   // that location's name
 	State   string  `json:"state"`            // passed, failed, skipped
 	Result  string  `json:"result,omitempty"` // "12 tables, about 3,400 rows"
 	Seconds float64 `json:"seconds"`
 	Error   string  `json:"error,omitempty"`
 	// BackedUpAt is when the restored copy was made.
 	BackedUpAt time.Time `json:"backedUpAt"`
+}
+
+// CopyCheck is what a drill found in one storage location.
+type CopyCheck struct {
+	Storage string `json:"storage"`
+	Name    string `json:"name"`
+	// State: passed, failed (copies are missing or damaged), or unreachable,
+	// which is not a failed drill: backups raise their own alert for that.
+	State string `json:"state"`
+	Files int    `json:"files"` // how many copies should be there
+	// Missing are copies that are gone or damaged (at most ten are named).
+	Missing []string `json:"missing,omitempty"`
+	Sample  string   `json:"sample,omitempty"` // the file that was downloaded
+	Error   string   `json:"error,omitempty"`
 }
 
 // Drill is one restore drill.
@@ -77,7 +97,9 @@ type Drill struct {
 	StartedAt  time.Time `json:"startedAt"`
 	FinishedAt time.Time `json:"finishedAt,omitzero"`
 	Checks     []Check   `json:"checks"`
-	Error      string    `json:"error,omitempty"`
+	// Copies are the checks of the storage locations.
+	Copies []CopyCheck `json:"copies,omitempty"`
+	Error  string      `json:"error,omitempty"`
 }
 
 // DrillEngine restores into throwaway containers (the engine).
@@ -222,41 +244,31 @@ type drillTarget struct {
 	item Item
 }
 
-// targets picks the newest good copy of every file: Passify's data from
-// the newest successful system run, and each app item (by file name) from
-// the newest run that verified it. Runs whose files are gone everywhere
-// are passed over.
+// drillsCover is how old a backup may be to still be drilled. Older ones
+// belong to services that are gone or no longer backed up.
+const drillsCover = 35 * 24 * time.Hour
+
+// targets picks the newest good copy of every file, by its name, that is
+// still somewhere.
 func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
 	var out []drillTarget
-	sys, err := m.Runs(ctx, System)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range sys {
-		if r.State == "succeeded" && (r.Local || r.Offsite) {
-			for _, it := range r.Items {
-				if it.Kind == "data" && it.Verified {
-					out = append(out, drillTarget{System, r, it})
-				}
-			}
-			break
+	for _, k := range []Kind{System, Apps} {
+		runs, err := m.RunsBefore(ctx, k, "", 0)
+		if err != nil {
+			return nil, err
 		}
-	}
-	apps, err := m.Runs(ctx, Apps)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	for _, r := range apps {
-		if r.State == "running" || !(r.Local || r.Offsite) {
-			continue
-		}
-		for _, it := range r.Items {
-			if it.Error != "" || !it.Verified || it.Name == "" || seen[it.Name] {
+		seen := map[string]bool{}
+		for i, r := range runs {
+			if r.State == "running" || k == Apps && i > 0 && time.Since(r.StartedAt) > drillsCover {
 				continue
 			}
-			seen[it.Name] = true
-			out = append(out, drillTarget{Apps, r, it})
+			for _, it := range r.Items {
+				if !it.good() || seen[it.Name] || !it.Local && !it.stored() {
+					continue
+				}
+				seen[it.Name] = true
+				out = append(out, drillTarget{k, r, it})
+			}
 		}
 	}
 	return out, nil
@@ -283,6 +295,12 @@ func (m *Manager) drill(ctx context.Context, d Drill) Drill {
 		m.saveDrill(ctx, d)
 		if c.State == "failed" {
 			failed = append(failed, c.File+": "+c.Error)
+		}
+	}
+	d.Copies = m.checkCopies(ctx)
+	for _, c := range d.Copies {
+		if c.State == "failed" {
+			failed = append(failed, c.Name+": "+c.Error)
 		}
 	}
 	if len(failed) > 0 {
@@ -319,18 +337,18 @@ func (m *Manager) drillOne(ctx context.Context, t drillTarget) (c Check) {
 	}()
 	var rc io.ReadCloser
 	if t.item.Kind == "data" || t.item.Kind == "sqlite" || t.item.Kind == "volume" {
-		r, src, err := m.openFor(ctx, t.kind, t.run, t.item.Name)
+		r, src, err := m.openFor(ctx, t)
 		if err != nil {
 			c.Error = err.Error()
 			return c
 		}
-		rc, c.Source = r, src
+		rc, c.Source, c.From = r, src.Kind, src.Name
 	} else {
-		// A database's drill server can take a minute to start, and an S3
+		// A database's drill server can take a minute to start, and a
 		// download left that long unread may be cut off: open it once the
 		// server reads.
-		lz := &lazyFile{open: func() (io.ReadCloser, string, error) { return m.openFor(ctx, t.kind, t.run, t.item.Name) }}
-		defer func() { c.Source = lz.src }()
+		lz := &lazyFile{open: func() (io.ReadCloser, Source, error) { return m.openFor(ctx, t) }}
+		defer func() { c.Source, c.From = lz.src.Kind, lz.src.Name }()
 		rc = lz
 	}
 	defer rc.Close()
@@ -407,26 +425,21 @@ func (m *Manager) drillDB(ctx context.Context, it Item) (*spec.DB, error) {
 	return s.Spec.Database, nil
 }
 
-// openFor opens a run's file for a drill: from S3 when the run went
-// offsite, else from this server.
-func (m *Manager) openFor(ctx context.Context, k Kind, r Run, name string) (io.ReadCloser, string, error) {
-	if r.Offsite {
-		dest, err := m.destination(ctx, k)
-		if err == nil && dest.S3 != nil {
-			src, err := newS3(*dest.S3).Get(ctx, string(k)+"/"+r.ID+"/"+name)
-			if err != nil {
-				return nil, "", fmt.Errorf("read from S3: %w", err)
-			}
-			rd, err := Decrypt(src, m.key)
-			if err != nil {
-				src.Close()
-				return nil, "", err
-			}
-			return readCloser{rd, src}, "s3", nil
+// openFor opens a file for a drill. A damaged file on this server fails the
+// drill even when another copy could stand in: someone must know.
+func (m *Manager) openFor(ctx context.Context, t drillTarget) (io.ReadCloser, Source, error) {
+	from := ""
+	if t.item.Local {
+		err := checkFile(filepath.Join(m.runDir(t.kind, t.run.ID), t.item.Name), t.item.SHA256)
+		switch {
+		case err == nil:
+			from = fromLocal
+		case !errors.Is(err, os.ErrNotExist): // it may have left for a storage location meanwhile
+			return nil, Source{Kind: fromLocal}, fmt.Errorf("the copy on this server: %w", err)
 		}
 	}
-	rc, err := m.Open(ctx, k, r.ID, name)
-	return rc, "local", err
+	rc, src, err := m.OpenFrom(ctx, t.kind, t.run.ID, t.item.Name, from)
+	return rc, src, err
 }
 
 type readCloser struct {
@@ -499,9 +512,9 @@ func (m *Manager) save(ctx context.Context, key string, v any) error {
 
 // lazyFile opens a backup file on its first read.
 type lazyFile struct {
-	open func() (io.ReadCloser, string, error)
+	open func() (io.ReadCloser, Source, error)
 	rc   io.ReadCloser
-	src  string
+	src  Source
 	err  error
 }
 
