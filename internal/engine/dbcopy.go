@@ -638,7 +638,12 @@ exec "$bin" -uroot -h 127.0.0.1 --default-character-set=utf8mb4 --single-transac
 	// Last, and through the socket: one of them may be how Passify logs in.
 	if drop := without(rootsAre, rootsWere); len(drop) > 0 {
 		q := "DROP USER " + strings.Join(drop, ", ") + ";"
-		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(q), io.Discard, "exec "+strings.Replace(mysqlClient, "-h 127.0.0.1", "-h localhost", 1)); err != nil {
+		err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(q), io.Discard, "exec "+strings.Replace(mysqlClient, "-h 127.0.0.1", "-h localhost", 1))
+		if err != nil && strings.Contains(err.Error(), "ERROR 2002") {
+			// No socket where the client looks for it: the usual way then.
+			err = to.exec(ctx, mysqlEnv(to.d), strings.NewReader(q), io.Discard, "exec "+mysqlClient)
+		}
+		if err != nil {
 			return fmt.Errorf("remove %s, which the original doesn't have: %w", strings.Join(drop, ", "), err)
 		}
 	}
