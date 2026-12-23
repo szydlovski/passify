@@ -28,6 +28,14 @@ func (m *Manager) checkCopies(ctx context.Context) []CopyCheck {
 	return out
 }
 
+// Why a copy that was there doesn't count any more.
+const (
+	notThere = "is no longer there"
+	notSeen  = "not seen since the storage location was changed"
+)
+
+func (j job) key() string { return string(j.kind) + "/" + j.run + "/" + j.item.Name }
+
 func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, any bool) {
 	c = CopyCheck{Storage: l.ID, Name: l.Name, State: "passed"}
 	// Not while copies are being sent there or removed by retention.
@@ -81,7 +89,7 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 	}
 	lost := func(j job, why string) {
 		cp := j.item.copyIn(l.ID)
-		if cp.Assumed {
+		if cp.Assumed && why == notThere {
 			m.setCopy(ctx, j, l.ID, nil) // it may never have been here
 			return
 		}
@@ -98,24 +106,45 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 	}
 	// A copy that was once missing may be back: a NAS disk that was away.
 	// One is read again each time, so that a restore can use it.
+	// Once one that had only been out of sight is good, the others are back
+	// too; a copy is always checked again before a restore uses it.
+	back := func(j job) {
+		m.setCopy(ctx, j, l.ID, &Copy{Storage: l.ID, Name: l.Name, OK: true, Size: j.item.Size, At: time.Now().UTC()})
+		m.settleRun(ctx, runRef{j.kind, j.run})
+		c.Files++
+	}
+	var unseen, others []job
 	for _, j := range doubted {
-		if size, ok := there[string(j.kind)+"/"+j.run+"/"+j.item.Name]; !ok || size != j.item.Size {
+		if size, ok := there[j.key()]; !ok || size != j.item.Size {
 			continue
 		}
-		if m.sample(ctx, t, j) == nil {
-			m.setCopy(ctx, j, l.ID, &Copy{Storage: l.ID, Name: l.Name, OK: true, Size: j.item.Size, At: time.Now().UTC()})
-			m.settleRun(ctx, runRef{j.kind, j.run})
-			c.Files++
+		if e := j.item.copyIn(l.ID).Error; e == notThere || e == notSeen {
+			unseen = append(unseen, j)
+		} else {
+			others = append(others, j)
+		}
+	}
+	for i, j := range unseen[:min(3, len(unseen))] { // the first may be damaged
+		if m.sample(ctx, t, j.key(), j.item.SHA256) == nil {
+			for _, j := range unseen[i:] {
+				back(j)
+			}
+			break
+		}
+	}
+	for _, j := range others {
+		if m.sample(ctx, t, j.key(), j.item.SHA256) == nil {
+			back(j)
 			break
 		}
 	}
 	var present []job
 	n := 0
 	for _, j := range want {
-		size, ok := there[string(j.kind)+"/"+j.run+"/"+j.item.Name]
+		size, ok := there[j.key()]
 		switch {
 		case !ok:
-			lost(j, "is no longer there")
+			lost(j, notThere)
 			n++
 		case j.item.Size > 0 && size != j.item.Size:
 			lost(j, fmt.Sprintf("has the wrong size: %d bytes instead of %d", size, j.item.Size))
@@ -126,7 +155,7 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 	}
 	if j, ok := m.nextSample(ctx, l.ID, present); ok {
 		c.Sample = j.run + "/" + j.item.Name
-		switch err := m.sample(ctx, t, j); {
+		switch err := m.sample(ctx, t, j.key(), j.item.SHA256); {
 		case err == nil:
 			m.updateTarget(ctx, l.ID, func(s *targetState) {
 				if s.Sampled == nil {
@@ -150,6 +179,30 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 		c.Error += fmt.Sprintf(", and %d more like it", n-1)
 	}
 	return c, true
+}
+
+// moved runs after a location was pointed somewhere else: no copy counts as
+// there until it was seen in the new place.
+func (m *Manager) moved(ctx context.Context, l Location) {
+	for _, k := range []Kind{System, Apps} {
+		runs, err := m.loadRuns(ctx, k, "", 0)
+		if err != nil {
+			m.log.Error("backup history", "err", err)
+			return
+		}
+		for _, r := range runs {
+			for _, it := range r.Items {
+				if c := it.copyIn(l.ID); c != nil && c.OK {
+					m.setCopy(ctx, job{k, r.ID, it}, l.ID, &Copy{Storage: l.ID, Name: l.Name, Error: notSeen})
+				}
+			}
+			if r.State != "running" && r.State != "copying" {
+				m.settleRun(ctx, runRef{k, r.ID})
+			}
+		}
+	}
+	m.wantRetry(ctx, l.ID)
+	go m.checkLocation(ctx, l)
 }
 
 // nextSample picks the item whose newest copy was checked longest ago.
@@ -196,14 +249,14 @@ func (e *errReader) Read(p []byte) (int, error) {
 }
 
 // sample downloads a copy, keeps nothing of it, and compares its checksum.
-func (m *Manager) sample(ctx context.Context, t target, j job) error {
-	src, err := t.Open(ctx, string(j.kind)+"/"+j.run+"/"+j.item.Name)
+func (m *Manager) sample(ctx context.Context, t target, name, sum string) error {
+	src, err := t.Open(ctx, name)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
 	h := sha256.New()
-	if j.item.SHA256 == "" {
+	if sum == "" {
 		// Made before 2.0: reading it to the end proves it whole.
 		in := &errReader{r: src}
 		rd, err := Decrypt(in, m.key)
@@ -221,7 +274,7 @@ func (m *Manager) sample(ctx context.Context, t target, j job) error {
 	if _, err := io.Copy(h, src); err != nil {
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != j.item.SHA256 {
+	if hex.EncodeToString(h.Sum(nil)) != sum {
 		return errDamaged
 	}
 	return nil

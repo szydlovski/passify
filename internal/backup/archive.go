@@ -54,6 +54,9 @@ func WriteDataArchive(ctx context.Context, w io.Writer, dataDir, tmpDir string, 
 		return err
 	}
 	err = filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != dataDir {
+			return nil // removed meanwhile, such as an upload that was used
+		}
 		if err != nil {
 			return err
 		}
@@ -72,6 +75,9 @@ func WriteDataArchive(ctx context.Context, w io.Writer, dataDir, tmpDir string, 
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -79,7 +85,9 @@ func WriteDataArchive(ctx context.Context, w io.Writer, dataDir, tmpDir string, 
 		case d.IsDir():
 			return tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: rel + "/", Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()})
 		case info.Mode().IsRegular():
-			return addFile(tw, p, rel)
+			if err := addFile(tw, p, rel); !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 		}
 		return nil // sockets, links: nothing Passify writes
 	})
@@ -90,6 +98,32 @@ func WriteDataArchive(ctx context.Context, w io.Writer, dataDir, tmpDir string, 
 		return err
 	}
 	return gz.Close()
+}
+
+// moveOver moves the files of an unpacked archive over those in dest.
+func moveOver(from, dest string) error {
+	return filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if rel == dbName {
+			// Stale WAL files would be replayed onto the restored database.
+			for _, sfx := range []string{"-wal", "-shm", "-journal"} {
+				if err := os.Remove(target + sfx); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		return os.Rename(p, target)
+	})
 }
 
 func addFile(tw *tar.Writer, p, name string) error {
@@ -112,9 +146,26 @@ func addFile(tw *tar.Writer, p, name string) error {
 // RestoreDataArchive unpacks a data archive into dest. dest must be empty
 // (or missing) unless force is set; passifyd must not be running on it.
 // check, when set, verifies the restored database.
+//
+// Over existing data the archive is unpacked next to it first, and only one
+// that is whole replaces anything.
 func RestoreDataArchive(r io.Reader, dest string, force bool, check func(path string) error) error {
 	if ents, err := os.ReadDir(dest); err == nil && len(ents) > 0 && !force {
 		return fmt.Errorf("%s is not empty; stop passifyd and pass -force to overwrite it", dest)
+	} else if err == nil && len(ents) > 0 {
+		aside := filepath.Join(dest, "backups")
+		if err := os.MkdirAll(aside, 0o700); err != nil {
+			return err
+		}
+		tmp, err := os.MkdirTemp(aside, snapPrefix)
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := RestoreDataArchive(r, tmp, false, check); err != nil {
+			return fmt.Errorf("%w; nothing in %s was changed", err, dest)
+		}
+		return moveOver(tmp, dest)
 	}
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
