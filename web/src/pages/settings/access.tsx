@@ -267,7 +267,7 @@ export function SessionsCard() {
           </tbody>
         </table>
       </div>
-      <div style={{ display: "flex", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button type="button" className="btn" disabled={others.length === 0} onClick={() => everywhere(true)}>Sign out other browsers…</button>
         <button type="button" className="btn danger" onClick={() => everywhere(false)}>Sign out everywhere…</button>
       </div>

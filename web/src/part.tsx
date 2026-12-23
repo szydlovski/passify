@@ -4,9 +4,26 @@
 import { lazy, Suspense, useEffect, type ComponentType, type ReactNode } from "react";
 import { SkelPage } from "./loading";
 
+const ahead: (() => Promise<unknown>)[] = [];
+
+// loadPartsWhenIdle fetches the parts one by one after the first page is up,
+// so opening them later doesn't wait, not even while Passify restarts.
+export function loadPartsWhenIdle() {
+  const next = () => {
+    const load = ahead.shift();
+    if (!load) return;
+    fetching = true;
+    load().catch(() => {}).finally(() => { fetching = false; idle(next); });
+  };
+  const idle = (f: () => void) => ("requestIdleCallback" in window ? requestIdleCallback(f, { timeout: 5000 }) : setTimeout(f, 500));
+  window.addEventListener("load", () => setTimeout(() => idle(next), 1500));
+}
+let fetching = false;
+
 // part loads one exported component from its own file:
 //   const Settings = part(() => import("./pages/settings"), "Settings");
 export function part<K extends string, M extends Record<K, ComponentType<any>>>(load: () => Promise<M>, name: K, fallback: ReactNode = <SkelPage />) {
+  ahead.push(load);
   const Inner = lazy(async (): Promise<{ default: ComponentType<any> }> => {
     const m = await load().catch(() => undefined);
     return { default: m?.[name] ?? LoadFailed };
@@ -43,7 +60,8 @@ export function reloadOnMissingPart() {
   window.addEventListener("vite:preloadError", () => {
     const key = "passify.reloaded";
     try {
-      if (unsaved.size || Date.now() - Number(sessionStorage.getItem(key) ?? 0) < 30_000) return;
+      // Only what someone asked to see is worth a reload.
+      if (fetching || unsaved.size || Date.now() - Number(sessionStorage.getItem(key) ?? 0) < 30_000) return;
       sessionStorage.setItem(key, String(Date.now()));
     } catch { return; }
     window.location.reload();

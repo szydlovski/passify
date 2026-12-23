@@ -9,13 +9,6 @@ import { Waiting } from "./loading";
 // gets alerts as Web Push notifications (phones too, once Passify is added
 // to the home screen). Email (SMTP or Resend) and a webhook are the others.
 
-// registerServiceWorker runs once at startup. The worker only shows
-// notifications; it caches nothing.
-export function registerServiceWorker() {
-  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 type PushState =
   | { kind: "loading" }
   | { kind: "insecure" }
@@ -311,7 +304,7 @@ function ChannelsCard({ a }: { a: Alerts }) {
   return (
     <div className="card card-pad">
       <div className="card-head">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="card-title">Other Channels and What Raises an Alert</div>
           <div className="muted" style={{ fontSize: 13 }}>Email goes through your SMTP server or Resend. The webhook gets a JSON POST. Everything set up here gets every alert.</div>
         </div>

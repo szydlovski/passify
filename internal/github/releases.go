@@ -46,19 +46,49 @@ func (c *Client) ReleaseByTag(ctx context.Context, repo, tag string) (Release, e
 	return c.release(ctx, repo, "tags/"+tag)
 }
 
-func (c *Client) release(ctx context.Context, repo, which string) (Release, error) {
-	var raw struct {
-		TagName     string `json:"tag_name"`
-		Name        string `json:"name"`
-		HTMLURL     string `json:"html_url"`
-		PublishedAt string `json:"published_at"`
-		Body        string `json:"body"`
-		Assets      []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-			Size int64  `json:"size"`
-		} `json:"assets"`
+// releasePage is how many releases GitHub returns at once, at most.
+const releasePage = 100
+
+// Releases lists one page (from 1) of repo's published, non-prerelease
+// releases, newest first. more says whether there may be another page.
+func (c *Client) Releases(ctx context.Context, repo string, page int) (out []Release, more bool, err error) {
+	var raw []rawRelease
+	if err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/releases?per_page=%d&page=%d", repo, releasePage, page), c.repoAuth(ctx, repo), nil, &raw); err != nil {
+		return nil, false, err
 	}
+	for _, r := range raw {
+		if !r.Draft && !r.Prerelease {
+			out = append(out, r.release())
+		}
+	}
+	return out, len(raw) == releasePage, nil
+}
+
+type rawRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Body        string `json:"body"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	Assets      []struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	} `json:"assets"`
+}
+
+func (raw rawRelease) release() Release {
+	r := Release{Tag: raw.TagName, Name: raw.Name, URL: raw.HTMLURL, PublishedAt: raw.PublishedAt, Notes: raw.Body}
+	for _, a := range raw.Assets {
+		r.Assets = append(r.Assets, Asset{ID: a.ID, Name: a.Name, Size: a.Size})
+	}
+	return r
+}
+
+func (c *Client) release(ctx context.Context, repo, which string) (Release, error) {
+	var raw rawRelease
 	if err := c.do(ctx, "GET", "/repos/"+repo+"/releases/"+which, c.repoAuth(ctx, repo), nil, &raw); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Status == 404 {
@@ -66,11 +96,7 @@ func (c *Client) release(ctx context.Context, repo, which string) (Release, erro
 		}
 		return Release{}, err
 	}
-	r := Release{Tag: raw.TagName, Name: raw.Name, URL: raw.HTMLURL, PublishedAt: raw.PublishedAt, Notes: raw.Body}
-	for _, a := range raw.Assets {
-		r.Assets = append(r.Assets, Asset{ID: a.ID, Name: a.Name, Size: a.Size})
-	}
-	return r, nil
+	return raw.release(), nil
 }
 
 // DownloadAsset streams a release asset. GitHub answers with a redirect to
