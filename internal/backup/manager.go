@@ -226,6 +226,8 @@ type Manager struct {
 	OnTarget func(TargetEvent)
 	// OnDrill is called after every restore drill (alerts).
 	OnDrill func(Drill)
+	// Explain says more about why a file or a run failed.
+	Explain func(string) string
 
 	mu       sync.Mutex // also the run history
 	running  map[Kind]string
@@ -765,12 +767,19 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 	return r
 }
 
+func (m *Manager) explain(why string) string {
+	if m.Explain == nil {
+		return why
+	}
+	return m.Explain(why)
+}
+
 // make writes and checks every file of a run on this server.
 func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Hour)
 	defer cancel()
 	broken := func(err error) Run {
-		r.Problem = err.Error()
+		r.Problem = m.explain(err.Error())
 		return r
 	}
 	names := m.locationNames(ctx)
@@ -788,6 +797,9 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 			return
 		}
 		m.makeItem(it, filepath.Join(dir, it.Name), write, verify)
+		if it.Error != "" {
+			it.Error = m.explain(it.Error)
+		}
 		if it.good() {
 			for _, t := range targets {
 				it.Copies = append(it.Copies, Copy{Storage: t.Storage, Name: names[t.Storage]})

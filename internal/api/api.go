@@ -260,7 +260,10 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 		default:
 			ref := randomString(6)
 			s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err, "ref", ref)
-			if _, signedIn := identityOf(r.Context()); signedIn {
+			_, signedIn := identityOf(r.Context())
+			if why := err.Error(); signedIn && (strings.Contains(why, "disk is full") || strings.Contains(why, "no space left")) {
+				ae = errf(507, "disk_full", "free some space on the server, then try again", "the server's disk is full")
+			} else if signedIn {
 				ae = errf(500, "internal", "", "%s", err.Error())
 			} else {
 				// Someone not signed in never sees internals (paths,
