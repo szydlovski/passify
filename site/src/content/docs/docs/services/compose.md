@@ -25,6 +25,10 @@ A domain on a compose stack names which service inside the stack gets the traffi
 "domains": [{ "host": "ntfy.acme.com", "port": 80, "target": "ntfy" }]
 ```
 
+## Host access
+
+A deploy is refused when the file reaches past its own containers, and the error names what it found: `privileged`, `cap_add`, devices, a GPU, a `runtime`, any `security_opt` except `no-new-privileges`, the host's network or processes, files outside the checkout, or another stack's volumes and networks. If you trust everyone who can change the file, turn on **Allow host access** on the service's **Compose** tab. A stack file can't turn it on.
+
 ## Files
 
 `files` entries can go to one service of the stack (`"service": "ntfy"`) or to all of them.

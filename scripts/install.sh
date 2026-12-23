@@ -186,8 +186,16 @@ if [ -f "$DIR/passifyd" ]; then
     echo "to everyone. To install it anyway, add --older." >&2
     exit 1
   fi
+  # Run again while an update is still failing to start: passifyd.prev is the
+  # last version that worked, so it stays the one to go back to.
+  UNPROVEN="$(head -n 1 "$DIR/passifyd.pending" 2>/dev/null || true)"
+  if [ -n "$UNPROVEN" ] && [ -f "$DIR/passifyd.prev" ] && { [ "$UNPROVEN" = "$OLD_VERSION" ] || [ "$OLD_VERSION" = unknown ]; }; then
+    echo "▸ Passify $OLD_VERSION hasn't started yet"
+    OLD_VERSION="$("$DIR/passifyd.prev" --version 2>/dev/null || echo unknown)"
+  else
+    cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
+  fi
   echo "▸ Upgrading passifyd $OLD_VERSION → $NEW_VERSION (the old one stays as passifyd.prev)"
-  cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
   # Unproven until it starts: passify-rollback.service then restores the old one.
   [ -n "$AGENT" ] || echo "$NEW_VERSION" > "$DIR/passifyd.pending"
 fi

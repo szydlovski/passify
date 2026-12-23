@@ -26,11 +26,12 @@
 - `passify domains add|set|remove` shows the warnings the panel shows, such as a password that isn't set yet.
 - `passify stack plan` and `passify up --plan` list every problem and exit with an error when the file can't be applied.
 - Header values of static sites are sent exactly as written.
-- More of a compose file needs **Allow host access** now, because it reaches past the stack: a network driver other than `bridge` on the `default` network too, a bridge by name, another stack's network as `network_mode`, a subnet that is public or in use by the server, `provider`, privileged hooks, and builds that are privileged, use the server's network, or read or write files outside the checkout.
+- More of a compose file needs **Allow host access** now, because it reaches past the stack, also in `pre_start` containers and `jobs`: a network driver other than `bridge` on the `default` network too, a bridge by name, another stack's network as `network_mode`, a subnet that is public or in use by the server, `provider`, privileged hooks, a GPU or another reserved device, `runtime`, any `security_opt` except `no-new-privileges`, and builds that are privileged, use the server's network, or read or write files outside the checkout.
 
 **To do by hand:** visitors of protected previews sign in once more. If another proxy runs in front of Passify, set `PASSIFY_TRUSTED_PROXIES` to its address. A stack that uses one of these needs **Allow host access** on its Compose tab before its next deploy; the error names what it found. Otherwise nothing.
 
 **Decisions**
+- `logging`, `sysctls`, `external_links` and `group_add` in a compose file stay allowed: alone they don't reach the server, and ordinary stacks use them.
 - A rollback keeps today's protection: going back to a revision from before a domain was protected doesn't open it.
 - One visitor password per service, not per domain.
 - A wildcard domain's sign-in leaves out a host that another service has by name, even if that service only takes some of its paths. To protect the rest of such a host, list it by name.
