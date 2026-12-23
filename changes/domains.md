@@ -1,0 +1,27 @@
+# Domains: redirects, protection, headers
+
+**New**
+- Send a domain to another one, with the same path and query. **Add www and redirect it** does the usual case in one click.
+- Protect any domain with a password or a Passify sign-in, limit it to some addresses, and keep paths such as `/api/webhooks` open. The service's generated address is protected too.
+- Response headers per domain, and one switch for strict HTTPS.
+- All of it is under **Options** on the Domains tab, in `passify domains add|set`, in the MCP tools and in `passify.json`. The password is set with `passify domains password` or in the panel, never in the file.
+
+**Changed**
+- A protected preview now answers 503 while Passify can't check visitors. Before, it could be open during that time.
+- `passify.json` refuses unknown fields inside `domains`, because a misspelled `access` would leave a domain open.
+- A compose stack whose one-shot container (a migration, say) finished well shows **Running** instead of partly running. A container with a restart policy that was stopped by hand still counts as missing.
+- On a server that is itself a container on a shared host (LXC, OpenVZ), the metrics say that load, CPU and disk activity may include other customers.
+
+**To do by hand:** nothing. Existing domains get exactly the proxy configuration they had.
+
+**Decisions**
+- One visitor password per service, not per domain.
+- `allow` works on top of `access`; `open` paths skip both.
+- All entries of a service for one host need the same protection.
+- Redirects are temporary unless marked permanent.
+- Strict HTTPS lasts a year and leaves subdomains out.
+- Copies made for a preview keep the protection, and drop redirects and uptime checks.
+- A one-shot container is one without a restart policy that exited with 0. A server without a restart policy that exits with 0 is taken for one too.
+
+**Not tested**
+- A shared host is recognized from the files LXC and OpenVZ leave; tried with copies of those files, not on such a server.

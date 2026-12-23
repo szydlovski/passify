@@ -114,6 +114,8 @@ func (c *Checker) Report(ctx context.Context, serviceID, target, span string, no
 		out.State = "up"
 		if len(run) >= failures {
 			out.State = "down"
+		} else if good == 0 {
+			out.State = "unknown" // failed so far, but not often enough to say
 		}
 		finish(nil)
 	} else if len(run) > 0 {

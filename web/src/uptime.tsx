@@ -33,7 +33,7 @@ function Target({ t, span }: { t: UptimeReport; span: string }) {
       <div className="uptime-head">
         <span className="card-title">Uptime</span>
         <span className="mono muted" style={{ fontSize: 13 }}>{t.target}</span>
-        <span className={"pill " + (t.state === "up" ? "ok" : t.state === "down" ? "bad" : "idle")}>{t.state === "up" ? "Up" : t.state === "down" ? "Down" : "Not checked now"}</span>
+        <span className={"pill " + (t.state === "up" ? "ok" : t.state === "down" ? "bad" : "idle")}>{t.state === "up" ? "Up" : t.state === "down" ? "Down" : t.checks ? "Not sure yet" : "Not checked yet"}</span>
         <span className="muted" style={{ marginLeft: "auto", fontSize: 13 }}><b style={{ color: "var(--text-strong)" }}>{percent(t.percent)}</b>{t.checks > 0 && <> · {t.averageMs} ms average</>}</span>
       </div>
       <div className="uptime-bars" role="img" aria-label={`${percent(t.percent)} up over ${span}, ${t.incidents.length} incidents`}>
