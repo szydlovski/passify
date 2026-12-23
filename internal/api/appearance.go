@@ -213,6 +213,7 @@ func cssVars(a brand.Appearance) string {
 	if a.Accent != "" {
 		b.WriteString("--accent:" + a.Accent + ";")
 	}
+	fmt.Fprintf(&b, "--boot-bg:%s;", brand.Background[a.Theme]) // the loading screen's
 	fmt.Fprintf(&b, "--d:%s;--r:%s", strconv.FormatFloat(float64(a.Density)/100, 'f', -1, 64), strconv.FormatFloat(float64(a.Radius)/100, 'f', -1, 64))
 	return b.String()
 }

@@ -56,7 +56,10 @@ func TestChangelogFile(t *testing.T) {
 	if len(all) == 0 || all[len(all)-1].Version != "1.0.0" {
 		t.Fatalf("%d sections; they go back to 1.0.0", len(all))
 	}
-	if n := len(regexp.MustCompile(`(?m)^## `).FindAllString(passify.Changelog, -1)); n != len(all) {
+	// "## 2.0.0 (draft)" is no section yet: nobody sees it, and it can't be
+	// released before it has its date.
+	released := regexp.MustCompile(`(?m)^## [\d.]+ \(draft\)$`).ReplaceAllString(passify.Changelog, "")
+	if n := len(regexp.MustCompile(`(?m)^## `).FindAllString(released, -1)); n != len(all) {
 		t.Errorf("%d headings but %d sections: a heading isn't \"## 1.2.3 (2026-01-31)\"", n, len(all))
 	}
 	for i, s := range all {
@@ -69,5 +72,12 @@ func TestChangelogFile(t *testing.T) {
 		if i > 0 && !Newer(all[i-1].Version, s.Version) {
 			t.Errorf("%s is listed above %s", all[i-1].Version, s.Version)
 		}
+	}
+}
+
+func TestParseLeavesOutDrafts(t *testing.T) {
+	got := Parse("## 1.6.5 (2026-12-24)\n\n- fix\n\n## 2.0.0 (draft)\n\n- secret\n\n## 1.6.4 (2026-12-18)\n\n- old\n")
+	if len(got) != 2 || got[0].Notes != "- fix" || got[1].Notes != "- old" {
+		t.Errorf("%+v", got)
 	}
 }

@@ -148,6 +148,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   ];
   const activeTab = SETTINGS_KEYS.includes(tab) ? "settings" : OBSERVE_KEYS.includes(tab) ? "observe" : tab;
   const strip = useActiveInView(activeTab);
+  const sectionStrip = useActiveInView(`${tab}/${shown.length}`);
   const toOps = (op: { id: string }) => nav(`${base}/deployments?op=${op.id}`);
   const deployed = s.deployedRevision > 0;
 
@@ -223,7 +224,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "variables" && <fieldset className="lock-set" disabled={locked}><VariablesTab s={s} e={edit} /></fieldset>}
         {activeTab === "settings" && (
           <div className="section-layout svc-settings">
-            <nav className="section-nav" aria-label="Settings sections">
+            <nav ref={sectionStrip} className="section-nav" aria-label="Settings sections">
               {shown.map(([k, label]) => (
                 <Link key={k} to={k === "general" ? `${base}/settings` : `${base}/${k}`} className={"section-item" + (section === k ? " active" : "")} aria-current={section === k ? "page" : undefined}>
                   <span>{label}</span>{changed(k) && <span className="tab-dot" title="Unsaved changes" />}

@@ -688,7 +688,8 @@ export function SectionLayout({ sections, active, onSelect, children }: {
   onSelect?: (id: string) => void;
   children: ReactNode;
 }) {
-  const strip = useActiveInView(active);
+  // Some sections only show once more has loaded: look again then.
+  const strip = useActiveInView(`${active}/${sections.length}`);
   return (
     <div className="section-layout">
       <nav ref={strip} className="section-nav" aria-label="Sections">

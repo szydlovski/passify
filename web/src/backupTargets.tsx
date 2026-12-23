@@ -19,7 +19,7 @@ function Keep({ label, value, min, max, onChange }: { label: string; value: numb
   const [text, setText] = useState<string | null>(null); // while typing
   const fit = (s: string) => Math.min(max, Math.max(min, Math.round(+s) || min));
   return (
-    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+    <label>
       <input className="input" type="number" min={min} max={max} value={text ?? value}
         onChange={(e) => { setText(e.target.value); if (e.target.value !== "") onChange(fit(e.target.value)); }} onBlur={() => setText(null)} /> {label}
     </label>

@@ -4,7 +4,14 @@
 .place-top b { overflow-wrap: anywhere; }
 .place-top .end { margin-left: auto; display: flex; gap: calc(4px * var(--d)); }
 .place-keep { display: flex; align-items: center; gap: calc(8px * var(--d)); flex-wrap: wrap; font-size: 13px; }
+.place-keep label { display: inline-flex; align-items: center; gap: 6px; }
 .place-keep input { width: 74px; }
+@media (max-width: 760px) {
+  .place-keep { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .place-keep > .muted { grid-column: 1 / -1; }
+  .place-keep label { flex-direction: column-reverse; align-items: stretch; }
+  .place-keep input { width: 100%; }
+}
 .marks { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
 .mark { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .mark i { font-style: normal; width: 14px; text-align: center; font-weight: 700; }

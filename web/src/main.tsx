@@ -96,7 +96,16 @@ reloadOnMissingPart();
 loadPartsWhenIdle();
 trackVisibleArea();
 
-createRoot(document.getElementById("root")!).render(
+// Not every browser holds the script back until the styles are there. If they
+// don't come at all, a plain panel is better than none.
+async function styles() {
+  const late = [...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].filter((l) => !l.sheet);
+  if (!late.length) return;
+  const loaded = late.map((l) => new Promise((done) => { l.onload = l.onerror = done; }));
+  await Promise.race([Promise.all(loaded), new Promise((done) => setTimeout(done, 10_000))]);
+}
+
+void styles().then(() => createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>
       <ToastProvider>
@@ -109,4 +118,4 @@ createRoot(document.getElementById("root")!).render(
       </ToastProvider>
     </QueryClientProvider>
   </StrictMode>,
-);
+));

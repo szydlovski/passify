@@ -21,7 +21,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!session.data) return <div className="boot" role="status"><span className="spinner" /><span className="sr-only">Loading</span></div>;
+  if (!session.data) return <div className={"boot" + (performance.now() > 450 ? " on" : "")} role="status"><span className="spinner" /><span className="sr-only">Loading</span></div>;
   if (!session.data.signedIn) return <Login session={session.data} />;
   return <>{children}</>;
 }
