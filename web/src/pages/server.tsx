@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { ago, Crumbs, describeError, Dialog, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
 import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
@@ -71,11 +71,12 @@ function CleanupButton() {
   const qc = useQueryClient();
   const run = () => ask({
     title: "Clean up images?", confirmLabel: "Clean up", busyLabel: "Cleaning up",
-    body: <>Removes built images except the one each service runs and its two newest, images of deleted services, dangling images and build cache unused for a week. This also runs by itself every day.</>,
+    body: <>Removes built images except the one each service runs and its two newest, copies kept for other servers, images of deleted services, dangling images and build cache unused for a week. This also runs by itself every day.</>,
     run: async () => {
       const r = await api.pruneImages();
-      const gb = (r.spaceReclaimed / 1024 ** 3).toFixed(2);
-      toast({ title: `Freed ${gb} GB`, body: `${r.imagesRemoved.length} image${r.imagesRemoved.length === 1 ? "" : "s"} removed${r.errors?.length ? `; ${r.errors.length} couldn't be` : ""}.` });
+      const gb = ((r.spaceReclaimed + r.registryReclaimed) / 1024 ** 3).toFixed(2);
+      const shipped = r.registryRemoved ? `, ${r.registryRemoved} from the registry for other servers (${(r.registryReclaimed / 1024 ** 3).toFixed(2)} GB)` : "";
+      toast({ title: `Freed ${gb} GB`, body: `${r.imagesRemoved.length} image${r.imagesRemoved.length === 1 ? "" : "s"} removed${shipped}${r.errors?.length ? `; ${r.errors.length} couldn't be` : ""}.` });
       qc.invalidateQueries({ queryKey: ["servers"] });
     },
   });
@@ -137,6 +138,7 @@ function OtherServers({ servers }: { servers: ServerInfo[] }) {
           <div className="muted" style={{ fontSize: 13 }}>{x.lastSeen
             ? `${x.hostname ?? ""} · last report ${ago(x.lastSeen)} · ${meshLine(x)} · ${x.services ?? 0} service${x.services === 1 ? "" : "s"}`
             : "No report yet"}</div>
+          {x.problem && <div style={{ fontSize: 13, color: "var(--bad)" }}>{x.problem.charAt(0).toUpperCase() + x.problem.slice(1)}</div>}
         </Link>
       ))}
       {adding && <AddServer onClose={() => setAdding(false)} />}
@@ -248,10 +250,23 @@ function RemoveServer({ s }: { s: ServerInfo }) {
   const ask = useConfirm();
   const qc = useQueryClient();
   const nav = useNavigate();
+  const remove = async (force: boolean) => { await api.removeServer(s.id, force); await qc.invalidateQueries({ queryKey: ["servers"] }); nav("/servers/local"); };
   const run = () => ask({
     title: `Remove ${s.name}?`, danger: true, confirmLabel: "Remove", busyLabel: "Removing",
     body: <>Its agent token stops working, it leaves the mesh and its metrics are deleted. Services must move off it first. Stop <span className="mono">passifyd agent</span> on that server too.</>,
-    run: async () => { await api.removeServer(s.id); await qc.invalidateQueries({ queryKey: ["servers"] }); nav("/servers/local"); },
+    run: async () => {
+      try {
+        await remove(false);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== "leftovers") throw e;
+        const why = e.message;
+        setTimeout(() => ask({
+          title: `Remove ${s.name} anyway?`, danger: true, confirmLabel: "Remove anyway", busyLabel: "Removing",
+          body: <>{why}. Passify removes them when the server answers again. If you remove the server now, they stay there until you clean them up by hand.</>,
+          run: () => remove(true),
+        }));
+      }
+    },
   });
   return <button type="button" className="btn" onClick={run}>Remove…</button>;
 }
