@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -44,6 +45,14 @@ type serverView struct {
 	Mesh     *meshView `json:"mesh,omitempty"`
 	// Services placed on the server (deployed or not).
 	Services int `json:"services"`
+	// Problem says why an unreachable server can't be driven, ReachedAt
+	// when it last answered over the mesh.
+	Problem   string    `json:"problem,omitempty"`
+	ReachedAt time.Time `json:"reachedAt,omitzero"`
+	// SharedHost names the container technology (lxc, openvz) when the
+	// server is one of several on a shared host: its load, CPU and disk
+	// activity may include the others.
+	SharedHost string `json:"sharedHost,omitempty"`
 }
 
 // meshView is a server's side of the WireGuard mesh.
@@ -71,7 +80,7 @@ func remoteView(r store.RemoteServer, now time.Time) serverView {
 		m.Mode, m.Error, m.PublicKey = in.Mesh.Mode, in.Mesh.Error, in.Mesh.PublicKey
 		m.Joined = in.Mesh.PublicKey != "" && r.ControlKey != ""
 	}
-	v := serverView{Remote: true, LastSeen: r.LastSeen, Hostname: in.Hostname, Version: in.Version, Mesh: m,
+	v := serverView{Remote: true, LastSeen: r.LastSeen, Hostname: in.Hostname, Version: in.Version, Mesh: m, SharedHost: in.SharedHost,
 		ServerInfo: engine.ServerInfo{ID: r.ID, Name: r.Name, OS: in.OS, Docker: in.Docker, CPUs: in.CPUs, MemoryBytes: in.MemoryBytes,
 			Containers: in.Containers, ContainersRunning: in.ContainersRunning, Images: in.Images, Status: "online"}}
 	switch {
@@ -83,6 +92,16 @@ func remoteView(r store.RemoteServer, now time.Time) serverView {
 	return v
 }
 
+// reach corrects a server's status with whether it answers over the mesh:
+// its reports arrive on another path, so they alone don't make it online.
+func (v *serverView) reach(r fleet.Reach) {
+	v.ReachedAt = r.LastOK
+	if v.Status == "online" && r.Known && !r.OK && v.Mesh != nil && v.Mesh.Joined {
+		v.Status = "unreachable"
+		v.Problem = "it reports, but doesn't answer over the mesh: " + r.Err
+	}
+}
+
 // servers lists the local server first, then the remote ones.
 func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	info, err := s.eng.ServerInfo(r.Context())
@@ -92,7 +111,7 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	if name, err := s.st.Setting(r.Context(), mainServerNameKey); err == nil && len(name) > 0 {
 		info.Name = string(name) // renamed in the panel; otherwise Docker's host name
 	}
-	local := serverView{ServerInfo: info}
+	local := serverView{ServerInfo: info, SharedHost: metrics.SharedHost()}
 	remotes, err := s.st.RemoteServers(r.Context())
 	if err != nil {
 		return err
@@ -109,6 +128,9 @@ func (s *Server) servers(w http.ResponseWriter, r *http.Request) error {
 	now := time.Now()
 	for _, x := range remotes {
 		v := remoteView(x, now)
+		if s.fleet != nil {
+			v.reach(s.fleet.Reach(x.ID))
+		}
 		v.Services = placed[x.Name]
 		if h, ok := st.Peers[x.ID]; ok {
 			v.Mesh.Handshake = &h
@@ -156,6 +178,9 @@ func (s *Server) serverCheck(ctx context.Context, sp *spec.Service) error {
 // the new one; say what it leaves behind.
 func (s *Server) moveWarnings(ctx context.Context, v store.Service, sp *spec.Service) []string {
 	out := s.domainWarnings(ctx, v.Spec, sp)
+	if v.Spec != nil && sp != nil && !reflect.DeepEqual(v.Spec.Domains, sp.Domains) {
+		out = append(out, s.accessWarnings(ctx, v.ID, sp)...)
+	}
 	if w := s.serverMoveWarning(ctx, v, sp); w != "" {
 		out = append(out, w)
 	}
@@ -376,6 +401,40 @@ func (s *Server) setServerMesh(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// servicesOn names the services a server can't be removed under: those
+// its spec places there, and those whose live deployment is still there
+// (moved in the spec, not deployed yet). The log shipper leaves with the
+// server and doesn't count.
+func (s *Server) servicesOn(ctx context.Context, srv store.RemoteServer) ([]string, error) {
+	shipper, _ := s.logShipper(ctx, srv.Name)
+	live := map[string]bool{}
+	for _, id := range s.eng.ServicesOn(srv.ID) {
+		live[id] = true
+	}
+	svcs, err := s.st.Services(ctx, store.ServiceFilter{})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range svcs {
+		if v.ID == shipper.ID {
+			continue
+		}
+		on := live[v.ID]
+		for _, rev := range []int{v.Revision, v.DeployedRevision} {
+			if on || rev == 0 {
+				continue
+			}
+			sp, err := s.st.Spec(ctx, v.ID, rev)
+			on = err == nil && sp.Server == srv.Name
+		}
+		if on {
+			out = append(out, target(v))
+		}
+	}
+	return out, nil
+}
+
 func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	if id == metrics.Local {
@@ -385,17 +444,30 @@ func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	n := s.placedCounts(r.Context())[srv.Name]
-	if _, ok := s.logShipper(r.Context(), srv.Name); ok {
-		n-- // log history's own shipper leaves with the server
+	on, err := s.servicesOn(r.Context(), srv)
+	if err != nil {
+		return err
 	}
-	if n > 0 {
-		return errf(409, "in_use", "move or delete them first", "%d service(s) run on %s", n, srv.Name)
+	if n := len(on); n > 0 {
+		names := on[:min(n, 5)]
+		more := ""
+		if n > len(names) {
+			more = fmt.Sprintf(" and %d more", n-len(names))
+		}
+		return errf(409, "in_use", "move them (save and deploy) or delete them first; delete with force=1 when the server is gone for good",
+			"%d service(s) run on %s: %s%s", n, srv.Name, strings.Join(names, ", "), more)
+	}
+	if r.URL.Query().Get("force") != "1" {
+		if left := s.eng.Leftovers(r.Context(), id); len(left) > 0 {
+			return errf(409, "leftovers", "wait until the server answers again, or remove it with force=1 and clean it up by hand",
+				"%s still has containers or data of %d deleted or moved service(s), such as %s", srv.Name, len(left), left[0].Name)
+		}
 	}
 	s.removeLogShipper(r, srv.Name)
 	if err := s.st.DeleteServer(r.Context(), id); err != nil {
 		return err
 	}
+	s.eng.ForgetServer(r.Context(), id)
 	if s.fleet != nil {
 		if err := s.fleet.Ensure(r.Context()); err != nil {
 			s.log.Warn("mesh", "err", err)

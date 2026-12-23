@@ -1,11 +1,10 @@
 // Package alert tells people when something needs them: a deploy failed,
 // a backup failed, the disk is filling up. Alerts go to the devices that
 // turned on notifications in the panel (Web Push), to email (SMTP or
-// Resend) and/or to a webhook that takes JSON.
+// Resend), Discord, Telegram and/or a webhook that takes JSON.
 package alert
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +43,7 @@ type Config struct {
 	MemoryPercent int `json:"memoryPercent"`
 	// Restarts alerts when a service's container keeps restarting.
 	Restarts bool `json:"restarts"`
+	Channels
 }
 
 // DefaultConfig: failed operations, under 10 % free disk, 90 % CPU or
@@ -65,7 +66,7 @@ type Alert struct {
 
 // Result is how one destination took an alert.
 type Result struct {
-	Channel string `json:"channel"` // push, email, webhook
+	Channel string `json:"channel"` // push, email, webhook, discord, telegram
 	Target  string `json:"target"`  // device label, recipients, URL host
 	OK      bool   `json:"ok"`
 	Error   string `json:"error,omitempty"`
@@ -83,12 +84,18 @@ type Notifier struct {
 	Instance func() string
 	// resendURL is Resend's API, swapped in tests.
 	resendURL string
+	// telegramURL is Telegram's bot API, and now the clock, for tests.
+	telegramURL string
+	now         func() time.Time
 
 	mu   sync.Mutex
 	last map[string]time.Time // dedup key → last sent
 	// recent keeps the latest alerts for the panel.
 	recent []Sent
 	pushMu sync.Mutex // device list read-modify-write
+
+	probMu   sync.Mutex
+	problems map[string]Problem // see problem.go
 }
 
 // Sent is an alert as it went out.
@@ -101,7 +108,8 @@ type Sent struct {
 
 func New(st *store.Store, log *slog.Logger) *Notifier {
 	return &Notifier{st: st, log: log, http: &http.Client{Timeout: 20 * time.Second}, last: map[string]time.Time{},
-		PanelURL: func() string { return "" }, Instance: func() string { return "Passify" }, resendURL: "https://api.resend.com/emails"}
+		PanelURL: func() string { return "" }, Instance: func() string { return "Passify" }, resendURL: "https://api.resend.com/emails",
+		telegramURL: "https://api.telegram.org", now: time.Now}
 }
 
 func (n *Notifier) Config(ctx context.Context) (Config, error) {
@@ -140,6 +148,9 @@ func (n *Notifier) SetConfig(ctx context.Context, c Config) (Config, error) {
 			return c, err
 		}
 	}
+	if err := c.Channels.prepare(old.Channels); err != nil {
+		return c, err
+	}
 	b, _ := json.Marshal(c)
 	return c, n.st.SetSetting(ctx, keyConfig, b)
 }
@@ -169,7 +180,7 @@ func (n *Notifier) Send(ctx context.Context, a Alert, dedup string, window time.
 
 // Only narrows a delivery: one channel, or one device.
 type Only struct {
-	Channel string `json:"channel,omitempty"` // push, email, webhook; "" is all
+	Channel string `json:"channel,omitempty"` // push, email, webhook, discord, telegram; "" is all
 	Device  string `json:"device,omitempty"`  // a push device id
 }
 
@@ -208,9 +219,10 @@ func (n *Notifier) deliver(ctx context.Context, a Alert, only Only) ([]Result, e
 		}
 		results = append(results, r)
 	}
+	results = append(results, n.chats(ctx, cfg, a, only)...)
 	var errs []error
 	if len(results) == 0 {
-		errs = append(errs, errors.New("nowhere to send it: turn on notifications on a device, or set up email or a webhook"))
+		errs = append(errs, errors.New("nowhere to send it: turn on notifications on a device, or set up email, Discord, Telegram or a webhook"))
 	}
 	for _, r := range results {
 		if !r.OK {
@@ -230,6 +242,9 @@ func (n *Notifier) deliver(ctx context.Context, a Alert, only Only) ([]Result, e
 	}
 	n.log.Info("alert", "kind", a.Kind, "title", a.Title, "destinations", len(results))
 	n.mu.Lock()
+	if len(results) == 0 { // tried again until there is somewhere to send it
+		n.recent = slices.DeleteFunc(n.recent, func(x Sent) bool { return len(x.Results) == 0 && x.Kind == a.Kind && x.Title == a.Title })
+	}
 	n.recent = append([]Sent{s}, n.recent...)
 	if len(n.recent) > 30 {
 		n.recent = n.recent[:30]
@@ -253,21 +268,14 @@ func (n *Notifier) webhook(ctx context.Context, u string, a Alert) error {
 		"kind": a.Kind, "severity": a.Severity, "title": a.Title, "message": a.Message,
 		"link": a.Link, "instance": a.Instance, "at": time.Now().UTC(), "text": a.Title + "\n" + a.Message,
 	}
-	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	_, err = n.do(req)
-	return err
+	return n.postJSON(ctx, u, body)
 }
 
 // do sends req; a non-2xx answer is an error carrying the status.
 func (n *Notifier) do(req *http.Request) (int, error) {
 	res, err := n.http.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, withoutURL(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {

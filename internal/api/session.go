@@ -56,9 +56,27 @@ func (l *limiter) wait(ip string) time.Duration {
 	return 0
 }
 
+// take is wait for an attempt that starts now: it counts as failed until
+// record says otherwise, so many at once don't slip through together.
+func (l *limiter) take(key string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if f := l.fails[key]; f != nil {
+		if d := time.Until(f.until); d > 0 {
+			return d
+		}
+	}
+	l.note(key, false)
+	return 0
+}
+
 func (l *limiter) record(ip string, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.note(ip, ok)
+}
+
+func (l *limiter) note(ip string, ok bool) {
 	if ok {
 		delete(l.fails, ip)
 		return

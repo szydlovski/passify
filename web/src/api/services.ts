@@ -225,8 +225,10 @@ export const servicesApi = {
   createEnvironment: (project: string, name: string) => call<Environment>("POST", `/projects/${project}/environments`, { name }),
   cloneEnvironment: (project: string, body: { name: string; from: string; overrides?: Record<string, string>; deploy: boolean }) =>
     call<CloneResult>("POST", `/projects/${project}/environments`, body),
-  deleteEnvironment: (project: string, env: string, purge: boolean) =>
-    call<void>("DELETE", `/projects/${project}/environments/${env}${purge ? "?purge=1" : ""}`),
+  deleteEnvironment: (project: string, env: string, purge: boolean, force = false) =>
+    call<void>("DELETE", `/projects/${project}/environments/${env}?purge=${purge ? 1 : 0}&force=${force ? 1 : 0}`),
+  deleteProject: (project: string, purge: boolean, force = false) =>
+    call<void>("DELETE", `/projects/${project}?services=1&purge=${purge ? 1 : 0}&force=${force ? 1 : 0}`),
   previews: (project: string, access = true) => call<Previews>("GET", `/projects/${project}/previews${access ? "" : "?access=0"}`),
   setPreviews: (project: string, body: PreviewSettings) => call<Previews>("PUT", `/projects/${project}/previews`, body),
   createPreview: (project: string, number: number, repo?: string) => call<{ queued: string }>("POST", `/projects/${project}/previews`, { number, repo }),
@@ -264,7 +266,8 @@ export const servicesApi = {
     call<{ service: string; previous?: string; operation?: Operation }>("POST", `/services/${id}/rename`, { name }),
   rollback: (id: string, to: { revision?: number; deployment?: string }) => call<Operation>("POST", `/services/${id}/rollback`, to, true),
   deployments: (id: string) => call<{ deployments: Deployment[] }>("GET", `/services/${id}/deployments`),
-  deleteService: (id: string, purge: boolean) => call<Operation>("DELETE", `/services/${id}${purge ? "?purge=1" : ""}`, undefined, true),
+  deleteService: (id: string, purge: boolean, force = false) =>
+    call<Operation>("DELETE", `/services/${id}?purge=${purge ? 1 : 0}&force=${force ? 1 : 0}`, undefined, true),
   operations: (q: { service?: string; project?: string; state?: string; limit?: number; offset?: number } = {}) => {
     const p = new URLSearchParams();
     if (q.state) p.set("state", q.state);

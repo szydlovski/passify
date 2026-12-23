@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -124,6 +125,15 @@ func (e *Engine) loadPlacement(ctx context.Context) {
 	}
 }
 
+// ServerBack catches up with a server that answers again: cleans up what
+// was deleted or moved away meanwhile, finds its containers and gives it
+// the current addresses and relays.
+func (e *Engine) ServerBack(ctx context.Context, serverID string) {
+	e.CleanLeftovers(ctx, serverID)
+	e.DiscoverServer(ctx, serverID)
+	e.SyncMesh(ctx)
+}
+
 // DiscoverServer learns which containers serve on a remote server, when
 // its agent reports (after a restart of either side).
 func (e *Engine) DiscoverServer(ctx context.Context, serverID string) {
@@ -178,7 +188,7 @@ func (e *Engine) meshActive(ctx context.Context) bool {
 // TCP ports, database or bucket ports, and what the image exposes.
 func (e *Engine) servicePorts(ctx context.Context, sp *spec.Service, image string) []int {
 	set := map[int]bool{}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		set[d.Port] = true
 	}
 	for _, p := range sp.Ports {
@@ -493,6 +503,10 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 		x.relays = append(x.relays, mesh.Relay{Addr: m.Addr, Ports: m.Ports, Container: ctr, Label: m.ServiceID})
 	}
 	egress := e.egressPolicy(ctx, addrs)
+	// Every server at once, and one that is slow to answer isn't waited
+	// for: whoever holds the routes would hold up everyone else.
+	var wg sync.WaitGroup
+	bg := context.WithoutCancel(ctx)
 	for id, x := range per {
 		if x.relays == nil {
 			x.relays = []mesh.Relay{}
@@ -502,11 +516,31 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			// The proxy routes every domain, wherever its service runs.
 			eg.Open = []string{CaddyName}
 		}
-		if err := e.fleet.SetState(ctx, id, x.addrs, x.relays, eg); err != nil {
-			e.log.Debug("mesh state", "server", id, "err", err)
+		if id == "" {
+			if err := e.fleet.SetState(ctx, id, x.addrs, x.relays, eg); err != nil {
+				e.log.Debug("mesh state", "server", id, "err", err)
+			}
+			continue
 		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := e.fleet.SetState(bg, id, x.addrs, x.relays, eg); err != nil {
+				e.log.Debug("mesh state", "server", id, "err", err)
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(stateWait):
 	}
 }
+
+// stateWait is how long syncMesh waits for the servers to take their
+// addresses and relays.
+const stateWait = 5 * time.Second
 
 // egressPolicy says which mesh addresses each service's containers may
 // call: those of the services in its own environment, and the shared
@@ -594,7 +628,7 @@ func StackPorts(sp *spec.Service) map[int]string {
 	if sp == nil {
 		return out
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		out[d.Port] = d.Target
 	}
 	for _, p := range sp.Ports {
@@ -614,7 +648,7 @@ func stackPortClash(sp *spec.Service) error {
 		seen[port] = target
 		return nil
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		if err := check(d.Port, d.Target); err != nil {
 			return err
 		}
@@ -646,6 +680,11 @@ var RegistryImage = "registry:3"
 // 127.0.0.1 only (passifyd lets agents in over the mesh).
 func (e *Engine) ensureRegistry(ctx context.Context) error {
 	m := e.main
+	// A cleanup that Passify didn't live to finish: the registry must not
+	// run next to it.
+	if _, err := m.docker.ContainerInspect(ctx, registryCleanName, client.ContainerInspectOptions{}); err == nil {
+		_, _ = m.docker.ContainerRemove(ctx, registryCleanName, client.ContainerRemoveOptions{Force: true})
+	}
 	if c, err := m.docker.ContainerInspect(ctx, registryName, client.ContainerInspectOptions{}); err == nil {
 		if c.Container.State.Running {
 			return nil
@@ -703,10 +742,15 @@ func (e *Engine) ship(ctx context.Context, rep *ops.Reporter, image string) (str
 		return image, nil
 	}
 	ref := registryRef(image)
-	if !strings.HasPrefix(image, mesh.Registry+"/") || !e.main.imageExists(ctx, ref) {
-		if err := e.ensureRegistry(ctx); err != nil {
-			return "", err
-		}
+	if !e.main.shipMu.TryRLock() {
+		rep.Logf("waiting for the image cleanup")
+		e.main.shipMu.RLock()
+	}
+	defer e.main.shipMu.RUnlock()
+	if err := e.ensureRegistry(ctx); err != nil {
+		return "", err
+	}
+	if !registryHas(ctx, ref) {
 		src := image
 		if !e.main.imageExists(ctx, src) && e.main.imageExists(ctx, ref) {
 			src = ref
@@ -785,7 +829,46 @@ func (e *Engine) withCLI(ctx context.Context) (context.Context, error) {
 	if err != nil {
 		return ctx, err
 	}
+	ctx = context.WithValue(ctx, cliServerKey{}, func() error { _, err := e.main.on(ctx, e.server); return err })
 	return context.WithValue(ctx, cliEnvKey{}, env), nil
+}
+
+type cliServerKey struct{}
+
+// How often a running docker command's server is looked at, and how long it
+// may be out of reach before the command is given up.
+var cliCheck, cliPatience = 2 * time.Second, 15 * time.Second
+
+// whileReachable ends ctx when the server a docker command talks to stays
+// out of reach: the command itself would wait on a dead connection.
+func whileReachable(ctx context.Context) (context.Context, func()) {
+	check, _ := ctx.Value(cliServerKey{}).(func() error)
+	if check == nil {
+		return ctx, func() {}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	every, patience := cliCheck, cliPatience
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		var since time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if err := check(); err == nil {
+				since = time.Time{}
+			} else if since.IsZero() {
+				since = time.Now()
+			} else if time.Since(since) >= patience {
+				cancel(err)
+				return
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 // cliEnvOf is the environment for a docker command (nil: passifyd's own).
@@ -823,6 +906,8 @@ func (e *Engine) MoveWarning(ctx context.Context, s store.Service, old, new *spe
 	case spec.KindCompose:
 		s.Spec = old
 		var what []string
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		if vols, err := e.ServiceVolumes(ctx, s); err == nil && len(vols) > 0 {
 			what = append(what, "volumes "+strings.Join(sortedKeys(vols), ", "))
 		}

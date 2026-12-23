@@ -26,6 +26,9 @@ import (
 	"time"
 )
 
+// ProbeAgent is the user agent of Passify's uptime check.
+const ProbeAgent = "Passify-Uptime/1"
+
 // Event is one request the proxy served.
 type Event struct {
 	Time     time.Time
@@ -313,6 +316,9 @@ func refererHost(ref, host string) string {
 
 // Add counts one request.
 func (c *Collector) Add(ev Event, resolve Resolver) {
+	if ev.Agent == ProbeAgent {
+		return // Passify's own uptime check isn't a visitor
+	}
 	if resolve == nil {
 		return
 	}

@@ -5,6 +5,7 @@ import { api, type MetricSample, type ServerInfo, type Service } from "./api";
 import { bytes, Metric, MetricsTab, type Point } from "./metrics";
 import { count, ms, ProjectTraffic, TrafficView, type TrafficRange } from "./traffic";
 import { describeError, Help } from "./ui";
+import { UptimeView } from "./uptime";
 
 // Observe is one place for how a service behaves: requests from the proxy's
 // access log and CPU and memory from the server's samples, under one range.
@@ -82,6 +83,7 @@ export function ObserveTab({ s }: { s: Service }) {
       </div>
       {range === "live" ? <MetricsTab s={s} /> : (
         <>
+          <UptimeView s={s} range={range} />
           {containers && <Resources s={s} range={range} />}
           {web && <ServiceTraffic s={s} range={range} />}
         </>

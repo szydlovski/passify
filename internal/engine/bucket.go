@@ -128,7 +128,7 @@ func (e *Engine) bucketWebsite(ctx context.Context, rep *ops.Reporter, s store.S
 	b := sp.Bucket
 	platform := e.PlatformDomain(ctx)
 	var hosts []string
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		if d.Port == spec.BucketWebPort {
 			if h := domainHost(d, s, platform); h != "" {
 				hosts = append(hosts, h)
@@ -183,7 +183,7 @@ func (e *Engine) bucketRef(ctx context.Context, s store.Service, sp *spec.Servic
 	b := sp.Bucket
 	endpoint := fmt.Sprintf("http://%s:%d", s.Name, spec.BucketAPIPort)
 	public := func(port int) (string, error) {
-		for _, d := range sp.Domains {
+		for _, d := range sp.Served() {
 			if d.Port == port {
 				one := *sp
 				one.Domains = []spec.Domain{d}

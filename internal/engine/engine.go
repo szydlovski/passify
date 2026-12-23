@@ -107,8 +107,13 @@ type shared struct {
 	// container name, which the mesh relays to.
 	stacks map[string]map[string]string
 
+	// lists: the containers of each remote server, as last read.
+	lists map[string]*remoteList
+
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
+
+	renderMu sync.Mutex // one Routes at a time
 
 	proxies proxyIPs
 
@@ -116,8 +121,11 @@ type shared struct {
 
 	fleet Fleet // nil: one server
 
-	hostCertMu sync.Mutex // serializes changes to the stored host certificates
-	registryMu sync.Mutex // and to the stored registry logins
+	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
+	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time
+	shipMu     sync.RWMutex // images on their way to a server; the registry cleanup takes it alone
+	hostCertMu sync.Mutex   // serializes changes to the stored host certificates
+	registryMu sync.Mutex   // and to the stored registry logins
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {
@@ -126,7 +134,7 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log,
-		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}}}
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}, lists: map[string]*remoteList{}}}
 	e.main = e
 	return e, nil
 }
@@ -142,6 +150,7 @@ func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Ro
 // Boot prepares shared infrastructure, learns which containers are live
 // and pushes routes. Safe to run on every boot.
 func (e *Engine) Boot(ctx context.Context) error {
+	e.loadPlacement(ctx)
 	if _, err := e.docker.Ping(ctx, client.PingOptions{}); err != nil {
 		return fmt.Errorf("docker is not reachable: %w", err)
 	}
@@ -151,7 +160,6 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.ensureCaddy(ctx); err != nil {
 		return err
 	}
-	e.loadPlacement(ctx)
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}
@@ -488,6 +496,10 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 
 func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	e = e.main
+	// One at a time: the hook keeps what protects each host, and a slow call
+	// must not put back what a newer one has replaced.
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
 	svcs, err := e.st.AllDeployed(ctx)
 	if err != nil {
 		return nil, err
@@ -500,6 +512,14 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 		for _, d := range routedDomains(s) {
 			host := domainHost(d, s, platform)
 			if host == "" {
+				continue
+			}
+			generated := d.Platform()
+			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
+			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
+			tls := (d.TLS() || generated) && !edge
+			if !d.Serves() {
+				routes = append(routes, domainOptions(proxy.Route{Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID}, s, d))
 				continue
 			}
 			var up string
@@ -532,20 +552,18 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			} else {
 				continue
 			}
-			generated := d.Platform()
-			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
-			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
-			tls := (d.TLS() || generated) && !edge
-			routes = append(routes, proxy.Route{
+			routes = append(routes, domainOptions(proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
 				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
-			})
+			}, s, d))
 		}
 	}
 	routes = dropShadowed(routes)
 	routes = e.platformRoutes(ctx, svcs, routes, platform)
 	if e.routeHook != nil {
 		routes = e.routeHook(ctx, routes)
+	} else {
+		routes = e.shutPreviews(ctx, svcs, routes)
 	}
 	if r, ok := e.panelRoute(ctx); ok {
 		routes = append(routes, r)
@@ -597,6 +615,8 @@ func logConfig() container.LogConfig {
 // run executes a CLI command (git, docker build, docker compose), streaming
 // combined output to w. Extra env is appended to the daemon's environment.
 func run(ctx context.Context, w io.Writer, dir string, env []string, name string, args ...string) error {
+	ctx, stop := whileReachable(ctx)
+	defer stop()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
@@ -609,7 +629,7 @@ func run(ctx context.Context, w io.Writer, dir string, env []string, name string
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		return fmt.Errorf("%s %s: %w", name, firstArg(args), err)
 	}

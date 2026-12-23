@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,6 +142,7 @@ type deleteIn struct {
 	serviceRef
 	Confirm      string `json:"confirm" jsonschema:"repeat the service as project.environment.name to confirm"`
 	PurgeVolumes bool   `json:"purgeVolumes,omitempty" jsonschema:"also delete the service's volumes: its data is gone for good"`
+	Force        bool   `json:"force,omitempty" jsonschema:"when its server can't be reached: delete it now anyway; its containers are removed when the server answers again"`
 	waitOpts
 }
 
@@ -177,7 +179,7 @@ func (t *tools) register(s *sdk.Server) {
 		Description: "A project's shared variables across environments: set or missing, a fingerprint (equal values match; values are never shown), which services use each, and inputs still needed. Also sets or unsets values, declares required inputs for a person to fill in, generates random secrets (hex, base64, alphanumeric or token, any length), and copies, moves, promotes or links values without revealing them. Returns which services to redeploy.",
 		Annotations: safeWrite}, t.variables)
 	sdk.AddTool(s, &sdk.Tool{Name: "domains", Title: "Domains and DNS",
-		Description: "A service's domains with DNS record state (ok, created, conflict, no_zone, …) and routes; without a service, the whole DNS overview.",
+		Description: "A service's domains with DNS record state (ok, created, conflict, no_zone, …) redirects, protection and uptime; without a service, the whole DNS overview.",
 		Annotations: readOnly}, t.domains)
 	sdk.AddTool(s, &sdk.Tool{Name: "backups", Title: "Backups",
 		Description: "Backup jobs per service (databases dumped, volumes archived, daily hour) with recent runs; for one service or project, or all. With service and enabled/hour/databases/volumes/sqlite it changes that job; runNow starts a backup.",
@@ -681,6 +683,19 @@ func (t *tools) domains(ctx context.Context, _ *sdk.CallToolRequest, in domainsI
 	if len(svc.URLs) > 0 {
 		out["urls"] = svc.URLs
 	}
+	if slices.ContainsFunc(svc.Spec.Domains, func(d any) bool { m, _ := d.(map[string]any); return m["uptime"] != nil }) {
+		var up struct {
+			Targets []struct {
+				Target    string   `json:"target"`
+				State     string   `json:"state"`
+				Percent   *float64 `json:"percent"`
+				LastError string   `json:"lastError,omitempty"`
+			} `json:"targets"`
+		}
+		if err := t.c.JSON(ctx, "GET", "/services/"+esc(svc.ID)+"/uptime", url.Values{"range": {"24h"}}, nil, &up); err == nil {
+			out["uptime24h"] = up.Targets
+		}
+	}
 	if len(svc.Spec.Domains) == 0 && svc.Kind != "static" {
 		out["note"] = "this service has no domains; add some to spec.domains with update_spec"
 	}
@@ -701,9 +716,12 @@ func (t *tools) deleteService(ctx context.Context, _ *sdk.CallToolRequest, in de
 	if !confirmRe.MatchString(in.Confirm) || in.Confirm != path {
 		return nil, nil, fmt.Errorf("not deleted: confirm must be %q", path)
 	}
-	var q url.Values
+	q := url.Values{}
 	if in.PurgeVolumes {
-		q = url.Values{"purge": {"1"}}
+		q.Set("purge", "1")
+	}
+	if in.Force {
+		q.Set("force", "1")
 	}
 	r, err := t.c.Do(ctx, http.MethodDelete, "/services/"+esc(str(svc, "id")), q, nil)
 	if err != nil {

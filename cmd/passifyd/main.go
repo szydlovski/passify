@@ -220,10 +220,15 @@ func run(log *slog.Logger) error {
 		fl = fleet.New(st, eng.Docker(), dataDir, log)
 		defer fl.Close()
 		eng.SetFleet(fl)
-		fl.OnReport(func(id string) { eng.DiscoverServer(ctx, id) })
+		fl.OnReport(func(id string) {
+			eng.CleanLeftovers(ctx, id)
+			eng.DiscoverServer(ctx, id)
+		})
+		fl.OnReachable(func(id string) { eng.ServerBack(ctx, id) })
 		if err := fl.Ensure(ctx); err != nil {
 			log.Warn("mesh: can't bring up WireGuard; services on other servers won't work", "err", err)
 		}
+		go fl.Watch(ctx)
 	}
 
 	bootCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -410,6 +415,7 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	go apiSrv.WatchLoop(ctx) // servers, sites and certificates
 	// Boot loaded the routes before the API's hook (previews, access logs
 	// for analytics) was in place.
 	go func() { _ = eng.SyncRoutes(ctx) }()

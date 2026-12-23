@@ -195,6 +195,7 @@ func (s *Server) cloneEnvironment(ctx context.Context, p store.Project, base sto
 		if err != nil {
 			return fail(err)
 		}
+		s.copyAccess(ctx, b.ID, v.ID)
 		v.Spec = sp
 		res.Services = append(res.Services, v)
 	}
@@ -316,7 +317,24 @@ func (s *Server) startDeployAs(ctx context.Context, v store.Service, actor strin
 
 // removeEnvironment deletes every service of an environment (containers,
 // and volumes when purge is set), then the environment itself.
-func (s *Server) removeEnvironment(ctx context.Context, env store.Environment, purge bool, actor string) error {
+func (s *Server) removeEnvironment(ctx context.Context, env store.Environment, purge, force bool, actor string) error {
+	if err := s.removeServices(ctx, env, purge, force, actor); err != nil {
+		return err
+	}
+	if err := s.st.DeleteEnvironment(ctx, env.ID); err != nil {
+		return err
+	}
+	s.eng.RemoveEnvNetwork(ctx, env.ID)
+	if err := s.eng.SyncRoutes(ctx); err != nil {
+		s.log.Warn("route sync after environment removal", "err", err)
+	}
+	s.notify("environments")
+	return nil
+}
+
+// removeServices deletes every service of an environment, one operation
+// each, and says which it couldn't.
+func (s *Server) removeServices(ctx context.Context, env store.Environment, purge, force bool, actor string) error {
 	svcs, err := s.st.Services(ctx, store.ServiceFilter{EnvID: env.ID})
 	if err != nil {
 		return err
@@ -335,7 +353,7 @@ func (s *Server) removeEnvironment(ctx context.Context, env store.Environment, p
 		op, err := s.runner.Start(ctx, ops.Request{
 			ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor,
 		}, func(ctx context.Context, rep *ops.Reporter) error {
-			if err := s.eng.Remove(ctx, rep, v, v.Spec, purge); err != nil {
+			if err := s.eng.Remove(ctx, rep, v, v.Spec, purge, force); err != nil {
 				return err
 			}
 			return s.st.DeleteService(ctx, v.ID)
@@ -348,18 +366,7 @@ func (s *Server) removeEnvironment(ctx context.Context, env store.Environment, p
 			errs = append(errs, fmt.Errorf("%s: %s", v.Name, done.Error))
 		}
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	if err := s.st.DeleteEnvironment(ctx, env.ID); err != nil {
-		return err
-	}
-	s.eng.RemoveEnvNetwork(ctx, env.ID)
-	if err := s.eng.SyncRoutes(ctx); err != nil {
-		s.log.Warn("route sync after environment removal", "err", err)
-	}
-	s.notify("environments")
-	return nil
+	return errors.Join(errs...)
 }
 
 // ---- handlers ----
@@ -445,19 +452,26 @@ func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) error
 		return errf(404, "not_found", "", "environment %q not found in %s", r.PathValue("env"), p.Name)
 	}
 	if len(p.Environments) == 1 {
-		return errf(409, "last_environment", "delete the project instead", "%s is the only environment of %s", env.Name, p.Name)
+		return errf(409, "last_environment", "delete the project instead (projects.delete with services=1 takes its services with it)", "%s is the only environment of %s", env.Name, p.Name)
 	}
 	for _, o := range p.Environments {
 		if o.BaseEnvID == env.ID && o.Preview != nil {
 			return errf(409, "in_use", "close or remove its previews first", "previews of %s are based on %s", p.Name, env.Name)
 		}
 	}
-	purge := r.URL.Query().Get("purge") == "1" || env.Preview != nil
+	purge, force := r.URL.Query().Get("purge") == "1" || env.Preview != nil, r.URL.Query().Get("force") == "1"
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{EnvID: env.ID})
+	if err != nil {
+		return err
+	}
+	if err := s.checkReachable(r.Context(), svcs, force); err != nil {
+		return err
+	}
 	who := actor(r)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		if err := s.removeEnvironment(ctx, env, purge, who); err != nil {
+		if err := s.removeEnvironment(ctx, env, purge, force, who); err != nil {
 			s.log.Warn("remove environment", "environment", p.Name+"."+env.Name, "err", err)
 		}
 	}()

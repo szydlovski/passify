@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -25,7 +26,7 @@ const composeServiceLabel = "com.docker.compose.service"
 // wantsEdge reports whether a service's container is one the proxy routes
 // to: it has a domain.
 func wantsEdge(sp *spec.Service) bool {
-	return sp != nil && sp.Kind != spec.KindStatic && sp.Kind != spec.KindCompose && len(sp.Domains) > 0
+	return sp != nil && sp.Kind != spec.KindStatic && sp.Kind != spec.KindCompose && len(sp.Served()) > 0
 }
 
 // routed reports whether the proxy dials into the service's environment
@@ -34,7 +35,7 @@ func routed(s store.Service) bool {
 	if s.Spec == nil {
 		return false
 	}
-	return wantsEdge(s.Spec) || (s.Spec.Kind == spec.KindCompose && len(s.Spec.Domains) > 0)
+	return wantsEdge(s.Spec) || (s.Spec.Kind == spec.KindCompose && len(s.Spec.Served()) > 0)
 }
 
 // edgeTargets names the services of a compose stack that domains route to.
@@ -43,7 +44,7 @@ func edgeTargets(sp *spec.Service) map[string]bool {
 	if sp == nil {
 		return out
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		out[d.Target] = true
 	}
 	return out
@@ -102,13 +103,14 @@ func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 // network (an older Passify put routed services there).
 func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 	envs := map[string]bool{}
+	slow := map[string]bool{} // servers that didn't answer: asked again next time
 	for _, s := range svcs {
 		if s.Kind == spec.KindStatic {
 			continue
 		}
 		x := e
 		if srv := e.Placement(s.ID); srv != "" {
-			if e.edgeDone(s.ID, srv) {
+			if slow[srv] || e.edgeDone(s.ID, srv) {
 				continue
 			}
 			v, err := e.on(ctx, srv)
@@ -119,14 +121,26 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 		} else if routed(s) {
 			envs[envNetwork(s.EnvID)] = true
 		}
-		cs, err := x.containers(ctx, s.ID)
+		cctx, cancel := ctx, context.CancelFunc(func() {})
+		if x != e {
+			cctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		}
+		cs, err := x.containers(cctx, s.ID)
+		cancel()
 		if err != nil {
+			slow[x.server] = x != e
 			e.log.Warn("edge network: list containers", "service", s.ID, "err", err)
 			continue
 		}
 		ok := true
 		for _, ch := range edgeChanges(s, cs) {
-			if err := x.applyEdgeChange(ctx, s, ch); err != nil {
+			cctx, cancel := ctx, context.CancelFunc(func() {})
+			if x != e {
+				cctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+			}
+			err := x.applyEdgeChange(cctx, s, ch)
+			cancel()
+			if err != nil {
 				ok = false
 				e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "err", err)
 			}
