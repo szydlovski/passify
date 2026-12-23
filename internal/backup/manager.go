@@ -217,6 +217,7 @@ type Manager struct {
 	key     Key
 	// OnFinish is called after every run (alerts).
 	OnFinish func(Run)
+	cutShort []Run // by the last restart; Loop tells OnFinish
 	// OnTarget is called after every attempt to reach a storage location.
 	OnTarget func(TargetEvent)
 	// OnDrill is called after every restore drill (alerts).
@@ -469,6 +470,27 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 		out = append(out, p)
 	}
 	c.Policies = out
+	return c, m.saveApps(ctx, c)
+}
+
+// DropGone removes the policies of services that were deleted: their backups
+// would fail every night, and their storage locations count as used.
+func (m *Manager) DropGone(ctx context.Context) (AppConfig, error) {
+	c, err := m.AppConfig(ctx)
+	if err != nil {
+		return c, err
+	}
+	left := []Policy{}
+	for _, p := range c.Policies {
+		if _, err := m.st.Service(ctx, p.ServiceID); errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		left = append(left, p)
+	}
+	if len(left) == len(c.Policies) {
+		return c, nil
+	}
+	c.Policies = left
 	return c, m.saveApps(ctx, c)
 }
 
@@ -752,6 +774,9 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 		if err != nil {
 			return broken(err)
 		}
+		if n, err := m.DropGone(ctx); err == nil {
+			cfg = n
+		}
 		for _, p := range cfg.Policies {
 			if (len(only) == 0 && !p.Enabled) || (len(only) > 0 && !slices.Contains(only, p.ServiceID)) {
 				continue
@@ -950,6 +975,12 @@ func verifyTarGz(r io.Reader) error {
 // Loop starts scheduled runs until ctx ends: Passify's own at its hour,
 // and each app policy at its hour.
 func (m *Manager) Loop(ctx context.Context) {
+	for _, r := range m.cutShort {
+		if m.OnFinish != nil {
+			m.OnFinish(r)
+		}
+	}
+	m.cutShort = nil
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {

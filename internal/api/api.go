@@ -1574,6 +1574,11 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 		if err := s.st.DeleteService(ctx, v.ID); err != nil {
 			return err
 		}
+		if s.backups != nil {
+			if _, err := s.backups.DropGone(ctx); err != nil {
+				s.log.Warn("remove the service's backup job", "err", err)
+			}
+		}
 		if s.traffic != nil {
 			_ = s.traffic.Forget(ctx, v.ID)
 		}

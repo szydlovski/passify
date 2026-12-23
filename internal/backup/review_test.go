@@ -230,3 +230,44 @@ func TestFolderInsideDataDir(t *testing.T) {
 		t.Error("within")
 	}
 }
+
+// Nights of backups that a dead place misses wait here, beyond the number
+// kept, and all of them arrive.
+func TestWaitingFilesOutliveKeepLocal(t *testing.T) {
+	w := twoTargets(t, true) // keeps 2 here
+	ctx := context.Background()
+	if free, ok := freeSpace(w.m.Dir(Apps)); ok && free < waitRoom {
+		t.Logf("only %s free: files are not kept for long here", human(free))
+		return
+	}
+	w.nas.down = errDown
+	for range 4 {
+		w.m.RunNow(ctx, Apps, "test", nil)
+	}
+	w.nas.set(func() { w.nas.down = nil })
+	eventually(t, "every night's copies", func() bool {
+		w.m.RetryCopies(ctx, "")
+		return len(w.nas.names()) == 8
+	})
+	run, _ := w.m.RunNow(ctx, Apps, "test", nil)
+	if ents, _ := os.ReadDir(w.m.Dir(Apps)); len(ents) != 2 {
+		t.Fatalf("%d runs still here after %s", len(ents), run.ID)
+	}
+}
+
+// A deleted service leaves no job behind that fails and holds a place.
+func TestDeletedServiceLeavesNoJob(t *testing.T) {
+	w := twoTargets(t, true)
+	ctx := context.Background()
+	w.m.SetPolicy(ctx, Policy{ServiceID: w.app, Enabled: true, Volumes: []string{"uploads"}, Targets: []Target{{Storage: w.cloudID}}})
+	w.m.SetAppDestination(ctx, Destination{Local: true, Targets: []Target{{Storage: w.nasID}}})
+	if err := w.st.DeleteService(ctx, w.app); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := w.m.RunNow(ctx, Apps, "test", nil); err != nil || len(run.Items) != 2 {
+		t.Fatalf("%v %+v", err, run.Items)
+	}
+	if err := w.m.DeleteLocation(ctx, w.cloudID); err != nil {
+		t.Fatal(err)
+	}
+}
