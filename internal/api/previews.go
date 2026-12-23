@@ -91,6 +91,7 @@ type previewState struct {
 	codes    map[string]gateCode      // sign-in codes
 	uptime   *uptime.Checker          // see watch.go
 	gates    map[string]gate          // "host service" → a protected domain's gate
+	taken    map[string]bool          // hosts whose /__passify another route may answer
 	hosts    map[string]previewHost   // preview host → its environment
 	cookieMu sync.Mutex
 	key      []byte

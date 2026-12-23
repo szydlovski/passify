@@ -179,17 +179,18 @@ func TestPasswordProtectedDomain(t *testing.T) {
 	scope := func(s string) *http.Cookie { return &http.Cookie{Name: good.Name, Value: s} }
 	ctx := context.Background()
 	sec, _ := f.s.accessSecret(ctx, id)
-	mine := "access:" + id + ":password:" + sec.Version
+	mine := "access:" + id + ":password:" + sec.Version + "@web.acme.dev"
 	for name, c := range map[string]*http.Cookie{
 		"expired":           scope(f.s.gateToken(ctx, mine, time.Now().Add(-time.Minute))),
-		"another service's": scope(f.s.gateToken(ctx, "access:svc_other:password:"+sec.Version, time.Now().Add(time.Hour))),
-		"an old password's": scope(f.s.gateToken(ctx, "access:"+id+":password:old", time.Now().Add(time.Hour))),
-		"another mode's":    scope(f.s.gateToken(ctx, "access:"+id+":signin", time.Now().Add(time.Hour))),
-		"a preview's":       scope(f.s.gateToken(ctx, id, time.Now().Add(time.Hour))),
+		"another service's": scope(f.s.gateToken(ctx, "access:svc_other:password:"+sec.Version+"@web.acme.dev", time.Now().Add(time.Hour))),
+		"another host's":    scope(f.s.gateToken(ctx, "access:"+id+":password:"+sec.Version+"@app.acme.dev", time.Now().Add(time.Hour))),
+		"an old password's": scope(f.s.gateToken(ctx, "access:"+id+":password:old@web.acme.dev", time.Now().Add(time.Hour))),
+		"another mode's":    scope(f.s.gateToken(ctx, "access:"+id+":signin@web.acme.dev", time.Now().Add(time.Hour))),
+		"a preview's":       scope(f.s.gateToken(ctx, id+"@web.acme.dev", time.Now().Add(time.Hour))),
 		"unsigned":          scope(strings.Split(good.Value, ".")[0] + "."),
 		"a probe's name":    {Name: probeCookie, Value: good.Value},
-		"an expired probe":  {Name: probeCookie, Value: f.s.gateToken(ctx, probeScope(id), time.Now().Add(-time.Second))},
-		"another's probe":   {Name: probeCookie, Value: f.s.ProbeToken(ctx, "svc_other")},
+		"an expired probe":  {Name: probeCookie, Value: f.s.gateToken(ctx, probeScope(id, "web.acme.dev"), time.Now().Add(-time.Second))},
+		"another's probe":   {Name: probeCookie, Value: f.s.ProbeToken(ctx, "svc_other", "web.acme.dev")},
 	} {
 		if code := check("web.acme.dev", "/", c); code != 302 {
 			t.Errorf("%s cookie: %d, want 302", name, code)
@@ -198,7 +199,7 @@ func TestPasswordProtectedDomain(t *testing.T) {
 	if c := check("web.acme.dev", "/", scope("junk"), good); c != 204 {
 		t.Errorf("a second cookie of the same name shuts the visitor out: %d", c)
 	}
-	if c := check("web.acme.dev", "/", &http.Cookie{Name: probeCookie, Value: f.s.ProbeToken(ctx, id)}); c != 204 {
+	if c := check("web.acme.dev", "/", &http.Cookie{Name: probeCookie, Value: f.s.ProbeToken(ctx, id, "web.acme.dev")}); c != 204 {
 		t.Errorf("the uptime check: %d", c)
 	}
 

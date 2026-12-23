@@ -206,7 +206,7 @@ func (s *Server) checkSites(ctx context.Context) {
 		if !t.Routed {
 			x.Down = "nothing of the service is running"
 		}
-		if tok := s.ProbeToken(ctx, t.Service.ID); tok != "" {
+		if tok := s.ProbeToken(ctx, t.Service.ID, t.Host); tok != "" {
 			x.Cookie = &http.Cookie{Name: probeCookie, Value: tok}
 		}
 		ask = append(ask, x)

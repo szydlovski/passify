@@ -13,7 +13,12 @@
 - A compose stack whose one-shot container (a migration, say) finished well shows **Running** instead of partly running. A container with a restart policy that was stopped by hand still counts as missing.
 - On a server that is itself a container on a shared host (LXC, OpenVZ), the metrics say that load, CPU and disk activity may include other customers.
 
-**To do by hand:** nothing. Existing domains get exactly the proxy configuration they had.
+- A sign-in to a protected domain counts for that host only. Under a wildcard domain, people sign in on each host once.
+- A host by name keeps its own certificate when another service adds a wildcard domain that covers it.
+- Header values of static sites are sent exactly as written.
+- A compose stack that sets a network driver other than `bridge` on its `default` network, or names the bridge of a network, needs **Allow host access**, as other networks already did.
+
+**To do by hand:** a stack that uses such a network needs **Allow host access** before its next deploy. Otherwise nothing.
 
 **Decisions**
 - A rollback keeps today's protection: going back to a revision from before a domain was protected doesn't open it.
