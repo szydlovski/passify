@@ -57,6 +57,9 @@ type Server struct {
 	redeployMu   sync.Mutex     // redeployKey and redeployTurn
 	redeployTurn map[string]int // how many moves asked for a service
 
+	laterMu sync.Mutex                        // laterKey and laterCh
+	laterCh map[string][]chan store.Operation // who waits for a waiting deploy
+
 	dns      *dns.Manager
 	panel    fs.FS // built panel to serve, if any
 	version  string
@@ -117,6 +120,7 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 		eng.SetRouteHook(s.routeHook)
 		if runner != nil {
 			runner.Refuse(s.refuseWhileMoving)
+			runner.OnFree(func() { s.runLater(context.Background()) })
 		}
 	}
 	return s
@@ -785,13 +789,35 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	plan := spec.Diff(v.Spec, body.Spec)
+	plan, err := s.planDeploy(r.Context(), v, body.Spec)
+	if err != nil {
+		return err
+	}
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
 		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)
 	}
 	writeJSON(w, 200, plan)
 	return nil
+}
+
+// planDeploy is what saving sp and deploying it does. When the changes since
+// the last save only touch routes, but others saved before were never
+// deployed, those deploy with them.
+func (s *Server) planDeploy(ctx context.Context, v store.Service, sp *spec.Service) (spec.Plan, error) {
+	plan := spec.Diff(v.Spec, sp)
+	if plan.Effect != "routes" || v.DeployedRevision == 0 || v.DeployedRevision == v.Revision {
+		return plan, nil
+	}
+	live, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
+	if err != nil {
+		return plan, err
+	}
+	if e := spec.Diff(live, sp).Effect; e != "routes" && e != "none" {
+		plan.Effect = e
+		plan.Summary = fmt.Sprintf("%d change(s). Deploying also applies what was saved after r%d and not deployed yet.", len(plan.Changes), v.DeployedRevision)
+	}
+	return plan, nil
 }
 
 // getSharedPostgres says how the shared Postgres server is doing.
@@ -1222,7 +1248,10 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), v.ID, body.Spec); err != nil {
 		return err
 	}
-	plan := spec.Diff(v.Spec, body.Spec)
+	plan, err := s.planDeploy(r.Context(), v, body.Spec)
+	if err != nil {
+		return err
+	}
 	plan.Warnings = s.moveWarnings(r.Context(), v, body.Spec)
 	for _, b := range s.brokenRefs(r.Context(), v.EnvID, body.Spec) {
 		plan.Warnings = append(plan.Warnings, "broken reference, a deploy would fail: "+b)

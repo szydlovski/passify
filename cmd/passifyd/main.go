@@ -494,6 +494,7 @@ func run(log *slog.Logger) error {
 
 	go func() {
 		<-ctx.Done()
+		runner.Stop()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)

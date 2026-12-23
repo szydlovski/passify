@@ -32,17 +32,23 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A captured delivery replayed (the signature covers only the body)
 	// does nothing a second time.
-	if id := r.Header.Get("X-GitHub-Delivery"); id != "" && s.deliveries.seenBefore(id, time.Now()) {
-		writeJSON(w, 200, map[string]any{"duplicate": id})
+	delivery := r.Header.Get("X-GitHub-Delivery")
+	if delivery != "" && s.deliveries.seenBefore(delivery, time.Now()) {
+		writeJSON(w, 200, map[string]any{"duplicate": delivery})
 		return nil
 	}
+	r = keepRequest(r)
 	switch r.Header.Get("X-GitHub-Event") {
 	case "ping":
 		writeJSON(w, 200, map[string]any{"pong": true})
 		return nil
 	case "push":
 	case "pull_request":
-		return s.pullRequestHook(w, r, body)
+		err := s.pullRequestHook(w, r, body)
+		if err != nil {
+			s.deliveries.forget(delivery)
+		}
+		return err
 	default:
 		writeJSON(w, 202, map[string]any{"ignored": r.Header.Get("X-GitHub-Event")})
 		return nil
@@ -73,16 +79,22 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	// Stack files first: services they change deploy with this push.
-	fromStack := s.syncStacksOnPush(r.Context(), ev.Repository.FullName, branch, changed)
+	fromStack, ok := s.syncStacksOnPush(r.Context(), ev.Repository.FullName, branch, changed)
+	if !ok {
+		s.deliveries.forget(delivery) // Redeliver may work
+	}
 
 	all, err := s.st.Services(r.Context(), store.ServiceFilter{})
 	if err != nil {
+		s.deliveries.forget(delivery)
 		return err
 	}
 	type result struct {
 		Service   string `json:"service"`
 		Operation string `json:"operation,omitempty"`
 		Skipped   string `json:"skipped,omitempty"`
+		// Waiting is what the deploy waits for; it starts by itself.
+		Waiting string `json:"waiting,omitempty"`
 	}
 	var results []result
 	r.Header.Set("X-Passify-Actor", "GitHub push")
@@ -105,6 +117,13 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		op, err := s.startDeploy(r, v, v.Revision, "deploy")
+		if err != nil && mustWait(err) {
+			waiting := err.Error()
+			if _, err = s.deployLater(r.Context(), v, actor(r)); err == nil {
+				results = append(results, result{Service: name, Waiting: waiting})
+				continue
+			}
+		}
 		if err != nil {
 			results = append(results, result{Service: name, Skipped: err.Error()})
 			continue
@@ -212,4 +231,11 @@ func (d *deliverySeen) seenBefore(id string, now time.Time) bool {
 	}
 	d.ids[id] = now
 	return false
+}
+
+// forget lets a delivery that wasn't fully carried out come again.
+func (d *deliverySeen) forget(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.ids, id)
 }
