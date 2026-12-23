@@ -35,6 +35,7 @@ var scenarios = []scenario{
 	{"logs", "a service that floods its log, up to 1 GB", 1, []string{appImage}, seedLogs, runLogs},
 	{"databases", "what idle databases cost", 1, []string{appImage, dbImage}, seedDatabases, runDatabases},
 	{"unreachable", "pages while the second server doesn't answer", 2, []string{appImage}, seedUnreachable, runUnreachable},
+	{"large", "back up and restore a database and a volume of --gb each", 1, []string{appImage, dbImage, "alpine:3"}, seedLarge, runLarge},
 	{"loop", "deploy, stop, start and read in a loop (--minutes); what grows", 1, []string{appImage}, seedLoop, runLoop},
 }
 
@@ -43,6 +44,7 @@ type lab struct {
 	*testserver.Server
 	services int
 	minutes  float64
+	gb       int
 	ids      []string // seeded services
 	projects []string // and their projects, by name
 	loud     string   // the service that floods its log
@@ -56,6 +58,7 @@ func main() {
 	services := flag.Int("services", 100, "how many services to fill the server with")
 	cpus := flag.Float64("cpus", 0, "limit the server to this many cores")
 	minutes := flag.Float64("minutes", 10, "how long the loop scenario runs")
+	gb := flag.Int("gb", 5, "size of the database and of the volume in the large scenario")
 	out := flag.String("out", "", "write every number here, as JSON")
 	keep := flag.Bool("keep", false, "leave the server running afterwards")
 	flag.Usage = func() {
@@ -76,7 +79,7 @@ func main() {
 	if *against != "" {
 		builds = []string{*against, flag.Arg(0)}
 	}
-	l := &lab{Server: testserver.New(*fleet, "stress", scenarios[i].nodes), services: *services, minutes: *minutes}
+	l := &lab{Server: testserver.New(*fleet, "stress", scenarios[i].nodes), services: *services, minutes: *minutes, gb: *gb}
 	ok, err := l.measure(scenarios[i], builds, *rounds, *cpus, *out, *keep)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stress:", err)
