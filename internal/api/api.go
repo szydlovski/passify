@@ -1349,6 +1349,9 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 			_ = s.traffic.Forget(ctx, v.ID)
 		}
 		_ = s.st.SetSetting(ctx, keyAccess+v.ID, nil)
+		if u := s.uptimeChecker(); u != nil {
+			_ = u.Forget(ctx, v.ID)
+		}
 		return s.eng.SyncRoutes(ctx)
 	})
 	if err != nil {

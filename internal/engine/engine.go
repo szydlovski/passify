@@ -550,6 +550,8 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	routes = e.platformRoutes(ctx, svcs, routes, platform)
 	if e.routeHook != nil {
 		routes = e.routeHook(ctx, routes)
+	} else {
+		routes = e.shutPreviews(ctx, svcs, routes)
 	}
 	if r, ok := e.panelRoute(ctx); ok {
 		routes = append(routes, r)

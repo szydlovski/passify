@@ -158,6 +158,7 @@ func (e *Engine) platformRoutes(ctx context.Context, svcs []store.Service, route
 		alias.Host = PlatformHost(owner, s.Environment, s.Project, domain)
 		alias.Edge = e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, alias.Host)
 		alias.Generated, alias.TLS = true, !alias.Edge
+		alias.Uptime = nil // the host itself is checked
 		alias.Guard = guard(s.Spec.StrictestGuard())
 		free := true
 		for _, p := range pathsOrRoot(r.Paths) {

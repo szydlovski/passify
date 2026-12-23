@@ -47,6 +47,8 @@ type Route struct {
 	Guard *Guard `json:"guard,omitempty"`
 	// Headers are set on every response, Passify's own pages included.
 	Headers map[string]string `json:"headers,omitempty"`
+	// Uptime is what Passify's uptime check asks this route for.
+	Uptime *Uptime `json:"-"`
 }
 
 // PEMCert is a certificate Passify obtained itself (the platform

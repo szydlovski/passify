@@ -20,6 +20,13 @@ type Guard struct {
 	Open  []string `json:"open,omitempty"`
 }
 
+// Uptime is a page to ask for and the status it should answer with (0: any
+// below 400).
+type Uptime struct {
+	Path   string
+	Status int
+}
+
 // handler answers with 308 or 307, which keep the method and body too.
 func (r *Redirect) handler() map[string]any {
 	code := 307

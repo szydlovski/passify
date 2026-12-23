@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"passify/internal/engine"
 	"passify/internal/proxy"
 	"passify/internal/store"
 )
@@ -41,25 +42,45 @@ type previewHost struct {
 // (idle detection), protection, and waking when asleep.
 func (s *Server) previewRoutes(ctx context.Context, routes []proxy.Route) []proxy.Route {
 	envs, err := s.st.Previews(ctx)
-	if err != nil || len(envs) == 0 {
+	if err == nil && len(envs) == 0 {
 		s.setPreviewHosts(nil)
 		return routes
 	}
-	up := s.eng.ProxyUpstream()
+	byEnv := map[string]store.Environment{}
 	byService := map[string]store.Environment{}
 	cfgs := map[string]PreviewSettings{}
-	for _, e := range envs {
-		svcs, err := s.st.Services(ctx, store.ServiceFilter{EnvID: e.ID})
-		if err != nil {
-			continue
+	if err == nil {
+		var svcs []store.Service
+		svcs, err = s.st.Services(ctx, store.ServiceFilter{})
+		for _, e := range envs {
+			byEnv[e.ID] = e
 		}
 		for _, v := range svcs {
-			byService[v.ID] = e
-		}
-		if _, ok := cfgs[e.ProjectID]; !ok {
-			cfgs[e.ProjectID], _ = s.previewSettings(ctx, e.ProjectID)
+			if e, ok := byEnv[v.EnvID]; ok {
+				byService[v.ID] = e
+			}
 		}
 	}
+	for _, e := range envs {
+		if _, ok := cfgs[e.ProjectID]; !ok && err == nil {
+			cfgs[e.ProjectID], err = s.previewSettings(ctx, e.ProjectID)
+		}
+	}
+	if err != nil {
+		// Which hosts are previews, or how they are protected, can't be
+		// told: shut what might be one. Previews only have generated
+		// hosts. The next sync, a minute later at most, puts it right.
+		s.log.Warn("read previews", "err", err)
+		platform := s.eng.PlatformDomain(ctx)
+		for i := range routes {
+			_, known := byService[routes[i].ServiceID]
+			if known || len(byService) == 0 && engine.UnderPlatform(routes[i].Host, platform) {
+				routes[i].Handle = proxy.Refuse()
+			}
+		}
+		return routes
+	}
+	up := s.eng.ProxyUpstream()
 	hosts := map[string]previewHost{}
 	var extra []proxy.Route
 	for i := range routes {

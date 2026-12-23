@@ -53,7 +53,8 @@ type alertsView struct {
 	CPUPercent       int          `json:"cpuPercent"`
 	MemoryPercent    int          `json:"memoryPercent"`
 	Restarts         bool         `json:"restarts"`
-	Recent           []alert.Sent `json:"recent"`
+	channelsView
+	Recent []alert.Sent `json:"recent"`
 }
 
 func (s *Server) alertsOff() error {
@@ -78,7 +79,7 @@ func (s *Server) alertsView(ctx context.Context, c alert.Config) (alertsView, er
 	}
 	v := alertsView{PushPublicKey: key, Devices: []deviceView{}, WebhookURL: c.WebhookURL,
 		FailedOperations: c.FailedOperations, DiskFreePercent: c.DiskFreePercent, CPUPercent: c.CPUPercent,
-		MemoryPercent: c.MemoryPercent, Restarts: c.Restarts, Recent: recent}
+		MemoryPercent: c.MemoryPercent, Restarts: c.Restarts, channelsView: viewChannels(c.Channels), Recent: recent}
 	for _, d := range ds {
 		host := d.Endpoint
 		if u, err := url.Parse(d.Endpoint); err == nil {
@@ -118,8 +119,9 @@ func (s *Server) getAlerts(w http.ResponseWriter, r *http.Request) error {
 }
 
 // putAlerts: PUT /api/v1/system/alerts {"email","webhookUrl",
-// "failedOperations","diskFreePercent","cpuPercent","memoryPercent","restarts"}. Blank email secrets keep the
-// stored ones; "email": null turns email off.
+// "failedOperations","diskFreePercent","cpuPercent","memoryPercent","restarts",
+// "discordUrl","telegram","serverOffline","certificates"}. Blank secrets keep
+// the stored ones; "email": null and "telegram": null turn them off.
 func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err := s.alertsOff(); err != nil {
 		return err
@@ -145,6 +147,7 @@ func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 		if _, ok := sent["restarts"]; !ok {
 			req.Restarts = cur.Restarts
 		}
+		keepChannels(sent, cur.Channels, &req.Channels)
 	}
 	c, err := s.alerts.SetConfig(r.Context(), req)
 	if err != nil {
@@ -155,8 +158,8 @@ func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 }
 
 // testAlert sends a test notification with the saved settings:
-// POST /api/v1/system/alerts/test {"channel"?: push|email|webhook,
-// "device"?: id}. Every destination's result comes back.
+// POST /api/v1/system/alerts/test {"channel"?: push|email|webhook|
+// discord|telegram, "device"?: id}. Every destination's result comes back.
 func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) error {
 	if err := s.alertsOff(); err != nil {
 		return err
@@ -172,7 +175,7 @@ func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) error {
 		res = []alert.Result{}
 	}
 	if err != nil && len(res) == 0 {
-		return errf(400, "nowhere", "turn on notifications on this device, or set up email or a webhook", "%s", err)
+		return errf(400, "nowhere", "turn on notifications on this device, or set up email, Discord, Telegram or a webhook", "%s", err)
 	}
 	ok := 0
 	for _, x := range res {

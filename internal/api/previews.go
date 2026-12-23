@@ -21,6 +21,7 @@ import (
 	"passify/internal/ops"
 	"passify/internal/spec"
 	"passify/internal/store"
+	"passify/internal/uptime"
 )
 
 // Pull request previews: a pull request in a project's repository opens
@@ -88,6 +89,7 @@ type previewState struct {
 	pending  map[string]previewAction // the latest request while one runs
 	seen     map[string]time.Time     // preview host → last request
 	codes    map[string]gateCode      // sign-in codes
+	uptime   *uptime.Checker          // see watch.go
 	gates    map[string]gate          // "host service" → a protected domain's gate
 	hosts    map[string]previewHost   // preview host → its environment
 	cookieMu sync.Mutex

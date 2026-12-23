@@ -72,6 +72,7 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		}
 	}
 	secrets := map[string]accessSecret{}
+	failed := false
 	for i := range routes {
 		r := &routes[i]
 		if r.Guard == nil || len(r.Before) > 0 || up == "" {
@@ -82,7 +83,7 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 			var err error
 			if sec, err = s.accessSecret(ctx, r.ServiceID); err != nil {
 				s.log.Warn("read access password", "service", r.ServiceID, "err", err)
-				sec = accessSecret{}
+				failed = true
 			}
 			secrets[r.ServiceID] = sec
 		}
@@ -110,9 +111,11 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 			extra = append(extra, gateRoute(*r, up))
 		}
 	}
-	s.previews.mu.Lock()
-	s.previews.gates = gates
-	s.previews.mu.Unlock()
+	if !failed { // else the gates known so far keep working
+		s.previews.mu.Lock()
+		s.previews.gates = gates
+		s.previews.mu.Unlock()
+	}
 	return append(routes, extra...)
 }
 
