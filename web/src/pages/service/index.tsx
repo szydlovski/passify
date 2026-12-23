@@ -22,6 +22,7 @@ import { DatabasesTab } from "./databases";
 import { DatabaseUpgrade } from "./upgrade";
 import { VolumesTab } from "./volumes";
 import { ComposeTab } from "./compose";
+import { StackDatabaseMoves } from "./moveDatabase";
 import { SettingsTab } from "./general";
 import { useServiceData } from "../../queries";
 import { isGone, SkelCard, SkelPage, SkelRows, Waiting } from "../../loading";
@@ -237,6 +238,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 {section === "compose" && <ComposeTab s={s} e={edit} />}
               </fieldset>
               {section === "databases" && <DatabaseUpgrade s={s} />}
+              {section === "compose" && <StackDatabaseMoves s={s} />}
               {section === "domains" && <AccessCard s={s} domains={draft.domains} />}
               {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
               <fieldset className="lock-set" disabled={readOnly}>

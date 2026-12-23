@@ -20,4 +20,6 @@ func (s *Server) dataRoutes(h handle) {
 	h("POST /api/v1/system/prune", s.pruneImages)
 	h("GET /api/v1/services/{id}/databases", s.listComposeDatabases)
 	h("PUT /api/v1/services/{id}/databases/{name}", s.adoptComposeDatabase)
+	h("POST /api/v1/services/{id}/databases/{name}/move", s.moveComposeDatabase)
+	h("DELETE /api/v1/services/{id}/databases/{name}/move", s.cancelComposeMove)
 }
