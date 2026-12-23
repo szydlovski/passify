@@ -73,6 +73,7 @@ type Relays struct {
 	cache  map[string]cachedIP
 	listen map[string][]int // container → ports it listens on
 	fw     firewall
+	nat    redirects
 	logger *slog.Logger
 	stop   chan struct{}
 	once   sync.Once
@@ -117,7 +118,7 @@ func (r *Relays) sync() {
 		}
 		for _, p := range ports {
 			ctr, port := x.Container, p
-			rules = append(rules, tcpfwd.Rule{Network: "tcp4", Host: x.Addr, Port: p, Label: x.Label, Allow: FromServer,
+			rules = append(rules, tcpfwd.Rule{Network: "tcp4", Host: x.Addr, Port: p, Label: x.Label, Allow: FromServer, Elsewhere: true,
 				Upstream: func(ctx context.Context) (string, error) {
 					ip, err := r.containerIP(ctx, ctr)
 					if err != nil {
@@ -129,6 +130,7 @@ func (r *Relays) sync() {
 	}
 	r.mu.Unlock()
 	r.fwd.Sync(rules)
+	r.syncRedirects()
 	r.syncFirewall()
 }
 
@@ -166,6 +168,7 @@ func (r *Relays) watch() {
 		if r.refreshListening(context.Background()) {
 			r.sync()
 		} else {
+			r.syncRedirects()
 			r.syncFirewall() // containers come and go, with new addresses
 		}
 	}
