@@ -35,7 +35,7 @@ race:
 # On a machine that runs Passify, or to run every one of them:
 # scripts/e2e-docker/run.sh
 e2e:
-	PASSIFY_E2E_DOCKER=1 $(GO) test -p 1 -count=1 -run '^(TestDrill|TestE2E|TestClients)' -v ./internal/engine/ ./internal/e2e/
+	PASSIFY_E2E_DOCKER=1 $(GO) test -timeout 40m -p 1 -count=1 -run '^(TestDrill|TestE2E|TestClients)' -v ./internal/engine/ ./internal/e2e/
 
 cover:
 	$(GO) test -coverprofile=cover.out ./...
