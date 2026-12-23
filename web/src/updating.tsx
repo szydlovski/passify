@@ -2,12 +2,14 @@
 // "Updating…" instead of disconnect toasts and half-failed views. It waits
 // for a passifyd that started after the update was sent, then reloads the
 // page so the new version's panel loads too.
+import type { VersionNote } from "./api";
+import { VersionNotes } from "./notes";
 import { useEffect, useSyncExternalStore } from "react";
 
 const KEY = "passify.updating";
 const GIVE_UP_MS = 5 * 60_000;
 
-type Pending = { since: string; at: number } | null;
+type Pending = { since: string; at: number; notes?: VersionNote[] } | null;
 
 let pending: Pending = read();
 const subs = new Set<() => void>();
@@ -32,9 +34,10 @@ function set(p: Pending) {
 }
 
 // startUpdating covers the panel until a passifyd that started after
-// `since` (the old process's startedAt) answers.
-export function startUpdating(since: string) {
-  set({ since, at: Date.now() });
+// `since` (the old process's startedAt) answers. The notes, when there are
+// any, are something to read meanwhile.
+export function startUpdating(since: string, notes?: VersionNote[]) {
+  set({ since, at: Date.now(), notes });
 }
 
 export function isUpdating() {
@@ -84,6 +87,7 @@ export function UpdatingScreen() {
     <div className="updating-screen" role="alertdialog" aria-live="polite" aria-label="Updating">
       <span className="updating-spinner" />
       <div>Updating…</div>
+      {!!p.notes?.length && <div className="updating-notes"><VersionNotes versions={p.notes} /></div>}
     </div>
   );
 }

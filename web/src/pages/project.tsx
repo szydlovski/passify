@@ -6,7 +6,7 @@ import { PreviewPill, ProjectPreviews } from "../previews";
 import { NewServiceDialog } from "../newService";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Help, Icon, kindBadge, Menu,
-  sourceLine, StatusDot, useConfirm, useReadOnly, useTick, useToast, useWho,
+  sourceLine, StatusDot, useConfirm, useActiveInView, useReadOnly, useTick, useToast, useWho,
 } from "../ui";
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
@@ -64,6 +64,7 @@ export function ProjectPage() {
   const removeProject = useDeleteProject();
   const who = useWho();
   const readOnly = useReadOnly();
+  const strip = useActiveInView(data.data ? tab : "");
 
   if (isGone(data.error)) return <Empty title="Project not found" action={<Link to="/projects">Back to projects</Link>} />;
   if (!data.data) {
@@ -76,6 +77,9 @@ export function ProjectPage() {
     );
   }
   const p = data.data.project;
+  if (env && !p.environments.some((e) => e.name === env)) {
+    return <Empty title="Environment not found" action={<Link to={`/p/${p.name}`}>Back to {p.name}</Link>}>There is no {env} in {p.name}.</Empty>;
+  }
   const envName = env ?? p.environments[0]?.name ?? "production";
   const all = data.data.services.filter((s) => s.environment === envName);
   const services = all.filter((s) => !q || (s.name + " " + sourceLine(s)).toLowerCase().includes(q.toLowerCase()));
@@ -143,7 +147,7 @@ export function ProjectPage() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
+      <nav ref={strip} className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
         {[["services", "Services"], ["variables", "Variables"], ["activity", "Activity"], ["observe", "Observe"],
           ...(previewCount || tab === "previews" ? [["previews", `Previews (${previewCount})`]] : []), ["settings", "Settings"]].map(([t, label]) => (
           <a key={t} href={`/p/${p.name}/${envName}${tabTo(t)}`} className={tab === t ? "active" : ""}

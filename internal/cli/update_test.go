@@ -71,3 +71,57 @@ func TestUpdateUploadsAndWaits(t *testing.T) {
 		t.Error("version and --file together should be refused")
 	}
 }
+
+// What an update changes is printed before a release is installed, after a
+// binary is, and on its own with --check.
+func TestUpdatePrintsNotes(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET /system", `{"version":"2.0.0","lastUpdate":{"state":"done","to":"2.0.0"}}`)
+	f.on("GET /system/release", `{"current":"1.6.4","latest":"2.0.0","available":true,"versions":[
+		{"version":"2.0.0","notes":"- Two.\u001b[31m"},{"version":"1.7.0","notes":"- Seven."},{"version":"1.6.5","notes":""}]}`)
+	f.on("GET /system/changelog", `{"versions":[{"version":"2.0.0","notes":"- From the build."}]}`)
+	installs := 0
+	f.handle("POST /system/update", func(w http.ResponseWriter, r *http.Request) {
+		installs++
+		_, _ = io.WriteString(w, `{"from":"1.6.4","to":"2.0.0"}`)
+	})
+
+	out, _, err := cli("update", "--check")
+	if err != nil || installs != 0 {
+		t.Fatalf("--check: %v, %d installs", err, installs)
+	}
+	for _, s := range []string{"2.0.0 is out; this server runs 1.6.4", "What's new in 2.0.0\n\n- Two.", "What's new in 1.7.0\n\n- Seven.", "What's new in 1.6.5\n\nNo notes"} {
+		contains(t, "--check", out, s)
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Error("a terminal escape from the notes was printed")
+	}
+
+	out, _, err = cli("update", "1.7.0")
+	if err != nil || installs != 1 {
+		t.Fatalf("update: %v, %d installs", err, installs)
+	}
+	contains(t, "update", out, "What's new in 1.7.0")
+	if strings.Contains(out, "in 2.0.0") {
+		t.Error("updating to 1.7.0 doesn't bring 2.0.0")
+	}
+
+	bin := filepath.Join(t.TempDir(), "passifyd")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.on("GET /system", `{"version":"1.6.4","lastUpdate":{"state":"done","to":"2.0.0"}}`)
+	if out, _, err = cli("update", "--file", bin); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "--file", out, "- From the build.")
+
+	// Notes are never a reason not to update.
+	f.handle("GET /system/release", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	if _, _, err := cli("update"); err != nil {
+		t.Errorf("update without notes: %v", err)
+	}
+	if _, _, err := cli("update", "--check"); err == nil {
+		t.Error("--check can't say anything without them")
+	}
+}

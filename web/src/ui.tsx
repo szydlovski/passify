@@ -666,6 +666,19 @@ export function Sheet({ title, onClose, children, footer, wide }: { title: React
   );
 }
 
+// useActiveInView scrolls a strip of tabs so that the open one shows; on a
+// phone it may start outside the screen. Only the strip moves, not the page.
+export function useActiveInView(active: string) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const strip = ref.current, on = strip?.querySelector<HTMLElement>(".active");
+    if (!strip || !on || strip.scrollWidth <= strip.clientWidth) return;
+    const s = strip.getBoundingClientRect(), a = on.getBoundingClientRect();
+    if (a.left < s.left || a.right > s.right) strip.scrollLeft += a.left - s.left - (s.width - a.width) / 2;
+  }, [active]);
+  return ref;
+}
+
 // ---------- section nav ----------
 // A secondary sidebar for pages with several sections (Settings). On phones
 // it turns into a horizontal strip above the content.
@@ -675,9 +688,10 @@ export function SectionLayout({ sections, active, onSelect, children }: {
   onSelect?: (id: string) => void;
   children: ReactNode;
 }) {
+  const strip = useActiveInView(active);
   return (
     <div className="section-layout">
-      <nav className="section-nav" aria-label="Sections">
+      <nav ref={strip} className="section-nav" aria-label="Sections">
         {sections.map((s) => s.to ? (
           <Link key={s.id} to={s.to} className={"section-item" + (s.id === active ? " active" : "")} aria-current={s.id === active ? "page" : undefined}>
             {s.icon && <Icon name={s.icon} />}<span>{s.label}</span>

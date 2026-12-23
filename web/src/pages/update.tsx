@@ -1,11 +1,12 @@
-import { Fragment, useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import type { SystemInfo } from "../api";
+import type { ReleaseInfo, SystemInfo, VersionNote } from "../api";
 import { ago, Crumbs, describeError, useConfirm } from "../ui";
 import { startUpdating } from "../updating";
-import { Waiting } from "../loading";
+import { SkelCard, Waiting } from "../loading";
+import { VersionNotes } from "../notes";
 
 // UpdatePage is the one place to update Passify: is there a new release,
 // what's in it, install it, and how it updates by itself. It has no menu
@@ -32,6 +33,25 @@ export function UpdatePage() {
   );
 }
 
+// releaseNotes is what updating brings, version by version.
+const releaseNotes = (r: ReleaseInfo): VersionNote[] =>
+  r.versions?.length ? r.versions : [{ version: r.latest ?? "", publishedAt: r.publishedAt, notes: r.notes ?? "" }];
+
+// VersionsPage is the notes of every version up to the one that runs. They
+// are part of Passify itself, so they show without internet.
+export function VersionsPage() {
+  const q = useQuery({ queryKey: ["changelog"], queryFn: api.changelog });
+  return (
+    <>
+      <div className="topbar"><Crumbs items={[{ label: "Settings", to: "/settings/servers" }, { label: "Update Passify", to: "/update" }, { label: "Versions" }]} /></div>
+      <div className="page-head"><h1>What every version changed</h1></div>
+      {!q.data ? <Waiting q={q} what="the versions" skel={<SkelCard lines={6} />} /> : (
+        <div className="card card-pad"><VersionNotes versions={q.data.versions} current={q.data.version} /></div>
+      )}
+    </>
+  );
+}
+
 // ReleaseCard: is there a newer Passify on GitHub, what changed, install it.
 function ReleaseCard({ sys }: { sys: SystemInfo }) {
   const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, meta: { quiet: true } });
@@ -53,7 +73,7 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
         Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
       run: async () => { await api.installRelease(r.latest!); },
     });
-    if (ok) startUpdating(sys.startedAt);
+    if (ok) startUpdating(sys.startedAt, releaseNotes(r));
   };
   const saveRepo = async () => {
     qc.setQueryData(["release"], await api.setReleaseRepo(repo.trim()));
@@ -103,12 +123,10 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
         <button type="button" className="btn primary" onClick={install}>Update to {r.latest}</button>
         {r.url && <a className="btn" href={r.url} target="_blank" rel="noreferrer">Release on GitHub</a>}
       </div>
-      {r.notes?.trim() && (
-        <div className="update-notes">
-          <div className="card-title" style={{ fontSize: 13 }}>What's new in {r.name || r.latest}</div>
-          <Notes md={r.notes} />
-        </div>
-      )}
+      <div className="update-notes">
+        <div className="card-title" style={{ fontSize: 13 }}>What's new</div>
+        <VersionNotes versions={releaseNotes(r)} />
+      </div>
       {footer}
     </div>
   );
@@ -178,7 +196,7 @@ function ThisInstallCard({ sys: i }: { sys: SystemInfo }) {
         )}
       </div>
       <dl className="kv">
-        <div><dt>Version</dt><dd className="mono">{i.version}</dd></div>
+        <div><dt>Version</dt><dd><span className="mono">{i.version}</span> · <Link to="/update/versions">what every version changed</Link></dd></div>
         <div><dt>Running since</dt><dd>{ago(i.startedAt)}</dd></div>
         <div><dt>Platform</dt><dd className="mono">{i.os}/{i.arch}{i.systemd ? " · systemd" : ""}</dd></div>
         <div><dt>Last update</dt><dd>{u ? <>
@@ -188,45 +206,4 @@ function ThisInstallCard({ sys: i }: { sys: SystemInfo }) {
       </dl>
     </div>
   );
-}
-
-// Notes renders a release body: headings, bullets and paragraphs, with
-// `code`, **bold** and [links](…). Everything is text; no HTML is injected.
-function Notes({ md }: { md: string }) {
-  const blocks: ReactNode[] = [];
-  let list: string[] = [];
-  let para: string[] = [];
-  const flush = () => {
-    if (list.length) blocks.push(<ul key={blocks.length}>{list.map((x, k) => <li key={k}>{inline(x)}</li>)}</ul>);
-    if (para.length) blocks.push(<p key={blocks.length}>{inline(para.join(" "))}</p>);
-    list = []; para = [];
-  };
-  for (const raw of md.replace(/\r/g, "").split("\n")) {
-    const line = raw.trim();
-    const h = /^#{1,6}\s+(.*)$/.exec(line);
-    const li = /^[-*+]\s+(.*)$/.exec(line);
-    if (!line) flush();
-    else if (h) { flush(); blocks.push(<div key={blocks.length} className="update-notes-h">{inline(h[1])}</div>); }
-    else if (li) { if (para.length) flush(); list.push(li[1]); }
-    else if (list.length && /^\s{2,}/.test(raw)) list[list.length - 1] += " " + line;
-    else { if (list.length) flush(); para.push(line); }
-  }
-  flush();
-  return <div className="update-notes-body">{blocks}</div>;
-}
-
-function inline(s: string): ReactNode {
-  const out: ReactNode[] = [];
-  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) {
-    if (m.index > last) out.push(s.slice(last, m.index));
-    if (m[1]) out.push(<code key={m.index}>{m[1]}</code>);
-    else if (m[2]) out.push(<b key={m.index}>{m[2]}</b>);
-    else out.push(<a key={m.index} href={m[4]} target="_blank" rel="noreferrer">{m[3]}</a>);
-    last = re.lastIndex;
-  }
-  if (last < s.length) out.push(s.slice(last));
-  return <Fragment>{out}</Fragment>;
 }

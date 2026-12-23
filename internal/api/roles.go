@@ -46,11 +46,12 @@ var viewerReadDenied = map[string]bool{
 
 // viewerWrites are the non-GET requests a viewer may make: they change
 // nothing (plans), or only concern the viewer (approving an app, which then
-// is read-only too).
+// is read-only too; having read what's new).
 var viewerWrites = map[string]bool{
 	"POST /api/v1/services/{id}/plan":                           true,
 	"POST /api/v1/projects/{ref}/environments/{env}/stack/plan": true,
 	"POST /api/v1/oauth/authorize":                              true,
+	"POST /api/v1/system/whats-new/seen":                        true,
 }
 
 // viewerAllowed says whether a read-only identity may make this request.
