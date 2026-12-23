@@ -244,6 +244,9 @@ func (m *Manager) UsedBy(ctx context.Context, id string) []Kind {
 func (m *Manager) DeleteLocation(ctx context.Context, id string) error {
 	m.storeMu.Lock()
 	defer m.storeMu.Unlock()
+	if _, err := m.DropGone(ctx); err != nil {
+		return err
+	}
 	if used := m.UsedBy(ctx, id); len(used) > 0 {
 		names := map[Kind]string{System: "Passify's backups", Apps: "app backups"}
 		var who []string

@@ -2,8 +2,8 @@ import { markKeySaved } from "../onboarding";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type BackupItem, type BackupKind, type BackupRun, type BackupPolicy, type Backups as BackupsInfo } from "../api";
-import { StorageField } from "../storage";
+import { api, type BackupItem, type BackupKind, type BackupRun, type BackupPolicy, type Backups as BackupsInfo, type TargetInput } from "../api";
+import { ofService, Places, RestoreFrom, sameTargets, targetInputs, TargetProblems, TargetsEditor } from "../backupTargets";
 import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
 import { ago, Crumbs, describeError, Dialog, Help, Icon, useToast } from "../ui";
@@ -13,11 +13,11 @@ import { SkelRows, Waiting } from "../loading";
 // Two separate backup systems, same pattern:
 //   - Passify itself: its data directory, nightly, on by default.
 //   - Client apps: only the databases and volumes you pick, per service.
-// Both are encrypted with the backup key and kept here and/or in a storage location (S3).
+// Both are encrypted with the backup key and kept here and/or in storage locations.
 export function Backups() {
   const q = useQuery({
     queryKey: ["backups"], queryFn: api.backups,
-    refetchInterval: (query) => (query.state.data?.system.running || query.state.data?.apps.running ? 3000 : 30_000),
+    refetchInterval: (query) => (isBusy(query.state.data) ? 3000 : 30_000),
   });
   const d = q.data;
   const none = d && d.system.runs.length === 0 && d.apps.runs.length === 0;
@@ -30,8 +30,9 @@ export function Backups() {
       </div>
       {!d ? <Waiting q={q} what="the backups" skel={<SkelRows />} /> : (
         <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
-          {d.system.warning && <div className="error-box">{capitalize(d.system.warning)}. <Link to="/settings/backups">Add a storage location</Link></div>}
-          {d.apps.warning && d.apps.warning !== d.system.warning && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
+          <TargetProblems info={d} />
+          {d.system.warning && !d.system.warning.includes("has taken no copies") && <div className="error-box">{capitalize(d.system.warning)}. <Link to="/settings/backups">{d.system.targets.length ? "Backup settings" : "Add a storage location"}</Link></div>}
+          {d.apps.warning && !d.apps.warning.includes("has taken no copies") && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
           <JobList info={d} />
           <RestoreDrills />
           <div className="list-head"><span className="section-label">Recent runs</span></div>
@@ -49,6 +50,10 @@ export function Backups() {
   );
 }
 
+// keyOf starts a form afresh when its settings changed elsewhere.
+const keyOf = (s: BackupsInfo["system"] | BackupsInfo["apps"]) =>
+  JSON.stringify([s.local, s.keepLocal, targetInputs(s.targets), "hour" in s ? [s.enabled, s.hour] : 0]);
+
 // BackupSettings is Settings → Backups: where backups go, the key that opens
 // them, Passify's own schedule, and how to restore on a new server.
 export function BackupSettings() {
@@ -59,8 +64,8 @@ export function BackupSettings() {
       <StorageCard />
       {!d ? <Waiting q={q} what="the backup schedule" /> : (
         <>
-          <SystemSchedule info={d} />
-          <AppDestination info={d} />
+          <SystemSchedule key={keyOf(d.system)} info={d} />
+          <AppDestination key={"a" + keyOf(d.apps)} info={d} />
         </>
       )}
       <KeyCard />
@@ -68,6 +73,8 @@ export function BackupSettings() {
     </>
   );
 }
+
+const isBusy = (d?: BackupsInfo) => !!d && (!!d.system.running || !!d.apps.running || [d.system.runs[0], d.apps.runs[0]].some((r) => r?.state === "copying"));
 
 // JobList is the summary: Passify's own job first, then one row per
 // service job, each linking to where it is configured.
@@ -86,7 +93,7 @@ function JobList({ info }: { info: BackupsInfo }) {
         <tbody>
           <tr className="row-link" onClick={() => nav("/settings/backups")}>
             <td><div className="svc-name">Passify</div><div className="svc-sub">Its database, master key and token</div></td>
-            <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.storage ? " · " + info.system.storage.name : ""}</td>
+            <td>{info.system.enabled ? `Daily ${hh(info.system.hour)}` : <span className="faint">Off</span>}{info.system.targets.length ? " · " + info.system.targets.map((t) => t.storage.name).join(", ") : ""}</td>
             <td>{lastSys ? <><RunState r={lastSys} /> <span className="muted">{ago(lastSys.startedAt)}</span></> : <span className="faint">—</span>}</td>
             <td className="muted">{lastSys ? bytes(sizeOf(lastSys)) : ""}</td>
             <td style={{ textAlign: "right" }}><Section kind="system" info={info} compact /></td>
@@ -101,7 +108,7 @@ function JobList({ info }: { info: BackupsInfo }) {
                 <td><Link to={`/p/${pr}/${en}/${nm}/backups`} className="svc-name">{pr} / {nm}</Link>
                   <div className="svc-sub">{[...[...(p?.databases ?? []), ...(p?.sqlite ?? [])].map((x) => "db " + x), ...(p?.volumes ?? []).map((x) => "vol " + x)].join(", ") || "Nothing picked"} · {en}</div></td>
                 <td>{on ? `Daily ${hh(p!.hour)}` : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
-                <td>{last ? <><RunState r={{ ...last, state: last.items.some((it) => it.serviceId === svc.serviceId && it.error && !it.error.endsWith("not backed up")) ? "failed" : last.state }} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
+                <td>{last ? <><RunState r={ofService(last, svc.serviceId)} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
                 <td className="muted">{last ? bytes(sizeOf(last, svc.serviceId)) : ""}</td>
                 <td style={{ textAlign: "right" }}><Link to={`/p/${pr}/${en}/${nm}/backups`} className="btn sm">Configure</Link></td>
               </tr>
@@ -159,17 +166,38 @@ function Section({ title, kind, info, about, compact }: { title?: string; kind: 
 export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: BackupsInfo; serviceId?: string }) {
   const [restore, setRestore] = useState<{ run: BackupRun; item: BackupItem } | null>(null);
   // For one service: only the runs that included it, and only its items.
-  const runs = sys(info, kind).runs
-    .map((r) => (serviceId ? { ...r, items: r.items.filter((it) => it.serviceId === serviceId) } : r))
+  const [older, setOlder] = useState<BackupRun[]>([]);
+  const [more, setMore] = useState<"" | "busy" | "end">("");
+  const toast = useToast();
+  const newest = sys(info, kind).runs;
+  const last = older.at(-1) ?? newest.at(-1);
+  const loadOlder = async () => {
+    setMore("busy");
+    try {
+      const { runs: next } = await api.backupRuns(kind, last!.id, serviceId);
+      // With what is newest now: later backups push some of it out.
+      setOlder([...older, ...newest.filter((r) => !older.some((o) => o.id === r.id)), ...next].sort((a, b) => (a.id < b.id ? 1 : -1)));
+      setMore(next.length < PAGE ? "end" : "");
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+      setMore("");
+    }
+  };
+  const runs = [...newest, ...older.filter((r) => !newest.some((n) => n.id === r.id))]
+    .map((r) => (serviceId ? ofService(r, serviceId) : r))
     .filter((r) => !serviceId || r.items.length > 0);
+  const olderButton = newest.length >= PAGE && more !== "end" && (
+    <button type="button" className="btn sm" disabled={more === "busy"} onClick={loadOlder}>{more === "busy" ? <><span className="spinner" /> Loading…</> : "Show older"}</button>
+  );
   if (runs.length === 0) {
     return (
       <div className="card card-pad">
-        <div className="card-title">No backups yet</div>
+        <div className="card-title">{olderButton ? "No recent backups" : "No backups yet"}</div>
         <div className="muted" style={{ fontSize: 13 }}>
           {kind === "system" && info.system.enabled ? `The first runs tonight at ${hh(info.system.hour)}, server time. ` : ""}
           Use “Back up now” to make one right away and check it works.
         </div>
+        {olderButton && <div style={{ marginTop: 10 }}>{olderButton}</div>}
       </div>
     );
   }
@@ -191,7 +219,7 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
                     <span className="faint">{it.size ? bytes(it.size) : ""}{it.verified ? " · verified" : ""}</span>
                     {it.error && <span className={it.error.endsWith("not backed up") ? "faint" : "bad-text"} style={{ fontSize: 12 }}>{it.error}</span>}
                     <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-                      {it.verified && r.local && (
+                      {it.verified && it.local && (
                         <a className="btn sm" href={`/api/v1/backups/${kind}/runs/${r.id}/files/${encodeURIComponent(it.name)}`} title={`Download ${it.name} (encrypted)`}
                           aria-label={`Download ${it.name}`}>
                           <Icon name="download" size={14} />
@@ -203,21 +231,22 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
                     </span>
                   </div>
                 ))}
-                {r.state === "running" && <div className="faint" style={{ fontSize: 12 }}>working…</div>}
+                {r.state === "running" && <div className="faint" style={{ fontSize: 12 }}>Working…</div>}
                 {r.state === "failed" && r.items.length === 0 && <div className="bad-text" style={{ fontSize: 12 }}>{r.error}</div>}
               </td>
-              <td style={{ verticalAlign: "top", fontSize: 13, whiteSpace: "nowrap" }} className="muted">
-                {[r.local && "this server", r.offsite && r.items.some((i) => i.uploaded) && "bucket"].filter(Boolean).join(" + ") || "gone"}
-              </td>
+              <td style={{ verticalAlign: "top" }}><Places r={r} /></td>
             </tr>
           ))}
         </tbody>
       </table>
+      {olderButton && <div style={{ padding: "10px 20px 14px" }}>{olderButton}</div>}
       {restore && isDump(restore.item) && <RestoreDatabase run={restore.run} item={restore.item} info={info} onClose={() => setRestore(null)} />}
       {restore && (restore.item.kind === "volume" || restore.item.kind === "sqlite") && <RestoreVolume run={restore.run} item={restore.item} onClose={() => setRestore(null)} />}
     </div>
   );
 }
+
+const PAGE = 60; // runs the server sends at once
 
 // pickedNames lists everything a backup policy names.
 export const pickedNames = (p?: BackupPolicy) => [...(p?.databases ?? []), ...(p?.sqlite ?? []), ...(p?.volumes ?? [])];
@@ -234,10 +263,12 @@ function ItemLabel({ it }: { it: BackupItem }) {
   }
 }
 
-function RunState({ r }: { r: BackupRun }) {
-  if (r.state === "running") return <span className="pill info">running</span>;
-  if (r.state === "failed") return <span className="pill bad" title={r.error}>failed</span>;
-  return <span className="pill ok">ok</span>;
+export function RunState({ r }: { r: Pick<BackupRun, "state" | "error"> }) {
+  if (r.state === "running") return <span className="pill info">Running</span>;
+  if (r.state === "failed") return <span className="pill bad" title={r.error}>Failed</span>;
+  if (r.state === "copying") return <span className="pill info" title="The backup is made and is being copied">Copying</span>;
+  if (r.state === "partial") return <span className="pill warn" title={r.error}>Copy missing</span>;
+  return <span className="pill ok">OK</span>;
 }
 
 function useOpenOp() {
@@ -262,12 +293,13 @@ function RestoreDatabase({ run, item, info, onClose }: { run: BackupRun; item: B
   const [replaceDb, setReplaceDb] = useState(item.database && choices.includes(item.database) ? item.database : choices[0] ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
+  const [from, setFrom] = useState("");
   const database = mode === "new" ? name.trim() : replaceDb;
   const go = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const op = await api.restoreBackup({ run: run.id, file: item.name, service, database, newDatabase: mode === "new" });
+      const op = await api.restoreBackup({ run: run.id, file: item.name, service, database, newDatabase: mode === "new", from });
       toast({ title: "Restore started", body: `${item.database} → ${database}` });
       onClose();
       if (target) openOp(target.service, op.id);
@@ -286,6 +318,7 @@ function RestoreDatabase({ run, item, info, onClose }: { run: BackupRun; item: B
       </>
     }>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <RestoreFrom item={item} value={from} onChange={setFrom} />
         <label className="field"><span>Into</span>
           <select className="input" value={service} onChange={(e) => setService(e.target.value)}>
             {pgs.map((p) => <option key={p.serviceId} value={p.serviceId}>{p.service}</option>)}
@@ -320,13 +353,14 @@ function RestoreVolume({ run, item, onClose }: { run: BackupRun; item: BackupIte
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
+  const [from, setFrom] = useState("");
   const sqlite = item.kind === "sqlite";
   const name = (sqlite ? item.database : item.volume) ?? "";
   const go = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const op = await api.restoreBackup({ run: run.id, file: item.name, service: item.serviceId ?? "", ...(sqlite ? { database: name } : { volume: name }) });
+      const op = await api.restoreBackup({ run: run.id, file: item.name, service: item.serviceId ?? "", from, ...(sqlite ? { database: name } : { volume: name }) });
       toast({ title: "Restore started", body: `${sqlite ? "SQLite database" : "volume"} ${name}` });
       onClose();
       if (item.service) openOp(item.service, op.id);
@@ -348,6 +382,7 @@ function RestoreVolume({ run, item, onClose }: { run: BackupRun; item: BackupIte
         <div className="muted" style={{ fontSize: 13 }}>
           Into <span className="mono">{item.service}</span>. Stop the service first: {sqlite ? "a SQLite database" : "a volume"} is only restored while nothing uses it. Start it again afterwards.
         </div>
+        <RestoreFrom item={item} value={from} onChange={setFrom} />
         <div className="error-box">{sqlite
           ? <><b className="mono">{name}</b> is replaced with the copy from the backup; the volume's other files stay.</>
           : <>Everything in <b className="mono">{name}</b> is deleted and replaced with the files from the backup.</>} Changes since {ago(run.startedAt)} are lost.</div>
@@ -364,14 +399,13 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
   const [enabled, setEnabled] = useState(s.enabled);
   const [hour, setHour] = useState(s.hour);
   const [keepLocal, setKeepLocal] = useState(s.keepLocal);
-  const [keepDays, setKeepDays] = useState(s.keepDays);
-  const [storage, setStorage] = useState(s.storage?.id ?? "");
+  const [targets, setTargets] = useState(() => targetInputs(s.targets));
   const [saving, setSaving] = useState(false);
-  const dirty = enabled !== s.enabled || hour !== s.hour || keepLocal !== s.keepLocal || keepDays !== s.keepDays || storage !== (s.storage?.id ?? "");
+  const dirty = enabled !== s.enabled || hour !== s.hour || keepLocal !== s.keepLocal || !sameTargets(targets, targetInputs(s.targets));
   const save = async () => {
     setSaving(true);
     try {
-      qc.setQueryData(["backups"], await api.setSystemBackups({ enabled, hour, keepLocal, keepDays, storage }));
+      qc.setQueryData(["backups"], await api.setSystemBackups({ enabled, hour, keepLocal, targets }));
       toast({ title: "Saved" });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
@@ -383,9 +417,9 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Passify's own backup <Help>Passify's state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it: each service picks what it backs up under its Settings → Backups. A copy always stays on this server; copy it to a storage location so it also survives losing the server.</Help></div>
+          <div className="card-title">Passify's own backup <Help>Passify's state: its database (projects, services, settings, sealed secrets), master key and API token. Your apps' data is not in it: each service picks what it backs up under its Settings → Backups. A copy always stays on this server; copy it to storage locations so it also survives losing the server.</Help></div>
         </div>
-        <span className={"pill " + (s.enabled ? "ok" : "warn")}>{s.enabled ? "nightly" : "off"}</span>
+        <span className={"pill " + (s.enabled ? "ok" : "warn")}>{s.enabled ? "Nightly" : "Off"}</span>
       </div>
       <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
         <label className="check" style={{ height: 38 }}><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Back up every night</label>
@@ -393,12 +427,8 @@ function SystemSchedule({ info }: { info: BackupsInfo }) {
         <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
           <input className="input" type="number" min={1} max={30} value={keepLocal} onChange={(e) => setKeepLocal(+e.target.value)} /></label>
       </div>
-      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
-        <StorageField value={storage} onChange={setStorage} />
-        {storage && <label className="field" style={{ width: 150 }}><span>Days kept there</span>
-          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>}
-        <button type="button" className="btn primary" style={{ flex: "0 0 auto" }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
-      </div>
+      <TargetsEditor value={targets} onChange={setTargets} empty="Copies stay on this server only." />
+      <div><button type="button" className="btn primary" disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button></div>
     </div>
   );
 }
@@ -413,7 +443,7 @@ function HourField({ value, onChange, label = "At (server time)" }: { value: num
   );
 }
 
-export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number] }) {
+export function PolicyRow({ svc, usual }: { svc: BackupsInfo["apps"]["services"][number]; usual: string[] }) {
   const qc = useQueryClient();
   const toast = useToast();
   const p = svc.policy;
@@ -425,14 +455,17 @@ export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number
   const liteNames = [...new Set([...sizes.keys(), ...(p?.sqlite ?? [])])].sort();
   const [enabled, setEnabled] = useState(p?.enabled ?? true);
   const [hour, setHour] = useState(p?.hour ?? 2);
+  // The service's own places; null: the usual ones.
+  const own = p?.targets ? targetInputs(svc.targets) : null;
+  const [targets, setTargets] = useState<TargetInput[] | null>(own);
   const [saving, setSaving] = useState(false);
   const same = (a: string[], b: string[] = []) => a.length === b.length && a.every((x) => b.includes(x));
-  const dirty = !same(dbs, p?.databases) || !same(vols, p?.volumes) || !same(lites, p?.sqlite) || (!!p && (enabled !== p.enabled || hour !== p.hour)) || (!p && dbs.length + vols.length + lites.length > 0);
+  const dirty = !same(dbs, p?.databases) || !same(vols, p?.volumes) || !same(lites, p?.sqlite) || (!!p && ((targets === null) !== (own === null) || !sameTargets(targets ?? [], own ?? []))) || (!!p && (enabled !== p.enabled || hour !== p.hour)) || (!p && dbs.length + vols.length + lites.length > 0);
   const toggle = (list: string[], set: (v: string[]) => void, x: string) => set(list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
   const save = async () => {
     setSaving(true);
     try {
-      qc.setQueryData(["backups"], await api.setBackupPolicy(svc.serviceId, { enabled, hour, databases: dbs, volumes: vols, sqlite: lites }));
+      qc.setQueryData(["backups"], await api.setBackupPolicy(svc.serviceId, { enabled, hour, databases: dbs, volumes: vols, sqlite: lites, targets }));
       toast({ title: picked ? `${svc.service}: backups ${enabled ? "daily at " + hh(hour) : "paused"}` : `${svc.service}: not backed up` });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
@@ -475,6 +508,15 @@ export function PolicyRow({ svc }: { svc: BackupsInfo["apps"]["services"][number
           <HourField value={hour} onChange={setHour} />
         </>
       )}
+      {picked && (
+        <div className="places" style={{ flex: "1 1 100%" }}>
+          <label className="check" style={{ fontSize: 13 }}>
+            <input type="checkbox" checked={targets === null} onChange={(e) => setTargets(e.target.checked ? null : targetInputs(svc.targets))} /> Copy to the usual places
+            <span className="faint">{targets === null ? usual.join(", ") || "this server only" : ""}</span>
+          </label>
+          {targets !== null && <TargetsEditor value={targets} onChange={setTargets} empty="Copies of this service stay on this server only." />}
+        </div>
+      )}
       <button type="button" className="btn primary" style={{ flex: "0 0 auto" }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
     </div>
   );
@@ -486,14 +528,14 @@ function AppDestination({ info }: { info: BackupsInfo }) {
   const a = info.apps;
   const [local, setLocal] = useState(a.local);
   const [keepLocal, setKeepLocal] = useState(a.keepLocal);
-  const [keepDays, setKeepDays] = useState(a.keepDays);
-  const [storage, setStorage] = useState(a.storage?.id ?? "");
+  const [targets, setTargets] = useState(() => targetInputs(a.targets));
+  const none = targets.length === 0;
   const [saving, setSaving] = useState(false);
-  const dirty = local !== a.local || keepLocal !== a.keepLocal || keepDays !== a.keepDays || storage !== (a.storage?.id ?? "");
+  const dirty = local !== a.local || keepLocal !== a.keepLocal || !sameTargets(targets, targetInputs(a.targets));
   const save = async () => {
     setSaving(true);
     try {
-      qc.setQueryData(["backups"], await api.setAppBackups({ local: local || !storage, keepLocal, keepDays, storage }));
+      qc.setQueryData(["backups"], await api.setAppBackups({ local: local || none, keepLocal, targets }));
       toast({ title: "Saved" });
     } catch (e) {
       toast({ title: describeError(e).title, bad: true });
@@ -505,19 +547,15 @@ function AppDestination({ info }: { info: BackupsInfo }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Where app backups go <Help>On this server, in a storage location, or both. Without a local copy, files are only staged here for the upload. What each service backs up, and when, is set under its Settings → Backups.</Help></div>
+          <div className="card-title">Where app backups go <Help>On this server, in storage locations, or both. Without a local copy, files stay here only until every location has them, 14 days at most. What each service backs up, and when, is set on its Backups tab, where it can also have places of its own.</Help></div>
         </div>
       </div>
+      <TargetsEditor value={targets} onChange={setTargets} empty="Copies stay on this server only." />
       <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
-        <StorageField value={storage} onChange={setStorage} />
-        {storage && <label className="field" style={{ width: 150 }}><span>Days kept there</span>
-          <input className="input" type="number" min={1} max={3650} value={keepDays} onChange={(e) => setKeepDays(+e.target.value)} /></label>}
-      </div>
-      <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
-        <label className="check" style={{ height: 38 }} title={!storage ? "Pick a storage location first" : undefined}>
-          <input type="checkbox" checked={local || !storage} disabled={!storage} onChange={(e) => setLocal(e.target.checked)} /> Keep copies on this server
+        <label className="check" style={{ height: 38 }} title={none ? "Pick a storage location first" : undefined}>
+          <input type="checkbox" checked={local || none} disabled={none} onChange={(e) => setLocal(e.target.checked)} /> Keep copies on this server
         </label>
-        {(local || !storage) && <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
+        {(local || none) && <label className="field" style={{ width: 150 }}><span>Runs kept here</span>
           <input className="input" type="number" min={1} max={30} value={keepLocal} onChange={(e) => setKeepLocal(+e.target.value)} /></label>}
         <button type="button" className="btn primary" style={{ flex: "0 0 auto" }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
       </div>
@@ -570,7 +608,7 @@ function RestoreHelp() {
       <summary style={{ cursor: "pointer", fontWeight: 600 }}>Restoring on a new server</summary>
       <div className="muted" style={{ fontSize: 13, display: "flex", flexDirection: "column", gap: 6 }}>
         <div>1. Install Passify with <span className="mono">install.sh</span>, then <span className="mono">sudo systemctl stop passify</span>.</div>
-        <div>2. Download <span className="mono">system/&lt;run&gt;/data.tar.gz.pfyb</span> from the bucket and put the backup key in a file.</div>
+        <div>2. Download <span className="mono">system/&lt;run&gt;/data.tar.gz.pfyb</span> from a storage location and put the backup key in a file.</div>
         <div>3. <span className="mono">sudo /opt/passify/passifyd backup restore-data -key key.txt -force data.tar.gz.pfyb /opt/passify/data</span>, then start Passify.</div>
         <div>4. Storage locations come back with it. Deploy each service, then restore its databases and volumes here with “Restore…”. Any file decrypts with <span className="mono">passifyd backup decrypt</span>.</div>
       </div>

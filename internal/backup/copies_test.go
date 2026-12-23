@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -310,6 +311,15 @@ func TestRestartWhileCopying(t *testing.T) {
 	rs, _ := w.m.Runs(ctx, Apps)
 	if rs[0].State != "partial" || rs[1].State != "failed" || !strings.Contains(rs[1].Error, "restarted") {
 		t.Fatalf("after the restart: %s %s %q", rs[0].State, rs[1].State, rs[1].Error)
+	}
+	told := []string{} // for the alerts
+	w.m.OnFinish = func(r Run) { told = append(told, r.ID+" "+r.State) }
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	w.m.Loop(done)
+	w.m.Loop(done)
+	if !slices.Contains(told, broken.ID+" failed") || len(told) != 2 {
+		t.Fatalf("told %v", told)
 	}
 	eventually(t, "the copy", func() bool {
 		w.m.retryDue(ctx, time.Now().Add(time.Second)) // again: the last round may still be ending
