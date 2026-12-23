@@ -110,6 +110,10 @@ func (c SFTPConfig) Fingerprint() string {
 	return ssh.FingerprintSHA256(k)
 }
 
+// scanAlgorithms puts first the key people see most: ssh and most NAS panels
+// show the Ed25519 fingerprint.
+var scanAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+
 // ScanHostKey asks a server for its key. It never signs in.
 func ScanHostKey(ctx context.Context, host string, port int) (HostKey, error) {
 	c := SFTPConfig{Host: strings.TrimSpace(host), Port: port}
@@ -121,7 +125,7 @@ func ScanHostKey(ctx context.Context, host string, port int) (HostKey, error) {
 	}
 	var got ssh.PublicKey
 	seen := errors.New("seen")
-	conn, err := dialSSH(ctx, c.addr(), &ssh.ClientConfig{User: "passify", HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+	conn, err := dialSSH(ctx, c.addr(), &ssh.ClientConfig{User: "passify", HostKeyAlgorithms: scanAlgorithms, HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 		got = k
 		return seen
 	}})

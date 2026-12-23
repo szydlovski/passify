@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"passify/internal/api"
+	"passify/internal/backup"
 	"passify/internal/engine"
 	"passify/internal/ops"
 	"passify/internal/proxy"
@@ -37,6 +38,7 @@ const (
 type daemon struct {
 	t   *testing.T
 	url string
+	dir string
 	eng *engine.Engine
 	srv *api.Server
 }
@@ -206,10 +208,14 @@ func start(t *testing.T) *daemon {
 	}
 	hub := ops.NewHub()
 	runner := ops.NewRunner(st, hub, log)
-	srv := api.New(st, eng, runner, hub, nil, log, token, "").With(api.Options{Version: "e2e"})
+	backups, err := backup.New(st, eng, dir, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := api.New(st, eng, runner, hub, nil, log, token, "").With(api.Options{Version: "e2e", Backups: backups})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &daemon{t: t, url: ts.URL, eng: eng, srv: srv}
+	return &daemon{t: t, url: ts.URL, dir: dir, eng: eng, srv: srv}
 }
 
 type created struct {

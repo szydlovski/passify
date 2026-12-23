@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -225,4 +226,66 @@ func TestFolderFullAndReadOnly(t *testing.T) {
 	if ents, _ := os.ReadDir(root); len(ents) != 0 {
 		t.Fatalf("wrote below the mount: %v", ents)
 	}
+}
+
+// A share whose server died keeps programs inside the kernel, where nothing
+// can end them. Everything else must go on, and the share must work again
+// once it is back.
+func TestFolderOnDeadShare(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sshfs"); err != nil || os.Geteuid() != 0 {
+		t.Skip("needs root and sshfs")
+	}
+	ctx := context.Background()
+	s := startSSH(t)
+	signer, pemKey := newKey(t)
+	s.set(func() { s.userKey = signer.PublicKey() })
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte(pemKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote, root := t.TempDir(), t.TempDir()
+	sshfs := exec.Command("sshfs", "-f", "-p", strconv.Itoa(s.addr.Port), "-o", "StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,IdentityFile="+key,
+		"backup@127.0.0.1:"+remote, root)
+	if err := sshfs.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sshfs.Process.Signal(syscall.SIGCONT)
+		exec.Command("umount", "-l", root).Run()
+		sshfs.Process.Kill()
+		sshfs.Wait()
+	})
+	for i := 0; sameDisk(root, filepath.Dir(root)); i++ {
+		if i == 50 {
+			t.Skip("can't mount here")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	tg := markedFolder(t, root, false)
+	targetRoundTrip(t, tg, 3<<20)
+
+	sshfs.Process.Signal(syscall.SIGSTOP)
+	tg.stall = time.Second
+	src := localFile(t, 3<<20)
+	start := time.Now()
+	if err := tg.Put(ctx, testFile, src); errCode(err) != codeUnreachable {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("held up for %s", time.Since(start))
+	}
+	time.Sleep(3 * time.Second)
+	stuck.Lock()
+	_, bad := stuck.since[root]
+	stuck.Unlock()
+	t.Logf("helper stuck in the kernel: %v", bad)
+	start = time.Now()
+	if err := tg.Put(ctx, testFile, src); errCode(err) != codeUnreachable || bad && time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+
+	sshfs.Process.Signal(syscall.SIGCONT)
+	tg.stall = 20 * time.Second
+	eventually(t, "the share to work again", func() bool { return tg.Put(ctx, testFile, src) == nil })
 }

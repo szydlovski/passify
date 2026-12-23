@@ -92,7 +92,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT /api/v1/services/demos.production.redis/spec":
 		io.WriteString(w, `{"service":{"id":"svc_1","project":"demos","environment":"production","name":"redis"}}`)
 	case "GET /api/v1/backups":
-		io.WriteString(w, `{"apps":{"services":[{"serviceId":"svc_1","service":"demos.production.redis","kind":"database","policy":null}]}}`)
+		io.WriteString(w, `{"apps":{"running":"20261223-030000","services":[{"serviceId":"svc_1","service":"demos.production.redis","kind":"database","policy":null}]}}`)
+	case "GET /api/v1/storage":
+		io.WriteString(w, `{"locations":[{"id":"st_1","name":"NAS"},{"id":"st_2","name":"Cloud"}]}`)
 	case "GET /api/v1/dns":
 		io.WriteString(w, `{"connections":[],"address":{"ipv4":"1.2.3.4"},"hosts":[{"host":"r.example.dev","serviceId":"svc_1","state":"ok"},{"host":"other.dev","serviceId":"svc_2","state":"conflict"}]}`)
 	default:
@@ -490,5 +492,31 @@ func TestMergePatch(t *testing.T) {
 	b, _ := json.Marshal(got)
 	if string(b) != `{"a":{"c":2,"x":3},"d":[2]}` {
 		t.Fatal(string(b))
+	}
+}
+
+// The backups tool takes storage locations by name, and keeps what a
+// service's policy says about them.
+func TestBackupStorageByName(t *testing.T) {
+	cs, _ := setup(t)
+	if out, bad := call(t, cs, "backups", nil); bad {
+		t.Errorf("while a backup runs: %s", out)
+	}
+	hs := httptest.NewServer(&fakeAPI{})
+	defer hs.Close()
+	tl := &tools{c: &Client{BaseURL: hs.URL, Token: "test-token"}}
+	got, err := tl.backupTargets(t.Context(), []string{"cloud", "NAS"}, map[string]any{"targets": []any{map[string]any{"storage": "st_1", "keepDays": 9}}})
+	b, _ := json.Marshal(got)
+	if err != nil || string(b) != `[{"storage":"st_2"},{"keepDays":9,"storage":"st_1"}]` {
+		t.Errorf("%s %v", b, err)
+	}
+	for in, want := range map[string]string{"default": "null", "local": "[]"} {
+		got, err := tl.backupTargets(t.Context(), []string{in}, nil)
+		if b, _ := json.Marshal(got); err != nil || string(b) != want {
+			t.Errorf("%s: %s %v", in, b, err)
+		}
+	}
+	if _, err := tl.backupTargets(t.Context(), []string{"Tape"}, nil); err == nil || !strings.Contains(err.Error(), "NAS, Cloud") {
+		t.Error(err)
 	}
 }
