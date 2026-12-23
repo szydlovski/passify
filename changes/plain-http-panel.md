@@ -1,5 +1,7 @@
-# Saving and copying work when the panel is opened by its address
+# The panel over plain HTTP
 
-Opened as `http://<server address>:7171`, as right after an install, the panel
-could not deploy, save a service or copy anything: browsers leave
-`crypto.randomUUID` and the clipboard out on plain HTTP. Both now work there.
+**Fixed**
+
+- Deploying, saving a service and copying work when the panel is opened as
+  `http://<server address>:7171`, as right after an install. Browsers leave
+  features out on such addresses that the panel relied on.
