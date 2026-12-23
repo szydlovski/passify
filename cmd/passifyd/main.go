@@ -228,6 +228,7 @@ func run(log *slog.Logger) error {
 		if err := fl.Ensure(ctx); err != nil {
 			log.Warn("mesh: can't bring up WireGuard; services on other servers won't work", "err", err)
 		}
+		eng.HoldRoutes()
 		go fl.Watch(ctx)
 	}
 
@@ -415,6 +416,7 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	go apiSrv.WatchUpgrades(ctx)
 	go apiSrv.WatchLoop(ctx) // servers, sites and certificates
 	// Boot loaded the routes before the API's hook (previews, access logs
 	// for analytics) was in place.

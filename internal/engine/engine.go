@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -91,6 +92,10 @@ type Engine struct {
 	*shared
 }
 
+// HoldRoutes keeps the proxy as it is until Boot knows which containers
+// are live: routes made before that would leave out this server's services.
+func (e *Engine) HoldRoutes() { e.held.Store(true) }
+
 // shared is the state every view of the engine sees.
 type shared struct {
 	main *Engine
@@ -121,6 +126,10 @@ type shared struct {
 
 	fleet Fleet // nil: one server
 
+	held atomic.Bool // see HoldRoutes
+
+	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
+	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
 	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time
 	shipMu     sync.RWMutex // images on their way to a server; the registry cleanup takes it alone
@@ -163,6 +172,7 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}
+	e.held.Store(false)
 	// Measuring volumes is slow; do it once in the background so the
 	// Volumes tab has sizes when someone opens it.
 	go e.volumeSizes(context.Background())
@@ -415,6 +425,9 @@ func (e *Engine) SyncDNS(ctx context.Context) ([]dns.Change, error) {
 }
 
 func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, error) {
+	if e.held.Load() {
+		return nil, nil // Boot syncs them
+	}
 	routesMu.Lock()
 	defer routesMu.Unlock()
 	routes, err := e.Routes(ctx)

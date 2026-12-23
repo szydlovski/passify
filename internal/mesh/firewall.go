@@ -200,11 +200,18 @@ func jumpInPlace() bool {
 	return exec.Command("iptables", "-C", jumpChain(), "-j", FirewallChain).Run() == nil
 }
 
-func applyRules(rules string) error {
+func restoreRules(rules string) error {
 	cmd := exec.Command("iptables-restore", "--noflush")
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func applyRules(rules string) error {
+	if err := restoreRules(rules); err != nil {
+		return err
 	}
 	if jumpInPlace() {
 		return nil

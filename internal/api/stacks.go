@@ -148,7 +148,7 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 		sp, fields, err := stack.Overlay(cur, f.Services[name], source, mapHost)
 		if err == nil {
 			keepSecrets(cur, sp)
-			if err = sharedSwitch(cur, sp); err == nil {
+			if err = s.dataSwitch(ctx, c.cur, sp); err == nil {
 				err = validSpec(sp, name)
 			}
 		}
@@ -822,7 +822,12 @@ func (s *Server) previewExtraServices(ctx context.Context, env store.Environment
 		}
 		sp.AutoDeploy = false
 		keepSecrets(cur, sp)
-		if err := sharedSwitch(cur, sp); err != nil {
+		var has *store.Service
+		if exists {
+			v.Spec = cur
+			has = &v
+		}
+		if err := s.dataSwitch(ctx, has, sp); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if err := validSpec(sp, name); err != nil {
