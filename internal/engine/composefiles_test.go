@@ -322,3 +322,38 @@ func TestClearStackFolderSubmodule(t *testing.T) {
 		t.Errorf("an unchanged checkout stays: %v", err)
 	}
 }
+
+// The script finds a link anywhere on the way to a mounted path.
+func TestLinkScript(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"repo/data/a b/c": "", "-n/f": ""})
+	for link, to := range map[string]string{"repo/data/x": "/etc", "repo/data/gone": "/nowhere", "repo/self": "."} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := strings.Replace(linkScript, "cd /stack", "cd '"+root+"'", 1)
+	for path, linked := range map[string]bool{
+		"repo/data/x": true, "repo/data/x/ssh": true, "repo/data/gone": true, "repo/self/data": true,
+		"repo/data": false, "repo/data/a b/c": false, "repo/data/new/one": false, "-n/f": false, ".": false,
+	} {
+		out, err := exec.Command("sh", "-c", script, "sh", "repo", path).CombinedOutput()
+		if err != nil || (string(out) == path) != linked || !linked && len(out) > 0 {
+			t.Errorf("%s: %q %v", path, out, err)
+		}
+	}
+}
+
+// Docker Compose prints a $ in a path twice.
+func TestComposeCheckDollarPaths(t *testing.T) {
+	needComposeCLI(t)
+	dir := t.TempDir()
+	f := filepath.Join(dir, "docker-compose.yml")
+	writeTree(t, dir, map[string]string{"docker-compose.yml": "services: {a: {image: x, volumes: [\"./a$$b:/x\"]}}\n"})
+	if err := os.Symlink("/etc", filepath.Join(dir, "a$b")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkComposeFile(t.Context(), dir, f, "p", nil); err != nil || !strings.Contains(strings.Join(got, ""), "bind mount "+dir+"/a$b") {
+		t.Errorf("%v %v", got, err)
+	}
+}

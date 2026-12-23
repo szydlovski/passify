@@ -15,9 +15,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 
+	"passify/internal/ops"
 	"passify/internal/store"
 )
 
@@ -83,18 +86,44 @@ func inWritable(writes []string, p string) string {
 
 // writableBinds are the folders and files of the server that a compose file
 // (as composeConfig reads it) mounts writable.
-func writableBinds(config []byte) ([]string, error) {
+func writableBinds(config []byte) ([]string, error) { return composeBinds(config, true) }
+
+// plainConfig is a compose file, as composeConfig reads it, with the names it
+// means: Docker Compose prints every $ twice.
+func plainConfig(config []byte) []byte { return bytes.ReplaceAll(config, []byte("$$"), []byte("$")) }
+
+// composeBinds are the folders and files that a compose file mounts, those of
+// its secrets and configs too; with writable, only what the stack can write to.
+func composeBinds(config []byte, writable bool) ([]string, error) {
 	var doc struct {
 		Services map[string]composeContainer `json:"services"`
 		Jobs     map[string]composeContainer `json:"jobs"`
+		Secrets  map[string]struct {
+			File string `json:"file"`
+		} `json:"secrets"`
+		Configs map[string]struct {
+			File string `json:"file"`
+		} `json:"configs"`
 	}
-	if err := json.Unmarshal(config, &doc); err != nil {
+	if err := json.Unmarshal(plainConfig(config), &doc); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
 	}
 	var out []string
+	if !writable {
+		for _, k := range sortedKeys(doc.Secrets) {
+			if f := doc.Secrets[k].File; f != "" {
+				out = append(out, f)
+			}
+		}
+		for _, k := range sortedKeys(doc.Configs) {
+			if f := doc.Configs[k].File; f != "" {
+				out = append(out, f)
+			}
+		}
+	}
 	add := func(c composeContainer) {
 		for _, v := range c.Volumes {
-			if v.Type == "bind" && !v.ReadOnly && !slices.Contains(out, v.Source) {
+			if v.Type == "bind" && !(writable && v.ReadOnly) && !slices.Contains(out, v.Source) {
 				out = append(out, v.Source)
 			}
 		}
@@ -123,16 +152,107 @@ func (e *Engine) stackWrites(ctx context.Context, s store.Service, running bool)
 	}
 	var out []string
 	for _, c := range list {
-		if running && slices.Contains([]container.ContainerState{container.StateCreated, container.StateExited, container.StateDead}, c.State) {
+		if running && isStopped(c) {
 			continue
 		}
-		for _, m := range c.Mounts {
-			if m.Type == mount.TypeBind && m.RW && (within(root, m.Source) || within(m.Source, root)) && !slices.Contains(out, m.Source) {
-				out = append(out, m.Source)
+		for _, w := range writesIn(root, c) {
+			if !slices.Contains(out, w) {
+				out = append(out, w)
 			}
 		}
 	}
 	return out, nil
+}
+
+func isStopped(c container.Summary) bool {
+	return slices.Contains([]container.ContainerState{container.StateCreated, container.StateExited, container.StateDead}, c.State)
+}
+
+// writesIn are the writable mounts of a container in root, or around it.
+func writesIn(root string, c container.Summary) []string {
+	var out []string
+	for _, m := range c.Mounts {
+		if m.Type == mount.TypeBind && m.RW && (within(root, m.Source) || within(m.Source, root)) {
+			out = append(out, m.Source)
+		}
+	}
+	return out
+}
+
+// dropOldWriters removes the stopped containers of services that the stack's
+// file doesn't have (any more, or in a profile that is off) and that can write
+// to the stack's folder. Docker Compose leaves them, and a later start would
+// bring them back next to a stack that was checked without them.
+func (e *Engine) dropOldWriters(ctx context.Context, rep *ops.Reporter, s store.Service, services []string) error {
+	list, err := e.stackContainers(ctx, s)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.Abs(e.composeRoot(s))
+	if err != nil {
+		return err
+	}
+	for _, c := range list {
+		name := c.Labels[composeServiceLabel]
+		if slices.Contains(services, name) || !isStopped(c) || len(writesIn(root, c)) == 0 {
+			continue
+		}
+		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("remove the stopped container of %s: %w", name, err)
+		}
+		rep.Logf("removed the stopped container of %s, which isn't part of the stack now; its data stays", name)
+	}
+	return nil
+}
+
+// linkScript prints the first of its arguments, paths below /stack, that
+// leads through a link.
+const linkScript = `cd /stack || exit 1
+for f; do
+	p=.
+	rest=$f/
+	while [ -n "$rest" ]; do
+		p=$p/${rest%%/*}
+		rest=${rest#*/}
+		if [ -L "$p" ]; then printf %s "$f"; exit 0; fi
+	done
+done`
+
+// checkLinks refuses a stack on this other server when something it mounts
+// leads through a link there. The check of the compose file sees only the
+// main server's copy, and links aren't copied: one there is the stack's work,
+// and Docker would follow it to anywhere on that server.
+func (x *Engine) checkLinks(ctx context.Context, s store.Service, config []byte) error {
+	binds, err := composeBinds(config, false)
+	if err != nil || len(binds) == 0 {
+		return err
+	}
+	root, err := filepath.Abs(x.composeRoot(s))
+	if err != nil {
+		return err
+	}
+	args := []string{"run", "--rm", "--network", "none", "-v", root + ":/stack:ro", volumeHelperImage, "sh", "-c", linkScript, "sh"}
+	for _, b := range binds {
+		rel, err := filepath.Rel(root, b)
+		if err != nil || !within(root, b) {
+			return fmt.Errorf("the bind mount %s leads through a link: mount the folder it stands for", b)
+		}
+		args = append(args, filepath.ToSlash(rel))
+	}
+	if ctx, err = x.withCLI(ctx); err != nil {
+		return err
+	}
+	if err := x.volumeHelper(ctx); err != nil {
+		return err
+	}
+	var out strings.Builder
+	if err := runDocker(ctx, nil, &out, args...); err != nil {
+		return fmt.Errorf("check the stack's folder on %s: %w", x.serverName(ctx), err)
+	}
+	if out.Len() > 0 {
+		return fmt.Errorf("the stack mounts %s, which leads through a link in its folder on %s: mount the folder it stands for, or allow host access on the service's Compose tab if you trust everyone who can change the file", filepath.Join(root, out.String()), x.serverName(ctx))
+	}
+	return nil
 }
 
 // checkRunning refuses a deploy while the stack that runs, from an older
