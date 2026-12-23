@@ -37,6 +37,7 @@ var cases = []kase{
 	{"shared-bucket", "kill while shared buckets are made, deleted, stopped and started", 1, []string{appImage, "dxflrs/garage:v2.6.0", "alpine:3"}, killBucket},
 	{"update", "kill while Passify replaces its own binary and starts the new one", 1, []string{appImage}, killUpdate},
 	{"compose-move", "kill while a database moves out of a compose stack", 1, []string{appImage, dbImage, "alpine:3"}, killConvert},
+	{"move", "kill, and cut the link, while a database and an app move to another server with their data", 2, []string{appImage, dbImage, "alpine:3"}, killMove},
 	{"second-server", "lose the second server for a while (--lost) during deploys to it", 2, []string{appImage}, lostServer},
 	{"docker", "make Docker hang for half a minute, and cut the power during deploys", 1, []string{appImage, dbImage}, dockerGone},
 	{"disk", "fill the disk Passify's data is on", 1, []string{appImage}, diskFull},
