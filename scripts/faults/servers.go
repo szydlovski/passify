@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// lostServer takes the second server away for a minute while a service is
+// lostServer takes the second server away for a while (--lost) while a service is
 // deployed to it: the link cut, the server frozen, its agent killed. The main server's services never notice.
 func lostServer(l *lab) error {
 	if err := l.project(); err != nil {
@@ -40,6 +40,9 @@ func lostServer(l *lab) error {
 		{"the link to it is cut", fleet("cut", "all"), fleet("heal")},
 		{"it hangs", fleet("freeze", "node2"), fleet("thaw", "node2")},
 		{"its agent is killed", l.killAgent, nil},
+	}
+	if l.lost > 5*time.Minute { // the short ones have had their turn
+		faults = faults[:1]
 	}
 	for _, f := range faults {
 		for _, delay := range []time.Duration{0, 1500 * time.Millisecond} {
@@ -92,10 +95,10 @@ func lostServer(l *lab) error {
 	return nil
 }
 
-// meanwhile: with the second server gone for a minute, everything about the
+// meanwhile: with the second server gone, everything about the
 // main server works, at once.
 func (l *lab) meanwhile(when, near string) {
-	end := time.Now().Add(time.Minute)
+	end := time.Now().Add(l.lost)
 	slowest, at := time.Duration(0), ""
 	for time.Now().Before(end) {
 		for _, path := range []string{"/services", "/projects/faults", "/services/" + near, "/servers"} {
