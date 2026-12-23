@@ -667,6 +667,26 @@ func TestMainExitCodes(t *testing.T) {
 
 func itoaCLI(i int) string { b, _ := json.Marshal(i); return string(b) }
 
+func TestDatabases(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("POST /services/acme.production.db/database/upgrade", f.op("op_u", "upgrade database", "acme.production.db", "succeeded", ""))
+	mustCLI(t, "db", "upgrade", "acme.production.db", "18")
+	if got := f.body("POST /services/acme.production.db/database/upgrade"); got["version"] != "18" {
+		t.Errorf("upgrade body %v", got)
+	}
+	f.on("GET /services/acme.production.db/kept", `[
+		{"id": "k1", "label": "Postgres 16", "since": "2026-01-01T10:00:00Z", "until": "2026-01-08T10:00:00Z"},
+		{"id": "k2", "label": "Postgres 17", "since": "2026-01-03T10:00:00Z", "until": "2026-01-10T10:00:00Z"}]`)
+	if out := mustCLI(t, "db", "old", "acme.production.db"); !strings.Contains(out, "Postgres 16") || !strings.Contains(out, "k2") {
+		t.Errorf("old copies: %s", out)
+	}
+	f.on("POST /services/acme.production.db/kept/k2/restore", f.op("op_b", "go back to Postgres 17", "acme.production.db", "succeeded", ""))
+	if _, _, err := cli("db", "back", "acme.production.db"); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("going back without --yes: %v", err)
+	}
+	mustCLI(t, "db", "back", "acme.production.db", "--yes")
+}
+
 func TestDomainPasswordAndUptime(t *testing.T) {
 	f := newFakeAPI(t)
 	f.on("PUT /services/acme.production.web/access", `{"passwordSet":true,"warnings":["no domain of web asks for it"]}`)
@@ -700,4 +720,17 @@ func TestDomainPasswordAndUptime(t *testing.T) {
 	if !f.saw("GET /services/acme.production.web/uptime?range=7d") {
 		t.Error("the range isn't sent")
 	}
+}
+
+func TestMoveDatabase(t *testing.T) {
+	f := newFakeAPI(t)
+	const path = "POST /services/acme.production.shop/databases/db/move"
+	f.on(path, `{"service":"db","name":"shop-db","engine":"postgres","version":"16","host":"shop-db","inline":true,"edit":{"file":"services: {}","changes":["service db is taken out"],"check":["service web: command"]}}`)
+	out, _, err := cli("db", "move", "acme.production.shop", "db")
+	if err == nil || !strings.Contains(err.Error(), "--yes") || f.body(path)["plan"] != true {
+		t.Errorf("%v %v", err, f.body(path))
+	}
+	contains(t, "plan", out, "shop-db", "service db is taken out", "check by hand: service web: command")
+	f.on("DELETE /services/acme.production.shop/databases/db/move", f.op("op_c", "cancel moving db", "acme.production.shop", "succeeded", ""))
+	mustCLI(t, "db", "move", "acme.production.shop", "db", "--cancel")
 }

@@ -1,11 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { part, useUnsaved } from "../../part";
 import { Link, NavLink, useNavigate, useParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
 import { ObserveTab, routed } from "../../observe";
 import { FromRepoNotice, useFileLock } from "../../stack";
 import { ServiceBackups, useBackups } from "../../serviceBackups";
-import { api, ApiError, type Service, type Spec } from "../../api";
-import { ActionButton, Crumbs, describeError, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick } from "../../ui";
+import { api, type Service, type Spec } from "../../api";
+import { ActionButton, Crumbs, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick, useActiveInView } from "../../ui";
 import { CronTab } from "../../serviceExtras";
 import { versionOf } from "../project";
 import { type Draft, toDraft, fromDraft, stable, type Edit } from "./draft";
@@ -19,12 +19,16 @@ import { DomainsTab } from "./domains";
 import { AccessCard } from "../../domainOptions";
 import { VariablesTab } from "./variables";
 import { DatabasesTab } from "./databases";
+import { DatabaseUpgrade } from "./upgrade";
 import { VolumesTab } from "./volumes";
 import { ComposeTab } from "./compose";
+import { StackDatabaseMoves } from "./moveDatabase";
 import { SettingsTab } from "./general";
+import { useServiceData } from "../../queries";
+import { isGone, SkelCard, SkelPage, SkelRows, Waiting } from "../../loading";
 
 // xterm.js is large; load it only when a terminal is opened.
-const TerminalTab = lazy(() => import("../../terminal").then((m) => ({ default: m.TerminalTab })));
+const TerminalTab = part(() => import("../../terminal"), "TerminalTab", <SkelCard lines={6} />);
 
 // The page keeps what people use daily as tabs; everything set once lives
 // under Settings, one section per former tab. Old tab URLs (domains, cron,
@@ -36,19 +40,31 @@ const OBSERVE_KEYS = ["observe", "traffic", "metrics"];
 export function ServicePage() {
   useTick();
   const { project = "", env = "", service = "", tab = "overview" } = useParams();
-  const id = `${project}.${env}.${service}`;
-  const q = useQuery({ queryKey: ["service", id], queryFn: () => api.service(id) });
+  const q = useServiceData(project, env, service);
 
-  if (q.error) {
-    const gone = q.error instanceof ApiError && q.error.status === 404;
+  if (isGone(q.error)) {
     return (
-      <Empty title={gone ? "Service not found" : "Could not load the service"} action={<Link to={`/p/${project}/${env}`}>Back to {project}</Link>}>
-        {gone ? `There is no ${service} in ${project} / ${env}.` : describeError(q.error).title}
+      <Empty title="Service not found" action={<Link to={`/p/${project}/${env}`}>Back to {project}</Link>}>
+        There is no {service} in {project} / {env}.
       </Empty>
     );
   }
-  if (!q.data?.spec) return null;
-  return <ServiceView s={q.data} tab={tab} />;
+  if (!q.data?.spec) {
+    return (
+      <>
+        <div className="topbar">
+          <Crumbs items={[
+            { label: "Projects", to: "/projects" }, { label: project, to: `/p/${project}` },
+            { label: env, to: `/p/${project}/${env}` }, { label: service },
+          ]} />
+        </div>
+        <div className="page-head"><h1>{service}</h1></div>
+        {q.error ? <Waiting q={q} what="this service" /> : <SkelPage tabs={6}><SkelCard lines={2} /><SkelRows rows={3} /></SkelPage>}
+      </>
+    );
+  }
+  // Keyed by service: moving to another one never carries a draft over.
+  return <ServiceView key={q.data.id} s={q.data} tab={tab} />;
 }
 
 function ServiceView({ s, tab }: { s: Service; tab: string }) {
@@ -62,20 +78,25 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(current));
   const [reviewing, setReviewing] = useState(false);
   const baseRev = useRef(s.revision);
+  // What the draft started from: edits are what differs from it, so a change
+  // made elsewhere meanwhile doesn't look like one made here.
+  const baseSpec = useRef(current);
   const saved = useMemo(() => stable(fromDraft(toDraft(current))), [current]);
-  const dirty = stable(fromDraft(draft)) !== saved;
+  const now = stable(fromDraft(draft));
+  const edited = now !== stable(fromDraft(toDraft(baseSpec.current)));
+  const dirty = edited && now !== saved;
+
+  const rebase = (svc: Service) => { setDraft(toDraft(svc.spec!)); baseRev.current = svc.revision; baseSpec.current = svc.spec!; };
 
   // A new revision (saved here, by an agent, or a rollback) replaces the
   // draft unless there are unsaved edits.
   useEffect(() => {
-    if (s.revision !== baseRev.current && !dirty) {
-      setDraft(toDraft(current));
-      baseRev.current = s.revision;
-    }
+    if (s.revision > baseRev.current && !dirty) rebase(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.revision]);
+  }, [s.revision, dirty]);
+  useUnsaved(dirty);
 
-  const reset = () => { setDraft(toDraft(current)); baseRev.current = s.revision; };
+  const reset = () => rebase(s);
   // An environment managed by its passify.json changes in the file: the
   // settings show read-only (the server refuses edits anyway).
   const lock = useFileLock(s);
@@ -85,10 +106,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
-  const shared = !!s.spec?.database?.shared;
+  const shared = !!s.spec?.database?.shared || !!s.spec?.bucket?.shared;
   const sections: [string, string, boolean][] = [
     ["general", "General", true],
-    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", !shared],
+    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : shared ? "Domains" : "Domains & ports", !shared || s.kind === "bucket"],
     ["cron", "Cron jobs", s.kind === "app"],
     ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", s.kind !== "static" && !shared],
@@ -100,7 +121,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const section = tab === "settings" ? "general" : tab;
   const changed = (t: string) => {
     if (!dirty) return false;
-    const a = fromDraft(draft), b = current;
+    const a = fromDraft(draft), b = baseSpec.current;
     switch (t) {
       case "domains": return stable([a.domains, a.ports]) !== stable([b.domains, b.ports]);
       case "cron": return stable(a.cron) !== stable(b.cron);
@@ -126,6 +147,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
     ["settings", "Settings", true],
   ];
   const activeTab = SETTINGS_KEYS.includes(tab) ? "settings" : OBSERVE_KEYS.includes(tab) ? "observe" : tab;
+  const strip = useActiveInView(activeTab);
   const toOps = (op: { id: string }) => nav(`${base}/deployments?op=${op.id}`);
   const deployed = s.deployedRevision > 0;
 
@@ -183,7 +205,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         </div>
       )}
 
-      <nav className="tabs" aria-label="Service sections">
+      <nav ref={strip} className="tabs" aria-label="Service sections">
         {tabs.filter(([, , show]) => show).map(([k, label]) => (
           <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (activeTab === k ? "active" : "")}>
             {label}{(k === "variables" ? changed("variables") : k === "settings" && settingsChanged) && <span className="tab-dot" title="Unsaved changes" />}
@@ -197,7 +219,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}
         {activeTab === "observe" && <ObserveTab s={s} />}
-        {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
+        {tab === "terminal" && <TerminalTab s={s} />}
         {tab === "variables" && <fieldset className="lock-set" disabled={locked}><VariablesTab s={s} e={edit} /></fieldset>}
         {activeTab === "settings" && (
           <div className="section-layout svc-settings">
@@ -216,6 +238,8 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 {section === "databases" && <DatabasesTab s={s} e={edit} />}
                 {section === "compose" && <ComposeTab s={s} e={edit} />}
               </fieldset>
+              {section === "databases" && <DatabaseUpgrade s={s} />}
+              {section === "compose" && <StackDatabaseMoves s={s} />}
               {section === "domains" && <AccessCard s={s} domains={draft.domains} />}
               {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
               <fieldset className="lock-set" disabled={readOnly}>
@@ -230,7 +254,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       {dirty && (
         <div className="save-bar" role="region" aria-label="Unsaved changes">
           <span><span className="tab-dot" /> Unsaved changes{" "}
-            <span className="muted">· {[...(changed("variables") ? ["Variables"] : []), ...shown.filter(([k]) => changed(k)).map(([, l]) => l)].join(", ")}</span>
+            <span className="muted">· {s.revision > baseRev.current && "this service was changed elsewhere meanwhile · "}{[...(changed("variables") ? ["Variables"] : []), ...shown.filter(([k]) => changed(k)).map(([, l]) => l)].join(", ")}</span>
           </span>
           <span style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn sm" onClick={reset}>Discard</button>
@@ -240,7 +264,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       )}
       {reviewing && (
         <ReviewDialog s={s} spec={fromDraft(draft)} baseRev={baseRev.current} onClose={() => setReviewing(false)}
-          onSaved={(svc) => { baseRev.current = svc.revision; setDraft(toDraft(svc.spec!)); setReviewing(false); }} />
+          onSaved={(svc) => { rebase(svc); setReviewing(false); }} />
       )}
     </>
   );

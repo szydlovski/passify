@@ -20,11 +20,14 @@ import (
 
 // Route sends Host (+ path prefixes) to Upstream ("container:port").
 type Route struct {
-	Host      string   `json:"host"`
-	Paths     []string `json:"paths,omitempty"`
-	Upstream  string   `json:"upstream"`
-	TLS       bool     `json:"tls"`
-	ServiceID string   `json:"serviceId"`
+	Host     string   `json:"host"`
+	Paths    []string `json:"paths,omitempty"`
+	Upstream string   `json:"upstream"`
+	// UpstreamHost is the host name the upstream is asked for, when it isn't
+	// the visitor's (a shared bucket's files).
+	UpstreamHost string `json:"upstreamHost,omitempty"`
+	TLS          bool   `json:"tls"`
+	ServiceID    string `json:"serviceId"`
 	// Stopped routes answer 503 instead of proxying, so a stopped service
 	// says so instead of looking like a broken one.
 	Stopped bool `json:"stopped,omitempty"`
@@ -196,8 +199,15 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			m["path"] = ps
 		}
 		handler := map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]any{"dial": r.Upstream}}}
+		set := map[string]any{}
 		if r.Edge {
-			handler["headers"] = map[string]any{"request": map[string]any{"set": map[string]any{"X-Forwarded-Proto": []string{"https"}}}}
+			set["X-Forwarded-Proto"] = []string{"https"}
+		}
+		if r.UpstreamHost != "" {
+			set["Host"] = []string{r.UpstreamHost}
+		}
+		if len(set) > 0 {
+			handler["headers"] = map[string]any{"request": map[string]any{"set": set}}
 		}
 		switch {
 		case r.Guard != nil && len(r.Before) == 0:

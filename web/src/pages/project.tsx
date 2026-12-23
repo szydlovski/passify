@@ -6,7 +6,7 @@ import { PreviewPill, ProjectPreviews } from "../previews";
 import { NewServiceDialog } from "../newService";
 import {
   ActionButton, ago, Crumbs, describeError, Dialog, Empty, Help, Icon, kindBadge, Menu,
-  sourceLine, StatusDot, useConfirm, useReadOnly, useTick, useToast, useWho,
+  sourceLine, StatusDot, useConfirm, useActiveInView, useReadOnly, useTick, useToast, useWho,
 } from "../ui";
 import { OpsTable } from "./deployments";
 import { ChangeList } from "../changes";
@@ -14,6 +14,8 @@ import { NeededInputs, ProjectVariables } from "../variables";
 import { ProjectBackups } from "../serviceBackups";
 import { fileLock, fileWhere, ManagedBadge, StackBar, TemplateDialog } from "../stack";
 import { ProjectObserve } from "../observe";
+import { useProject } from "../queries";
+import { isGone, SkelPage, SkelRows, Waiting } from "../loading";
 
 export function versionOf(s: Service): string {
   if (s.kind === "compose") return s.deployedRevision ? `r${s.deployedRevision}` : "—";
@@ -55,17 +57,29 @@ export function ProjectPage() {
   const [creating, setCreating] = useState(false);
   const [addingEnv, setAddingEnv] = useState(false);
   const [fromTemplate, setFromTemplate] = useState(false);
-  const data = useQuery({ queryKey: ["project", project], queryFn: () => api.project(project) });
+  const data = useProject(project);
   const ops = useQuery({ queryKey: ["ops", "project", project], queryFn: () => api.operations({ project, limit: 100 }), enabled: tab === "activity" && feed === "deploys" });
   const activity = useQuery({ queryKey: ["activity", project], queryFn: () => api.activity(project), enabled: tab === "activity" && feed === "changes" });
   const removeEnv = useDeleteEnvironment();
   const removeProject = useDeleteProject();
   const who = useWho();
   const readOnly = useReadOnly();
+  const strip = useActiveInView(data.data ? tab : "");
 
-  if (data.error) return <Empty title="Project not found" action={<Link to="/projects">Back to projects</Link>} />;
-  if (!data.data) return null;
+  if (isGone(data.error)) return <Empty title="Project not found" action={<Link to="/projects">Back to projects</Link>} />;
+  if (!data.data) {
+    return (
+      <>
+        <div className="topbar"><Crumbs items={[{ label: "Projects", to: "/projects" }, { label: project }]} /></div>
+        <div className="page-head"><h1>{project}</h1></div>
+        {data.error ? <Waiting q={data} what="this project" /> : <SkelPage tabs={5} />}
+      </>
+    );
+  }
   const p = data.data.project;
+  if (env && !p.environments.some((e) => e.name === env)) {
+    return <Empty title="Environment not found" action={<Link to={`/p/${p.name}`}>Back to {p.name}</Link>}>There is no {env} in {p.name}.</Empty>;
+  }
   const envName = env ?? p.environments[0]?.name ?? "production";
   const all = data.data.services.filter((s) => s.environment === envName);
   const services = all.filter((s) => !q || (s.name + " " + sourceLine(s)).toLowerCase().includes(q.toLowerCase()));
@@ -133,7 +147,7 @@ export function ProjectPage() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
+      <nav ref={strip} className="tabs" aria-label="Project sections" style={{ marginBottom: 20 }}>
         {[["services", "Services"], ["variables", "Variables"], ["activity", "Activity"], ["observe", "Observe"],
           ...(previewCount || tab === "previews" ? [["previews", `Previews (${previewCount})`]] : []), ["settings", "Settings"]].map(([t, label]) => (
           <a key={t} href={`/p/${p.name}/${envName}${tabTo(t)}`} className={tab === t ? "active" : ""}
@@ -228,10 +242,10 @@ export function ProjectPage() {
             <button type="button" role="tab" aria-selected={feed === "deploys"} className={feed === "deploys" ? "on" : ""} onClick={() => setFeed("deploys")}>Deploys</button>
             <button type="button" role="tab" aria-selected={feed === "changes"} className={feed === "changes" ? "on" : ""} onClick={() => setFeed("changes")}>Setting changes</button>
           </div>
-          {feed === "deploys" && (ops.data && envOps.length === 0
+          {feed === "deploys" && (!ops.data ? <Waiting q={ops} what="the deploys" skel={<SkelRows />} /> : envOps.length === 0
             ? <Empty title={`Nothing deployed in ${envName} yet`}>Deploys, restarts, stops and rollbacks show up here.</Empty>
             : <OpsTable ops={envOps} inProject />)}
-          {feed === "changes" && (activity.data && envActivity.length === 0
+          {feed === "changes" && (!activity.data ? <Waiting q={activity} what="the changes" skel={<SkelRows />} /> : envActivity.length === 0
             ? <Empty title="No changes yet">Saved changes to settings and variables show up here.</Empty>
             : (
               <div className="card" style={{ padding: 0 }}>

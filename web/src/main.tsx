@@ -6,25 +6,41 @@ import "./styles.css";
 import { Shell } from "./shell";
 import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
-import { registerServiceWorker } from "./notifications";
+import { registerServiceWorker } from "./serviceWorker";
 import { UpdatingScreen } from "./updating";
-import { setUnauthorizedHandler, type Session } from "./api";
+import { ApiError, setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
-import { ProjectPage } from "./pages/project";
-import { ServicePage } from "./pages/service";
-import { Deployments } from "./pages/deployments";
-import { Backups } from "./pages/backups";
 import { Later } from "./pages/later";
-import { UpdatePage } from "./pages/update";
-import { ServerPage } from "./pages/server";
-import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
-import { Consent } from "./pages/consent";
-import { DropPage } from "./pages/drop";
+import { SkelPage } from "./loading";
+import { loadPartsWhenIdle, part, reloadOnMissingPart } from "./part";
+import { trackVisibleArea } from "./viewport";
+
+// The first page needs little of the panel; each of these is a file of its
+// own, fetched ahead once the browser has nothing else to do.
+const ProjectPage = part(() => import("./pages/project"), "ProjectPage", <SkelPage tabs={4} />);
+const ServicePage = part(() => import("./pages/service"), "ServicePage", <SkelPage tabs={6} />);
+const Deployments = part(() => import("./pages/deployments"), "Deployments");
+const Backups = part(() => import("./pages/backups"), "Backups");
+const DropPage = part(() => import("./pages/drop"), "DropPage");
+const ServerPage = part(() => import("./pages/server"), "ServerPage");
+const UpdatePage = part(() => import("./pages/update"), "UpdatePage");
+const VersionsPage = part(() => import("./pages/update"), "VersionsPage");
+const Settings = part(() => import("./pages/settings"), "Settings", <SkelPage tabs={6} />);
+const GitHubCallback = part(() => import("./pages/settings"), "GitHubCallback");
+const Consent = part(() => import("./pages/consent"), "Consent");
 
 const qc = new QueryClient({
-  defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
+  defaultOptions: { queries: {
+    staleTime: 5_000, refetchOnWindowFocus: true,
+    // One more try when the server broke or didn't answer in time to matter;
+    // a refusal (not found, not allowed) won't change by asking again.
+    retry: (n: number, e: Error) => n < 1 && !(e instanceof ApiError && ((e.status >= 400 && e.status < 500) || e.code === "timeout")),
+    // The server may be on this machine or network, so ask it even when the
+    // browser thinks it is offline.
+    networkMode: "always",
+  }, mutations: { networkMode: "always" } },
 });
 
 setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: Session | undefined) => ({
@@ -65,6 +81,7 @@ const router = createBrowserRouter([
       { path: "/databases", element: <Moved to="/projects" /> },
       { path: "/servers/:id", element: <ServerPage /> },
       { path: "/update", element: <UpdatePage /> },
+      { path: "/update/versions", element: <VersionsPage /> },
       { path: "/settings", element: <Settings /> },
       { path: "/settings/:section", element: <Settings /> },
       { path: "/settings/github/callback", element: <GitHubCallback /> },
@@ -74,6 +91,10 @@ const router = createBrowserRouter([
 ]);
 
 registerServiceWorker();
+
+reloadOnMissingPart();
+loadPartsWhenIdle();
+trackVisibleArea();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

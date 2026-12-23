@@ -3,17 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AlertChannel, type AlertResult, type Alerts, type AlertTest, type EmailSettings, type PushDevice } from "./api";
 import { ChatFields, type Chat } from "./chatChannels";
 import { ago, describeError, Icon, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 // Notifications: this panel is a PWA, and each browser that turns them on
 // gets alerts as Web Push notifications (phones too, once Passify is added
 // to the home screen). Email (SMTP or Resend) and a webhook are the others.
-
-// registerServiceWorker runs once at startup. The worker only shows
-// notifications; it caches nothing.
-export function registerServiceWorker() {
-  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
 
 type PushState =
   | { kind: "loading" }
@@ -52,7 +46,7 @@ async function currentPush(): Promise<PushState> {
 
 export function NotificationsSection() {
   const q = useQuery({ queryKey: ["alerts"], queryFn: api.alerts });
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the alert settings" />;
   return (
     <>
       <DevicesCard a={q.data} />
@@ -310,7 +304,7 @@ function ChannelsCard({ a }: { a: Alerts }) {
   return (
     <div className="card card-pad">
       <div className="card-head">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="card-title">Other Channels and What Raises an Alert</div>
           <div className="muted" style={{ fontSize: 13 }}>Email goes through your SMTP server or Resend. The webhook gets a JSON POST. Everything set up here gets every alert.</div>
         </div>

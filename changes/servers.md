@@ -20,6 +20,18 @@
   by the daily image cleanup and by **Clean up images**. The running image and
   the two newest per service stay, so a rollback still works.
 
+**Fixed**
+
+- A service on one server can call a service on another by name on port 80 or
+  443. Before, the call ended at the other server's own proxy.
+- Apps no longer answer 404 for a moment after Passify restarts, when another
+  server connected before Passify had found the running containers.
+- Live CPU and memory of a service on a server that was just cut off answer
+  within 4 seconds.
+
+- A stopped service can be started again after Passify restarts or updates.
+  Before, it showed as missing and had to be deployed.
+
 **Decisions**
 
 - The registry that holds those copies is stopped for the few seconds of its

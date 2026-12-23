@@ -165,7 +165,7 @@ func (s *Server) autoUpdateTick(ctx context.Context, now time.Time) {
 		decide("current", rel.Latest, s.version+" is the latest release")
 		return
 	}
-	if (s.runner != nil && s.runner.Running() > 0) || (s.backups != nil && (s.backups.Running(backup.System) != "" || s.backups.Running(backup.Apps) != "" || s.backups.Drilling() != "")) {
+	if (s.runner != nil && s.runner.Running() > 0) || (s.backups != nil && s.backups.Busy()) {
 		return // busy: try again at the next tick
 	}
 	if s.backups != nil {

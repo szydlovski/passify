@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { Crumbs, describeError, Dialog, Empty, useToast } from "../ui";
 import { TemplateDialog } from "../stack";
+import { Skel, SkelCards, Waiting } from "../loading";
 
 export function Projects() {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
@@ -26,6 +27,7 @@ export function Projects() {
           A project groups the services of one product, with an environment for each stage.
         </Empty>
       )}
+      {!projects.data && <Waiting q={projects} what="the projects" skel={<SkelCards />} />}
       <div className="grid-cards">
         {(projects.data ?? []).map((p) => {
           const svcs = (services.data ?? []).filter((s) => s.projectId === p.id);
@@ -38,10 +40,11 @@ export function Projects() {
                 <span style={{ fontWeight: 600, fontSize: 16, color: "var(--text-strong)" }}>{p.name}</span>
                 {busy ? <span className="pill info"><span className="spinner" style={{ width: 9, height: 9 }} /> Deploying</span>
                   : broken ? <span className="pill bad">{broken} down</span>
+                  : !services.data ? <Skel w={64} h={18} />
                   : svcs.length ? <span className="pill ok">{running}/{svcs.length} running</span> : <span className="pill idle">Empty</span>}
               </div>
               <div className="muted" style={{ fontSize: 13 }}>
-                {svcs.length} service{svcs.length === 1 ? "" : "s"} · {p.environments.map((e) => e.name).join(", ")}
+                {services.data && <>{svcs.length} service{svcs.length === 1 ? "" : "s"} · </>}{p.environments.map((e) => e.name).join(", ")}
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {svcs.slice(0, 6).map((s) => <span key={s.id} className="mono" style={{ fontSize: 11, padding: "2px 7px", borderRadius: 6, background: "var(--surface-3)", color: "var(--text-3)" }}>{s.name}</span>)}
@@ -86,7 +89,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       </>}>
       <label className="field">
         <span>Name</span>
-        <input className="input" autoFocus value={name} placeholder="pipeville-suite"
+        <input className="input" autoFocus value={name} placeholder="my-app"
           onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
           onKeyDown={(e) => e.key === "Enter" && submit()} />
         <small>It starts with a production environment. You can add more later.</small>

@@ -4,6 +4,7 @@ import { api, type OIDCInfo, type PanelSession } from "../../api";
 import { ago as agoTime, describeError, useConfirm, useToast } from "../../ui";
 import { ago } from "./github";
 import { CopyField } from "./copyField";
+import { Waiting } from "../../loading";
 
 // SignInCard connects any OpenID Connect provider as a way to sign in to
 // the panel. The API token keeps working, so the panel stays reachable
@@ -11,7 +12,7 @@ import { CopyField } from "./copyField";
 export function SignInCard() {
   const q = useQuery({ queryKey: ["oidc"], queryFn: api.oidc });
   const [editing, setEditing] = useState(false);
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the sign-in settings" />;
   const d = q.data;
   return (
     <div className="card card-pad">
@@ -156,7 +157,7 @@ export function ReadOnlyTokenCard() {
   const toast = useToast();
   const ask = useConfirm();
   const [shown, setShown] = useState<string | null>(null);
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the read-only token" />;
   const d = q.data;
   const make = async () => {
     const run = async () => {
@@ -219,7 +220,7 @@ export function SessionsCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const ask = useConfirm();
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the sessions" />;
   const others = q.data.filter((x) => !x.current);
   const revoke = async (x: PanelSession) => {
     await api.revokeSession(x.id).catch((e) => toast({ title: describeError(e).title, bad: true }));
@@ -266,7 +267,7 @@ export function SessionsCard() {
           </tbody>
         </table>
       </div>
-      <div style={{ display: "flex", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button type="button" className="btn" disabled={others.length === 0} onClick={() => everywhere(true)}>Sign out other browsers…</button>
         <button type="button" className="btn danger" onClick={() => everywhere(false)}>Sign out everywhere…</button>
       </div>

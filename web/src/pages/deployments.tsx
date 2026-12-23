@@ -4,6 +4,7 @@ import { api } from "../api";
 import { ago, Crumbs, duration, Empty, OpState, opTitle, useTick, useWho } from "../ui";
 import type { ReactNode } from "react";
 import type { Operation } from "../api";
+import { SkelRows, Waiting } from "../loading";
 
 const PAGE = 25;
 
@@ -47,7 +48,7 @@ export function Deployments() {
           </div>
         </div>
       </div>
-      {ops.data?.length === 0 && page === 1 ? (
+      {!ops.data ? <Waiting q={ops} what="the activity" skel={<SkelRows rows={8} />} /> : ops.data.length === 0 && page === 1 ? (
         <Empty title={filtered ? "Nothing matches" : "No operations yet"}>
           {filtered ? "No operations match these filters." : "Every deploy, restart, stop and rollback shows up here, whoever started it."}
         </Empty>

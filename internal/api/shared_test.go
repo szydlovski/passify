@@ -79,3 +79,55 @@ func TestSharedDatabaseSpec(t *testing.T) {
 		t.Fatalf("exported %s", raw)
 	}
 }
+
+func TestSharedBucketSpec(t *testing.T) {
+	s, _ := varsServer(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng, err := engine.New(engine.Config{DataDir: t.TempDir()}, s.st, nil, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.eng, s.runner = eng, ops.NewRunner(s.st, s.hub, log)
+	ctx := context.Background()
+	create := func(name, bucket, more string) int {
+		code, _ := call(t, s, func(s *Server) handler { return s.createService }, "POST", "/",
+			`{"project":"shop","name":"`+name+`","spec":{"kind":"bucket","bucket":`+bucket+more+`}}`, nil)
+		return code
+	}
+	if code := create("files", `{"shared":true,"name":"mine","quota":2}`, ""); code != 201 {
+		t.Fatalf("create: %d", code)
+	}
+	if code := create("own", `{"name":"mine"}`, ""); code != 201 {
+		t.Fatalf("create a dedicated one: %d", code)
+	}
+	v, _ := s.loadService(ctx, "shop.production.files")
+	was := *v.Spec.Bucket
+	if !strings.HasPrefix(was.Name, "files-") || len(was.AccessKey) != 26 || len(was.SecretKey) != 64 || len(v.Spec.Volumes) != 0 || v.Spec.Stateful() {
+		t.Fatalf("made %+v", v.Spec)
+	}
+	put := func(id, bucket string) int {
+		code, _ := call(t, s, func(s *Server) handler { return s.putSpec }, "PUT", "/", `{"spec":{"kind":"bucket","bucket":`+bucket+`}}`, map[string]string{"id": id})
+		return code
+	}
+	// Nobody can take another bucket's name or key.
+	if code := put(v.ID, `{"shared":true,"name":"theirs","accessKey":"GK1","secretKey":"x","quota":5}`); code != 200 {
+		t.Fatalf("update: %d", code)
+	}
+	v, _ = s.loadService(ctx, v.ID)
+	if b := v.Spec.Bucket; b.Name != was.Name || b.AccessKey != was.AccessKey || b.SecretKey != was.SecretKey || b.Quota != 5 {
+		t.Fatalf("after an update: %+v", b)
+	}
+	own, _ := s.loadService(ctx, "shop.production.own")
+	if a, b := put(v.ID, `{}`), put(own.ID, `{"shared":true}`); a != 422 || b != 422 {
+		t.Errorf("switched between shared and dedicated: %d %d", a, b)
+	}
+	for _, more := range []string{`,"limits":{"memory":100}`, `,"ports":[{"port":3900}]`, `,"env":{"A":"b"}`, `,"volumes":[{"name":"data","target":"/data"}]`} {
+		if code := create("bad", `{"shared":true}`, more); code != 422 {
+			t.Errorf("%s: %d", more, code)
+		}
+	}
+	f, _ := stack.Export("shop", []stack.Named{{Name: "files", Spec: v.Spec}}, nil)
+	if raw := string(f.Services["files"]); strings.Contains(raw, was.Name) || strings.Contains(raw, was.AccessKey) || strings.Contains(raw, was.SecretKey) || !strings.Contains(raw, `"shared":true`) {
+		t.Errorf("exported %s", raw)
+	}
+}

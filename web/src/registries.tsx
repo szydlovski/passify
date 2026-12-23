@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { ago, describeError, Sheet, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 // RegistriesCard: logins for private image registries.
 export function RegistriesCard() {
@@ -10,7 +11,7 @@ export function RegistriesCard() {
   const toast = useToast();
   const ask = useConfirm();
   const [edit, setEdit] = useState<{ host: string; username: string } | null>(null);
-  if (!q.data) return q.error ? <div className="error-box">{describeError(q.error).title}</div> : null;
+  if (!q.data) return <Waiting q={q} what="the registry logins" />;
   const remove = async (host: string) => {
     const ok = await ask({
       title: `Remove the ${host} login?`, confirmLabel: "Remove", busyLabel: "Removing", danger: true,

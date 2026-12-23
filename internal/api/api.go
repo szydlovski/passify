@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -670,6 +671,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 			"%s has a passify.json, so %s.%s should follow it instead of getting services one by one", repo, p.Name, envName)
 	}
 	keepSecrets(nil, body.Spec)
+	_ = s.dataSwitch(r.Context(), nil, body.Spec)
 	if err := validSpec(body.Spec, body.Name); err != nil {
 		return err
 	}
@@ -750,7 +752,7 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	}
 	gitAutoDeploy(raw, v.Spec, body.Spec)
 	keepSecrets(v.Spec, body.Spec)
-	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+	if err := s.dataSwitch(r.Context(), &v, body.Spec); err != nil {
 		return err
 	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
@@ -791,14 +793,147 @@ func (s *Server) getSharedPostgres(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+// getSharedStorage says how the shared storage server is doing.
+func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error {
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	type bucket struct {
+		ID       string `json:"id,omitempty"`
+		Service  string `json:"service,omitempty"`
+		Bucket   string `json:"bucket"`
+		Quota    int    `json:"quota,omitempty"`
+		Deployed bool   `json:"deployed"`
+		engine.BucketUse
+	}
+	list, owned := []bucket{}, map[string]bool{}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if err != nil || !full.Spec.IsSharedBucket() {
+			continue
+		}
+		b := full.Spec.Bucket
+		list = append(list, bucket{ID: v.ID, Service: target(v), Bucket: b.Name, Quota: b.Quota, Deployed: v.DeployedRevision > 0})
+		owned[b.Name] = true
+	}
+	out := struct {
+		Running bool     `json:"running"`
+		Size    int64    `json:"sizeBytes"`
+		Buckets []bucket `json:"services"`
+		// Kept are the buckets of services deleted without their files.
+		Kept []bucket `json:"kept"`
+	}{Buckets: list, Kept: []bucket{}}
+	var use map[string]engine.BucketUse
+	out.Running, use = s.eng.SharedStorage(r.Context())
+	for i := range list {
+		list[i].BucketUse = use[list[i].Bucket]
+	}
+	for name, u := range use {
+		out.Size += u.Bytes
+		if !owned[name] {
+			out.Kept = append(out.Kept, bucket{Bucket: name, BucketUse: u})
+		}
+	}
+	slices.SortFunc(out.Kept, func(a, b bucket) int { return strings.Compare(a.Bucket, b.Bucket) })
+	writeJSON(w, 200, out)
+	return nil
+}
+
+// deleteKeptBucket deletes the files a deleted service left on the shared
+// storage server.
+func (s *Server) deleteKeptBucket(w http.ResponseWriter, r *http.Request) error {
+	name := r.PathValue("bucket")
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err // it might be this one's
+		}
+		if full.Spec.IsSharedBucket() && full.Spec.Bucket.Name == name {
+			return errf(409, "in_use", "delete the service with its data instead", "%s belongs to %s", name, target(v))
+		}
+	}
+	n, err := s.eng.DropBucket(r.Context(), name)
+	if errors.Is(err, engine.ErrNoBucket) {
+		return errf(404, "not_found", "see system.shared_storage", "%v", err)
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("deleted a kept bucket", "by", actor(r), "bucket", name, "files", n)
+	writeJSON(w, 200, map[string]any{"bucket": name, "files": n})
+	return nil
+}
+
 // sharedSwitch refuses turning a database between shared and dedicated:
 // the data would stay behind on the other server.
 func sharedSwitch(old, new *spec.Service) error {
-	if old == nil || new == nil || old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
+	if old == nil || new == nil {
+		return nil
+	}
+	if old.Kind == spec.KindBucket && new.Kind == spec.KindBucket && old.IsSharedBucket() != new.IsSharedBucket() {
+		return errf(422, "invalid_spec", "create a new bucket service, then restore a backup of this one into it",
+			"a bucket can't switch between shared and dedicated after it is created")
+	}
+	if old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
 		return nil
 	}
 	return errf(422, "invalid_spec", "create a new database service, then restore a backup of this one into it",
 		"a database can't switch between shared and dedicated after it is created")
+}
+
+// dataSwitch refuses changes that would part a database from its data, and
+// keeps the name of the volume it is in, which only an upgrade changes.
+// v is nil for a new service.
+func (s *Server) dataSwitch(ctx context.Context, v *store.Service, new *spec.Service) error {
+	if v == nil {
+		if new != nil && new.Database != nil {
+			new.Database.Volume = ""
+		}
+		return nil
+	}
+	if err := sharedSwitch(v.Spec, new); err != nil {
+		return err
+	}
+	if new == nil || new.Database == nil || v.Spec == nil || v.Spec.Database == nil {
+		return nil
+	}
+	if s.eng != nil && s.eng.UpgradePending(ctx, v.ID) {
+		return errf(409, "upgrading", "try again when it is done", "this database is being upgraded")
+	}
+	new.Database.Volume = v.Spec.Database.Volume
+	if v.DeployedRevision == 0 {
+		return nil // no data yet
+	}
+	was, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
+	if err != nil {
+		return err
+	}
+	if was.Database != nil {
+		new.Database.Volume = was.Database.Volume // where the data is
+	}
+	new.Upgrade()
+	if err := engine.OtherVersion(was, new); err != nil {
+		hint := "if it was upgraded, set the new version where these settings come from (passify.json); to go back, use the old copy under Databases (services.kept)"
+		if e := (*engine.ErrOtherVersion)(nil); errors.As(err, &e) && spec.CompareSeries(e.To, e.From) > 0 {
+			hint = "upgrade it with services.database.upgrade first; then set the new version here (or in passify.json) as well"
+		}
+		return errf(422, "other_data_version", hint, "%v", err)
+	}
+	return nil
 }
 
 // keepSecrets lets clients omit database passwords they never saw: an
@@ -811,6 +946,10 @@ func keepSecrets(old, new *spec.Service) {
 		}
 		b := new.Bucket
 		if old != nil && old.Bucket != nil {
+			if old.Bucket.Shared && b.Shared {
+				// Passify made them when the bucket was created.
+				b.Name, b.AccessKey, b.SecretKey = old.Bucket.Name, old.Bucket.AccessKey, old.Bucket.SecretKey
+			}
 			if b.AccessKey == "" {
 				b.AccessKey = old.Bucket.AccessKey
 			}
@@ -1000,7 +1139,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
 	}
 	keepSecrets(v.Spec, body.Spec)
-	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+	if err := s.dataSwitch(r.Context(), &v, body.Spec); err != nil {
 		return err
 	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
@@ -1285,6 +1424,14 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	old.KeepAccess(v.Spec)
+	if err := s.dataSwitch(r.Context(), &v, old); err != nil {
+		return err
+	}
+	if old.Kind == spec.KindDatabase { // its data volume may have another name now
+		if err := validSpec(old, v.Name); err != nil {
+			return err
+		}
+	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
 		label += " @ " + c

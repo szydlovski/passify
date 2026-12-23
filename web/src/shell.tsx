@@ -6,6 +6,8 @@ import { useLiveEvents } from "./live";
 import { Icon, useReadOnly, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 import { SearchPalette, useSearchShortcut } from "./search";
+import { HealthBar } from "./loading";
+import { WhatsNew } from "./notes";
 
 // Five views; domains, agents and every set-once switch live in Settings.
 const views = [
@@ -26,7 +28,7 @@ export function Shell() {
   const loc = useLocation();
   const services = useQuery({ queryKey: ["services"], queryFn: api.services });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const release = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false });
+  const release = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, retry: false, meta: { quiet: true } });
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.servers, refetchInterval: 30_000 });
 
   const svcs = services.data ?? [];
@@ -165,7 +167,9 @@ export function Shell() {
             <Icon name="lock" size={14} /> Read-only access: you can look around, but changes are turned off.
           </div>
         )}
+        <HealthBar conn={conn} />
         <Outlet />
+        <WhatsNew />
         {searching && <SearchPalette onClose={() => setSearching(false)} />}
       </main>
       <nav className="tabbar" aria-label="Views">

@@ -48,7 +48,6 @@
   --code-text: #b5b9c1;
   --log-error: #ffb3ab;
   --log-warn: #f3cf96;
-  --glass: rgba(10, 10, 10, .9);
   --scrim: rgba(6, 6, 6, .65);
   --shadow: rgba(0, 0, 0, .5);
   color-scheme: dark;
@@ -87,7 +86,6 @@
   --code-text: #2e3138;
   --log-error: #a3281f;
   --log-warn: #7a4a00;
-  --glass: rgba(246, 246, 243, .9);
   --scrim: rgba(20, 20, 18, .35);
   --shadow: rgba(20, 20, 18, .14);
   color-scheme: light;
@@ -128,7 +126,6 @@
   --code-text: #7ff6ff;
   --log-error: #ff6b8f;
   --log-warn: #ffc46b;
-  --glass: rgba(7, 6, 12, .88);
   --scrim: rgba(4, 3, 10, .72);
   --shadow: rgba(255, 61, 242, .18);
   --sans: "Chakra Petch", "Inter Variable", system-ui, sans-serif;
@@ -174,7 +171,6 @@
   --code-text: #1c1b18;
   --log-error: #9e2a14;
   --log-warn: #7a4a00;
-  --glass: rgba(243, 239, 228, .92);
   --scrim: rgba(28, 27, 24, .3);
   --shadow: rgba(28, 27, 24, .12);
   --sans: "IBM Plex Mono", ui-monospace, monospace;
@@ -221,7 +217,6 @@
   --code-text: #a9d4d8;
   --log-error: #ffaaaa;
   --log-warn: #fcd28f;
-  --glass: rgba(11, 27, 32, .9);
   --scrim: rgba(4, 14, 17, .7);
   --shadow: rgba(0, 0, 0, .45);
   --theme-r: 1.25;
@@ -695,7 +690,7 @@ a.chip:hover { color: var(--text-strong); }
   .mobile-bar {
     position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: calc(12px * var(--d));
     height: calc(52px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) calc(10px * var(--d)) 0 calc(14px * var(--d));
-    background: var(--glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    background: var(--bg);
     border-bottom: 1px solid var(--line);
   }
   .mobile-bar .brand { padding: 0; }
@@ -717,7 +712,7 @@ a.chip:hover { color: var(--text-strong); }
   .tabbar {
     position: fixed; z-index: 46; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(5, 1fr);
     padding: calc(6px * var(--d)) calc(4px * var(--d)) calc(6px + env(safe-area-inset-bottom));
-    background: var(--glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    background: var(--bg);
     border-top: 1px solid var(--line);
   }
   .tab {
@@ -951,6 +946,11 @@ img.brand-mark { object-fit: cover; }
 .search-btn { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 8px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .search-btn span { flex: 1; text-align: left; }
 .search-btn:hover { color: var(--text); }
+.updating-notes {
+  width: min(560px, calc(100vw - 32px)); max-height: 50vh; overflow: auto; margin-top: 16px; letter-spacing: 0;
+  /* The cover is dark in every theme. */
+  --line: #26282c; --text: #e7e8ea; --text-2: #c3c6cc; --muted: #9a9ea6; --code-bg: #1a1c20; --code-text: #c3c6cc; --accent: #9db4ff;
+}
 @media (max-width: 760px) { .palette-overlay { padding-top: 0; } .dialog.palette { border-radius: 0; min-height: 100%; } .palette-sub { display: none; } }
 
 /* Update screen (/update) and its link in Settings → Servers & updates. */
@@ -958,7 +958,15 @@ img.brand-mark { object-fit: cover; }
 .update-hero.available { border-color: var(--accent); }
 .update-hero-title { font-size: 18px; font-weight: 600; color: var(--text-strong); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .update-notes { border-top: 1px solid var(--line); padding-top: calc(12px * var(--d)); display: flex; flex-direction: column; gap: 8px; }
-.update-notes-body { font-size: 13px; line-height: 1.6; color: var(--text-2); max-height: 420px; overflow: auto; }
+.update-notes-body { font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
+.news { max-height: 60vh; overflow: auto; }
+.versions { display: flex; flex-direction: column; }
+.versions details { border-top: 1px solid var(--line); padding: calc(10px * var(--d)) 0; }
+.versions details:first-child { border-top: 0; padding-top: 0; }
+.versions summary { cursor: pointer; font-size: 14px; }
+.versions summary > * { margin-left: 6px; }
+.versions summary .muted { font-size: 13px; }
+.versions .update-notes-body { padding: 8px 0 2px 2px; }
 .update-notes-body p, .update-notes-body ul { margin: 0 0 8px; }
 .update-notes-body ul { padding-left: 20px; }
 .update-notes-h { font-weight: 600; color: var(--text); margin: 10px 0 4px; }
@@ -983,3 +991,73 @@ img.brand-mark { object-fit: cover; }
 body.read-only :is(button.btn.primary, button.btn.danger, button.btn.danger-solid):not(.ro-keep),
 body.read-only .save-bar,
 body.read-only .ro-hide { display: none !important; }
+
+/* ---------- loading ----------
+   Skeletons hold a view's place while its data is on the way (loading.tsx). */
+.skel {
+  display: block; max-width: 100%; border-radius: calc(6px * var(--rr));
+  background: var(--surface-3); position: relative; overflow: hidden;
+}
+.skel::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 9%, transparent), transparent);
+  animation: skel 1.4s ease-in-out infinite;
+}
+@keyframes skel { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .skel::after { animation: none; } }
+.skel-row { display: flex; align-items: center; gap: calc(12px * var(--d)); padding: calc(13px * var(--d)) calc(16px * var(--d)); border-bottom: 1px solid var(--line); }
+.skel-row:last-child { border-bottom: 0; }
+.skel-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(7px * var(--d)); }
+.skel-tabs { align-items: center; height: 41px; overflow: hidden; }
+.load-error { display: flex; align-items: center; justify-content: space-between; gap: calc(12px * var(--d)); flex-wrap: wrap; }
+.health-bar {
+  position: sticky; top: 8px; z-index: 30; display: flex; align-items: center; gap: calc(10px * var(--d)); min-height: 44px;
+  padding: calc(6px * var(--d)) calc(14px * var(--d)); border: 1px solid var(--warn-line); border-radius: calc(10px * var(--rr));
+  background: var(--warn-bg); color: var(--warn-text); font-size: 13px;
+}
+.health-bar.slow { border-color: var(--line-2); background: var(--surface-2); color: var(--text-2); }
+.health-text { flex: 1; min-width: 0; }
+.health-why { opacity: .75; }
+.boot { height: 100vh; display: grid; place-items: center; }
+/* Signing in is usually instant: the spinner only shows when it isn't. */
+.boot .spinner { width: 22px; height: 22px; opacity: 0; animation: spin .8s linear infinite, boot-in .2s .25s forwards; }
+@keyframes boot-in { to { opacity: 1; } }
+@media (max-width: 760px) { .health-bar { top: calc(60px + env(safe-area-inset-top)); } }
+
+/* ---------- phone: what a finger has to hit ----------
+   Last in the file, so it wins over the compact desktop sizes. Everything to
+   tap is at least 40 px, whatever the density setting. */
+@media (max-width: 760px) {
+  .btn, .btn.sm, .input, .input.sm, .select, .select.sm { height: 42px; }
+  .btn.icon-only, .icon-btn, .menu-wrap .btn.icon-only { min-width: 42px; }
+  .icon-btn { width: 42px; height: 42px; }
+  .seg a, .seg button, .seg.sm a, .seg.sm button { height: 40px; min-width: 40px; justify-content: center; }
+  .tabs a { flex: none; min-width: 40px; height: 44px; justify-content: center; }
+  .section-item { height: 40px; }
+  .check { min-height: 40px; max-width: 100%; white-space: normal; }
+  summary, .dom-actions { min-height: 40px; align-content: center; }
+  .search { height: 42px; }
+  .search input { height: 100%; }
+  .env-row .input { height: 42px !important; }
+  .versions details { padding: 4px 0; }
+  .news { max-height: none; overflow: visible; }
+  .swatch { width: 40px; height: 40px; }
+  .swatches { gap: 8px; }
+  .range { height: 40px; }
+  .menu-pop button { min-height: 42px; }
+  .tab { min-height: 44px; }
+  .terminal-head { flex-direction: column; align-items: stretch; }
+  .terminal-head .input { flex: 1 1 120px; width: auto !important; }
+  .card, .card-head > * { min-width: 0; }
+  .field { max-width: 100%; }
+  /* Links and marks inside text keep their size; the area around them counts. */
+  .link-btn, .linkish, .help-btn { position: relative; }
+  .link-btn::after, .linkish::after { content: ""; position: absolute; inset: -11px -4px; }
+  .help-btn::after { content: ""; position: absolute; inset: -11px; }
+
+  /* With the keyboard open only part of the screen is left; dialogs and
+     sheets fit into that part (viewport.ts), so their buttons stay in reach. */
+  .overlay, .sheet-overlay { top: var(--seen-top, 0); bottom: auto; height: var(--seen, 100dvh); }
+  .dialog, .dialog.sm { max-height: calc(var(--seen, 100dvh) - 20px); }
+  .sheet { height: 100%; }
+}

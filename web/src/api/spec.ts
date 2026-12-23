@@ -32,7 +32,7 @@ export interface Spec {
   };
   static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
   compose?: { path?: string; inline?: string; host?: boolean };
-  database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[]; shared?: boolean; connections?: number };
+  database?: { engine: Engine; version: string; image?: string; database?: string; user?: string; password?: string; databases?: PgDatabase[]; shared?: boolean; connections?: number };
   files?: SpecFile[];
   env?: Record<string, string>;
   command?: string[];
@@ -48,7 +48,7 @@ export interface Spec {
   cron?: CronJob[];
   ports?: PortSpec[];
   limits?: { cpus?: number; memory?: number };
-  bucket?: { version?: string; name?: string; accessKey?: string; secretKey?: string; quota?: number; region?: string };
+  bucket?: { shared?: boolean; version?: string; name?: string; accessKey?: string; secretKey?: string; quota?: number; region?: string };
 }
 
 export interface CronJob { name: string; schedule: string; command: string; timeout?: number; paused?: boolean }

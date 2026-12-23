@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -91,6 +92,10 @@ type Engine struct {
 	*shared
 }
 
+// HoldRoutes keeps the proxy as it is until Boot knows which containers
+// are live: routes made before that would leave out this server's services.
+func (e *Engine) HoldRoutes() { e.held.Store(true) }
+
 // shared is the state every view of the engine sees.
 type shared struct {
 	main *Engine
@@ -110,6 +115,8 @@ type shared struct {
 	// lists: the containers of each remote server, as last read.
 	lists map[string]*remoteList
 
+	// moved follows a database's move out of a stack (OnDatabaseMoved).
+	moved func(ctx context.Context, stackID, composeService, db string)
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
@@ -121,6 +128,11 @@ type shared struct {
 
 	fleet Fleet // nil: one server
 
+	held atomic.Bool // see HoldRoutes
+
+	websites   sync.Map     // service id → what its bucket's website was last set to
+	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
+	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
 	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time
 	shipMu     sync.RWMutex // images on their way to a server; the registry cleanup takes it alone
@@ -141,6 +153,12 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 
 // Docker is the main server's Docker client.
 func (e *Engine) Docker() *client.Client { return e.main.docker }
+
+// OnDatabaseMoved installs what follows once a compose stack runs without
+// the database that moved into the service db.
+func (e *Engine) OnDatabaseMoved(fn func(ctx context.Context, stackID, composeService, db string)) {
+	e.main.moved = fn
+}
 
 // SetRouteHook installs a function that adjusts routes before they load.
 func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Route) {
@@ -163,6 +181,7 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}
+	e.held.Store(false)
 	// Measuring volumes is slow; do it once in the background so the
 	// Volumes tab has sizes when someone opens it.
 	go e.volumeSizes(context.Background())
@@ -302,16 +321,27 @@ func (e *Engine) waitCaddy(ctx context.Context) error {
 }
 
 // discoverLive rebuilds the live map from Docker: for each service the
-// newest running container wins.
+// newest running container wins. A stopped service has none, so the newest one
+// up to its deployed revision counts too: without it the service couldn't be
+// started again after Passify itself restarts.
 func (e *Engine) discoverLive(ctx context.Context) error {
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
-		Filters: make(client.Filters).Add("label", LabelService),
+		All: true, Filters: make(client.Filters).Add("label", LabelService),
 	})
 	if err != nil {
 		return err
 	}
+	svcs, err := e.st.Services(ctx, store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	deployed := map[string]int{}
+	for _, s := range svcs {
+		deployed[s.ID] = s.DeployedRevision
+	}
 	type cand struct {
 		name    string
+		up      bool
 		rev     int
 		created int64
 	}
@@ -321,8 +351,9 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		if e.Placement(c.Labels[LabelService]) != e.server {
 			continue // the service runs on another server now
 		}
+		up := c.State == container.StateRunning || c.State == container.StateRestarting || c.State == container.StatePaused
 		if c.Labels[LabelKind] == string(spec.KindCompose) {
-			if c.Labels[composeServiceLabel] != "" {
+			if up && c.Labels[composeServiceLabel] != "" {
 				id := c.Labels[LabelService]
 				if stacks[id] == nil {
 					stacks[id] = map[string]string{}
@@ -333,8 +364,17 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		}
 		id := c.Labels[LabelService]
 		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
-		cur := cand{strings.TrimPrefix(c.Names[0], "/"), rev, c.Created}
-		if b, ok := best[id]; !ok || cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
+		// A container that never ran is what an interrupted deploy leaves.
+		// Settings that need no new container leave it at an older revision.
+		if !up && (c.State != container.StateExited || rev > deployed[id]) {
+			continue
+		}
+		cur := cand{strings.TrimPrefix(c.Names[0], "/"), up, rev, c.Created}
+		if b, ok := best[id]; !ok || cur.up && !b.up {
+			best[id] = cur
+		} else if cur.up != b.up {
+			continue
+		} else if cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
 			best[id] = cur
 		}
 	}
@@ -415,6 +455,9 @@ func (e *Engine) SyncDNS(ctx context.Context) ([]dns.Change, error) {
 }
 
 func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, error) {
+	if e.held.Load() {
+		return nil, nil // Boot syncs them
+	}
 	routesMu.Lock()
 	defer routesMu.Unlock()
 	routes, err := e.Routes(ctx)
@@ -522,7 +565,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 				routes = append(routes, domainOptions(proxy.Route{Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID}, s, d))
 				continue
 			}
-			var up string
+			var up, upHost string
 			var site *proxy.StaticSite
 			port := d.Port
 			remote := e.Placement(s.ID) != ""
@@ -541,6 +584,15 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 					continue
 				}
 				up = a // the stack's address on its server relays to the target
+			} else if s.Spec.IsSharedBucket() {
+				a := e.storageAddr(ctx)
+				if !a.IsValid() {
+					continue
+				}
+				up = a.String()
+				if port == spec.BucketWebPort {
+					upHost = bucketWebHost(s.Spec.Bucket)
+				}
 			} else if live := e.Live(s.ID); live != "" {
 				if s.Kind == spec.KindStatic {
 					port = SiteServerPort // the site's file server on another server
@@ -554,7 +606,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			}
 			routes = append(routes, domainOptions(proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
-				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
+				Upstream: fmt.Sprintf("%s:%d", up, port), UpstreamHost: upHost, Static: site,
 			}, s, d))
 		}
 	}

@@ -69,6 +69,9 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == backup.HelperCommand {
+		os.Exit(backup.RunHelper(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "backup" {
 		if err := backupCLI(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "passifyd backup:", err)
@@ -228,6 +231,7 @@ func run(log *slog.Logger) error {
 		if err := fl.Ensure(ctx); err != nil {
 			log.Warn("mesh: can't bring up WireGuard; services on other servers won't work", "err", err)
 		}
+		eng.HoldRoutes()
 		go fl.Watch(ctx)
 	}
 
@@ -300,6 +304,22 @@ func run(log *slog.Logger) error {
 		defer cancel()
 		_ = alerts.Send(ctx, alert.Alert{Kind: "backup_failed", Severity: "critical",
 			Title: map[backup.Kind]string{backup.System: "Passify backup ", backup.Apps: "App backup "}[r.Kind] + r.ID + " failed", Message: r.Error, Link: panelLink("/backups")}, "", 0)
+	}
+	// One storage location that is down is one problem, however many backups
+	// it misses: they stay on this server and are sent later.
+	backups.OnTarget = func(e backup.TargetEvent) {
+		key := "storage:" + e.ID
+		switch e.State {
+		case "failing":
+			alerts.Raise(ctx, key, e.Since, alert.Alert{Kind: "backup_failed", Severity: "critical",
+				Title: "Backups can't be copied to " + e.Name, Message: e.Error + ". New backups are still made; Passify keeps trying and sends the missing copies later.", Link: panelLink("/backups")})
+		case "working":
+			alerts.Resolve(ctx, key, func(time.Time) alert.Alert {
+				return alert.Alert{Kind: "backup_failed", Severity: "info", Title: "Backups reach " + e.Name + " again", Message: "Copies that are still missing are sent as long as this server has them.", Link: panelLink("/backups")}
+			})
+		default:
+			alerts.Resolve(ctx, key, nil)
+		}
 	}
 	backups.OnDrill = func(d backup.Drill) {
 		if d.State != "failed" {
@@ -415,6 +435,7 @@ func run(log *slog.Logger) error {
 	})
 	apiSrv.FinishUpdate(ctx)
 	go apiSrv.PreviewLoop(ctx)
+	go apiSrv.WatchUpgrades(ctx)
 	go apiSrv.WatchLoop(ctx) // servers, sites and certificates
 	// Boot loaded the routes before the API's hook (previews, access logs
 	// for analytics) was in place.

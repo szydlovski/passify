@@ -38,10 +38,15 @@ Options per domain, all off by default:
 - dedicated {kind:database, database:{engine: postgres|mysql|mariadb|mongodb|redis, version}}: its own server and volume, any engine, extra databases (database.databases [{name}]), ports, limits, other servers.
 - shared {kind:database, database:{engine:"postgres", shared:true, connections?}}: a database and login of its own on the one Postgres server Passify runs for the instance. Cheap for small apps, but it shares that server's CPU, memory, version and restarts; no extra databases, ports, limits or other server; connections caps open connections (default 20).
 Passify generates passwords (and names the shared database and its login). Other services use ${{db.url}} (postgres://, mysql://, mongodb:// or redis://; also .user .password .name .host .port, and ${{db.<database>.url}} for an extra database); get_service on the database lists them under provides.
+A new major version of a dedicated Postgres, MySQL or MariaDB is refused as a plain spec change, because it can't read the old files: run services.database.upgrade {"version":"18"} with call_operation instead. It copies everything into a new volume, compares both and only then switches; the database is unavailable meanwhile, so ask the person first. The old data stays 7 days: services.kept lists it, services.kept.restore goes back to it.
+A Postgres, MySQL or MariaDB inside a compose stack can become a database service of its own with its data: services.databases lists them, services.databases.move with {"plan":true} shows the changed compose file and what to check. Show that to the person, say that the stack is stopped during the copy, and ask first. When the file is in Git the stack stays stopped until a file without the database is deployed, so have that change ready to push.
 Shared or dedicated is fixed once created: to switch, create the other kind and restore a backup into it.
-Backups: the backups tool turns on a daily dump per database (backups service=X enabled=true); overview flags databases and buckets with none.`,
+Backups: the backups tool turns on a daily dump per database (backups service=X enabled=true); overview flags databases and buckets with none. Copies go to the server's storage locations (S3, SFTP or a mounted folder; operations storage.*), or to those named with storage=[…]; a location that is down gets its missing copies later.`,
 
-	"buckets": `A bucket ({kind:bucket, bucket:{name?, quota?, region?}}) is S3-compatible storage. Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
+	"buckets": `A bucket ({kind:bucket, bucket:{shared?, name?, quota?, region?}}) is S3-compatible storage.
+- shared:true: a bucket and key of its own on the one storage server Passify runs for all shared buckets, on the main server. Costs no extra container. Passify names the bucket; no limits, ports or server of its own.
+- without shared: a storage server of its own, on any server (spec.server), with limits.
+Shared or dedicated is fixed once created. quota is in GiB (0 = none). Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
 Other services use ${{files.endpoint}}, ${{files.bucket}}, ${{files.accessKeyId}}, ${{files.secretAccessKey}}, ${{files.region}}, ${{files.publicEndpoint}}, ${{files.publicUrl}} (also the AWS_* and S3_* names, e.g. ${{files.AWS_SECRET_ACCESS_KEY}}). get_service on the bucket lists them under provides. A domain on port 3900 exposes the S3 API, on 3902 the files publicly.
 Back it up with the backups tool (it archives the bucket's volume).`,
 
@@ -66,7 +71,7 @@ A server with status unreachable or offline can't be driven: services on it show
 
 	"operations": `Everything the other tools don't cover (environments, DNS providers, the Cloudflare tunnel, alerts, GitHub, updates, volumes, restores, servers…) is reachable with find_operations, then call_operation. Destructive operations need confirm=true after the person said yes.
 For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.
-Updating Passify itself (call_operation system.update with body {"release":"vX.Y.Z"}) restarts it: ask the person in the conversation first, naming the version, and call it only after they say yes.`,
+Updating Passify itself (call_operation system.update with body {"release":"vX.Y.Z"}) restarts it: ask the person in the conversation first, naming the version and summing up what it changes (system.release, versions), and call it only after they say yes.`,
 }
 
 func (t *tools) guide(_ context.Context, _ *sdk.CallToolRequest, in guideIn) (*sdk.CallToolResult, any, error) {

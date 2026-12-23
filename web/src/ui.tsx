@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { api, ApiError, type Operation, type Service, type Step } from "./api";
+import { api, ApiError, type LogLine, type Operation, type Service, type Step } from "./api";
 import { useOpLogs } from "./live";
 
 // ---------- icons (stroke, 16px, inherit color) ----------
@@ -215,7 +215,7 @@ export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] })
 export function sourceLine(s: Service): string {
   const sp = s.spec;
   if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : s.kind === "static" ? "Static site" : s.kind === "bucket" ? "Bucket" : "App";
-  if (sp.kind === "bucket") return `S3 bucket · ${sp.bucket?.name ?? s.name}`;
+  if (sp.kind === "bucket") return sp.bucket?.shared ? "S3 bucket · shared" : `S3 bucket · ${sp.bucket?.name ?? s.name}`;
   if (sp.kind === "database" && sp.database?.shared) return `${ENGINE.postgres} ${sp.database.version.replace(/-alpine$/, "")} · shared`;
   if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;
@@ -371,10 +371,25 @@ export function OpRow({ op, showTarget }: { op: Operation; showTarget?: boolean 
   );
 }
 
+const LOG_TAIL = 1500;
+
+const LogRow = memo(function LogRow({ l }: { l: LogLine }) {
+  const cls = l.line.startsWith("▸") ? "step" : l.line.startsWith("✗") ? "err" : l.line.startsWith("✓") ? "ok" : "";
+  return (
+    <div className={cls}>
+      <span className="ts">{l.ts.slice(11, 19)} </span>
+      {l.line}
+    </div>
+  );
+});
+
 export function LogView({ opId, live }: { opId: string; live?: boolean }) {
   const lines = useOpLogs(opId);
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // A long build logs tens of thousands of lines; draw the end of it first.
+  const [all, setAll] = useState(false);
+  const hidden = all ? 0 : Math.max(0, lines.length - LOG_TAIL);
   useEffect(() => {
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -394,15 +409,8 @@ export function LogView({ opId, live }: { opId: string; live?: boolean }) {
         }}
       >
         {lines.length === 0 && <span className="faint">Waiting for output…</span>}
-        {lines.map((l) => {
-          const cls = l.line.startsWith("▸") ? "step" : l.line.startsWith("✗") ? "err" : l.line.startsWith("✓") ? "ok" : "";
-          return (
-            <div key={l.seq} className={cls}>
-              <span className="ts">{l.ts.slice(11, 19)} </span>
-              {l.line}
-            </div>
-          );
-        })}
+        {hidden > 0 && <button type="button" className="linkish" onClick={() => { stick.current = false; setAll(true); }}>Show {hidden.toLocaleString()} earlier lines</button>}
+        {(hidden > 0 ? lines.slice(hidden) : lines).map((l) => <LogRow key={l.seq} l={l} />)}
       </div>
     </div>
   );
@@ -658,6 +666,19 @@ export function Sheet({ title, onClose, children, footer, wide }: { title: React
   );
 }
 
+// useActiveInView scrolls a strip of tabs so that the open one shows; on a
+// phone it may start outside the screen. Only the strip moves, not the page.
+export function useActiveInView(active: string) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const strip = ref.current, on = strip?.querySelector<HTMLElement>(".active");
+    if (!strip || !on || strip.scrollWidth <= strip.clientWidth) return;
+    const s = strip.getBoundingClientRect(), a = on.getBoundingClientRect();
+    if (a.left < s.left || a.right > s.right) strip.scrollLeft += a.left - s.left - (s.width - a.width) / 2;
+  }, [active]);
+  return ref;
+}
+
 // ---------- section nav ----------
 // A secondary sidebar for pages with several sections (Settings). On phones
 // it turns into a horizontal strip above the content.
@@ -667,9 +688,10 @@ export function SectionLayout({ sections, active, onSelect, children }: {
   onSelect?: (id: string) => void;
   children: ReactNode;
 }) {
+  const strip = useActiveInView(active);
   return (
     <div className="section-layout">
-      <nav className="section-nav" aria-label="Sections">
+      <nav ref={strip} className="section-nav" aria-label="Sections">
         {sections.map((s) => s.to ? (
           <Link key={s.id} to={s.to} className={"section-item" + (s.id === active ? " active" : "")} aria-current={s.id === active ? "page" : undefined}>
             {s.icon && <Icon name={s.icon} />}<span>{s.label}</span>

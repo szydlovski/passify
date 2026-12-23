@@ -50,25 +50,24 @@ func isLocalHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
+// s3Client is the bucket target.
 type s3Client struct {
-	cfg  S3Config
-	http *http.Client
-	now  func() time.Time
+	cfg   S3Config
+	http  *http.Client
+	now   func() time.Time
+	stall time.Duration
 }
+
+// s3HTTP has no overall time limit: a slow upload may take hours, and one
+// that hangs is cut by its watchdog.
+var s3HTTP = &http.Client{}
 
 func newS3(cfg S3Config) *s3Client {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
 	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
-	return &s3Client{cfg: cfg, http: &http.Client{Timeout: 6 * time.Hour}, now: time.Now}
-}
-
-// Object is one stored backup file.
-type Object struct {
-	Key          string    `json:"key"`
-	Size         int64     `json:"size"`
-	LastModified time.Time `json:"lastModified"`
+	return &s3Client{cfg: cfg, http: s3HTTP, now: time.Now, stall: stallAfter}
 }
 
 // escapePath encodes a key for the URL and the canonical request alike.
@@ -139,7 +138,11 @@ func (c *s3Client) request(ctx context.Context, method, key string, query url.Va
 		payload = "UNSIGNED-PAYLOAD"
 	}
 	c.sign(req, path, rawQuery, payload)
-	return c.http.Do(req)
+	res, err := c.http.Do(req)
+	if err != nil && ctx.Err() == nil {
+		return nil, &targetError{code: codeUnreachable, msg: "can't reach the storage", err: err}
+	}
+	return res, err
 }
 
 func (c *s3Client) sign(req *http.Request, path, rawQuery, payload string) {
@@ -179,15 +182,44 @@ func s3Error(res *http.Response) error {
 		Code    string `xml:"Code"`
 		Message string `xml:"Message"`
 	}
+	err := fmt.Errorf("storage answered HTTP %d", res.StatusCode)
 	if xml.Unmarshal(b, &e) == nil && e.Code != "" {
-		return fmt.Errorf("storage returned %s: %s (HTTP %d)", e.Code, e.Message, res.StatusCode)
+		err = fmt.Errorf("storage returned %s: %s (HTTP %d)", e.Code, e.Message, res.StatusCode)
 	}
-	return fmt.Errorf("storage answered HTTP %d", res.StatusCode)
+	switch {
+	case res.StatusCode == 404 && e.Code != "NoSuchBucket":
+		return fmt.Errorf("%w: %w", errNotThere, err)
+	case res.StatusCode == 401 || res.StatusCode == 403:
+		return &targetError{code: codeDenied, msg: "access denied", err: err}
+	case res.StatusCode == 507 || strings.Contains(e.Code, "Quota") || strings.Contains(e.Code, "StorageFull"):
+		return &targetError{code: codeFull, msg: "the storage is full", err: err}
+	case res.StatusCode >= 500 || res.StatusCode == 429:
+		return &targetError{code: codeUnreachable, msg: "the storage has a problem", err: err}
+	}
+	return err
 }
 
 func (c *s3Client) key(name string) string { return c.cfg.Prefix + name }
 
-// Put uploads the file at path as name.
+func (c *s3Client) Close() error { return nil }
+
+// watch gives a request a context that ends when the storage makes no
+// progress for a while. done turns the resulting error into a clear one.
+func (c *s3Client) watch(ctx context.Context) (context.Context, *watchdog, func(error) error) {
+	ctx, cancel := context.WithCancel(ctx)
+	w := newWatchdog(c.stall, cancel)
+	return ctx, w, func(err error) error {
+		fired := w.stop()
+		cancel()
+		if fired {
+			return w.err("the storage")
+		}
+		return err
+	}
+}
+
+// Put uploads the file at path as name. S3 shows an object only once all
+// of it has arrived.
 func (c *s3Client) Put(ctx context.Context, name, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -198,48 +230,65 @@ func (c *s3Client) Put(ctx context.Context, name, path string) error {
 	if err != nil {
 		return err
 	}
-	res, err := c.request(ctx, "PUT", c.key(name), nil, f, st.Size())
+	ctx, w, done := c.watch(ctx)
+	res, err := c.request(ctx, "PUT", c.key(name), nil, progressReader{f, w}, st.Size())
 	if err != nil {
-		return err
+		return done(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return s3Error(res)
+		err = s3Error(res)
 	}
-	return nil
+	return done(err)
 }
 
-// Get downloads name. Close the reader.
-func (c *s3Client) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+// Open downloads name. Close the reader.
+func (c *s3Client) Open(ctx context.Context, name string) (io.ReadCloser, error) {
+	ctx, w, done := c.watch(ctx)
 	res, err := c.request(ctx, "GET", c.key(name), nil, nil, 0)
 	if err != nil {
-		return nil, err
+		return nil, done(err)
 	}
 	if res.StatusCode/100 != 2 {
 		defer res.Body.Close()
-		return nil, s3Error(res)
+		return nil, done(s3Error(res))
 	}
-	return res.Body, nil
+	w.pause()
+	return &watchedBody{r: res.Body, w: w, what: "the storage", end: func() error {
+		err := res.Body.Close()
+		return done(err)
+	}}, nil
 }
 
 // Delete removes name.
 func (c *s3Client) Delete(ctx context.Context, name string) error {
+	ctx, _, done := c.watch(ctx)
 	res, err := c.request(ctx, "DELETE", c.key(name), nil, nil, 0)
 	if err != nil {
-		return err
+		return done(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 && res.StatusCode != 404 {
-		return s3Error(res)
+		return done(s3Error(res))
 	}
-	return nil
+	return done(nil)
 }
+
+// Check writes, lists, reads back and deletes a small file.
+func (c *s3Client) Check(ctx context.Context) error { return probe(ctx, c) }
 
 // List returns every object under the prefix, names relative to it.
 func (c *s3Client) List(ctx context.Context) ([]Object, error) {
+	ctx, w, done := c.watch(ctx)
+	out, err := c.list(ctx, w)
+	return out, done(err)
+}
+
+func (c *s3Client) list(ctx context.Context, w *watchdog) ([]Object, error) {
 	var out []Object
 	token := ""
 	for {
+		w.touch()
 		q := url.Values{"list-type": {"2"}, "prefix": {c.cfg.Prefix}}
 		if token != "" {
 			q.Set("continuation-token", token)

@@ -396,6 +396,9 @@ func keepValues(cur, sp *spec.Service) {
 		sp.Build.Secrets = cur.Build.Secrets
 	}
 	if cur.Bucket != nil && sp.Bucket != nil {
+		if cur.Bucket.Shared && sp.Bucket.Shared {
+			sp.Bucket.Name, sp.Bucket.AccessKey, sp.Bucket.SecretKey = cur.Bucket.Name, cur.Bucket.AccessKey, cur.Bucket.SecretKey
+		}
 		if sp.Bucket.AccessKey == "" {
 			sp.Bucket.AccessKey = cur.Bucket.AccessKey
 		}
@@ -563,7 +566,7 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 		}
 		if b := sp.Bucket; b != nil {
 			b.AccessKey, b.SecretKey = "", ""
-			if b.Name == n.Name {
+			if b.Name == n.Name || b.Shared {
 				b.Name = ""
 			}
 			if b.Version == spec.GarageVersion {
@@ -599,9 +602,10 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 			if db.User == "postgres" && db.Engine == spec.EnginePostgres || db.User == "root" && db.Engine != spec.EnginePostgres {
 				db.User = ""
 			}
-			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == "data" && sp.Volumes[0].Target == db.DataDir() {
+			if len(sp.Volumes) == 1 && sp.Volumes[0].Name == db.DataVolume() && sp.Volumes[0].Target == db.DataDir() {
 				sp.Volumes = nil
 			}
+			db.Volume = "" // Passify keeps track of it
 		}
 		var files []spec.File
 		for _, fl := range sp.Files {

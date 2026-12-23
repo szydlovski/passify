@@ -82,6 +82,13 @@ func (b *Box) Fingerprint(v []byte) string {
 	return hex.EncodeToString(h.Sum(nil)[:4])
 }
 
+// Hex returns n random bytes in hex.
+func Hex(n int) string {
+	buf := make([]byte, n)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
 // Token returns a random URL-safe string, for generated passwords.
 func Token(n int) string {
 	buf := make([]byte, n)

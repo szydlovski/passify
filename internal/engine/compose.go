@@ -68,6 +68,9 @@ func (e *Engine) composePaths(s store.Service) (string, string, error) {
 	return filepath.Dir(file), file, nil
 }
 
+// commitKey holds the commit a stack is deployed at instead of its branch.
+type commitKey struct{}
+
 func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	root := e.composeRoot(s)
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -86,6 +89,16 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 	env := e.gitEnv(ctx, url)
 	w := rep.Writer()
 	defer w.Flush()
+	if sha, _ := ctx.Value(commitKey{}).(string); sha != "" {
+		// Going back to what ran before, whatever is on the branch now.
+		rep.Logf("going back to commit %.12s", sha)
+		if err := run(ctx, w, repo, env, "git", "cat-file", "-e", sha+"^{commit}"); err != nil {
+			if err := run(ctx, w, repo, env, "git", "fetch", "--depth", "1", "origin", sha); err != nil {
+				return err
+			}
+		}
+		return run(ctx, w, repo, env, "git", "reset", "--hard", sha)
+	}
 	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
 		rep.Logf("git clone %s (%s)", sp.Git.Repo, sp.Git.Branch)
 		if err := run(ctx, w, "", env, "git", "clone", "--depth", "1", "--branch", sp.Git.Branch, "--single-branch", url, repo); err != nil {
@@ -170,8 +183,12 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}
-	override, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env)
+	override, services, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env)
 	if err != nil {
+		return err
+	}
+	// A database that is moving out of the stack must not start again.
+	if err := e.convertPending(ctx, s.ID, services); err != nil {
 		return err
 	}
 	if x.Remote() {
@@ -198,8 +215,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 			return err
 		}
 	}
-	err = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override,
-		"up", "-d", "--build", "--remove-orphans", "--pull", "missing")
+	up := []string{"compose", "-p", proj, "-f", file, "-f", override, "up", "-d", "--build", "--pull", "missing"}
+	if e.Converting(ctx, s.ID) == nil {
+		up = append(up, "--remove-orphans")
+	} // else the old database stays until the new file runs
+	err = run(ctx, w, dir, env, "docker", up...)
 	w.Flush()
 	if err != nil {
 		return err
@@ -232,6 +252,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		return err
 	}
 	e.setPlaced(s.ID, target)
+	x.convertDeployed(ctx, s.ID, services)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
 	}
@@ -308,11 +329,11 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // composeOverride writes a second compose file that joins every service to
 // the edge network (with a stable alias the proxy can dial) and labels
 // containers so Passify can find them. The user's file is never modified.
-func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (string, error) {
+func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (path string, names []string, err error) {
 	// Read as the deploy will run it: variables filled in from .env.
 	raw, err := output(ctx, dir, env, "docker", "compose", "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
 	if err != nil {
-		return "", fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		return "", nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
 	}
 	var parsed struct {
 		Services map[string]struct {
@@ -321,22 +342,22 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		} `json:"services"`
 	}
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return "", fmt.Errorf("compose config: %w", err)
+		return "", nil, fmt.Errorf("compose config: %w", err)
 	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
 		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file), composeProject(s))
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if len(risks) > 0 {
-			return "", fmt.Errorf("the compose file reaches the server itself (%s); allow host access on the service's Compose tab if you trust everyone who can change it", strings.Join(risks, "; "))
+			return "", nil, fmt.Errorf("the compose file reaches the server itself (%s); allow host access on the service's Compose tab if you trust everyone who can change it", strings.Join(risks, "; "))
 		}
 	}
 	services := map[string]any{}
 	lbls := labels(s, rev)
 	files, err := e.writeFiles(s, s.Spec, rev)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	envNet := envNetwork(s.EnvID)
 	targets := edgeTargets(s.Spec)
@@ -379,8 +400,8 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		},
 	}
 	b, _ := json.MarshalIndent(doc, "", "  ")
-	path := filepath.Join(e.composeRoot(s), "passify.override.json")
-	return path, os.WriteFile(path, b, 0o600)
+	path = filepath.Join(e.composeRoot(s), "passify.override.json")
+	return path, sortedKeys(parsed.Services), os.WriteFile(path, b, 0o600)
 }
 
 func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
