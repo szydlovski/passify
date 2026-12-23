@@ -261,6 +261,7 @@ func New(st *store.Store, eng Engine, dataDir string, log *slog.Logger) (*Manage
 	m := &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}, unread: map[Kind]bool{},
 		retrying: map[string]bool{}, late: map[string]time.Time{}, locks: map[string]chan struct{}{},
 		pause: 5 * time.Second, checkWait: 10 * time.Minute}
+	m.clearTmp()
 	if err := m.loadHistory(context.Background()); err != nil {
 		// Backups must go on even when the old history can't be read.
 		log.Error("read backup history", "err", err)
@@ -767,8 +768,8 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 		}
 		targets = cfg.Targets
 		up(&Item{Kind: "data", Name: "data.tar.gz.pfyb"}, func(w io.Writer) error {
-			return WriteDataArchive(ctx, w, m.dataDir, m.st.Snapshot)
-		}, verifyDataArchive)
+			return WriteDataArchive(ctx, w, m.dataDir, m.tmpDir(), m.st.Snapshot)
+		}, m.verifyDataArchive)
 	} else {
 		cfg, err := m.AppConfig(ctx)
 		if err != nil {
@@ -862,7 +863,7 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 					continue
 				}
 				up(&it, func(w io.Writer) error { return m.eng.DumpSQLite(ctx, dv, file, w) }, func(rd io.Reader) error {
-					_, err := sqlitefile.Check(ctx, rd)
+					_, err := sqlitefile.Check(ctx, rd, m.tmpDir())
 					return err
 				})
 			}
@@ -940,8 +941,8 @@ func (m *Manager) verifyFile(path string, verify func(io.Reader) error) error {
 
 // verifyDataArchive reads a data archive to the end and checks it holds
 // the database and the master key.
-func verifyDataArchive(r io.Reader) error {
-	dir, err := os.MkdirTemp("", "passify-verify-")
+func (m *Manager) verifyDataArchive(r io.Reader) error {
+	dir, err := os.MkdirTemp(m.tmpDir(), snapPrefix)
 	if err != nil {
 		return err
 	}

@@ -42,11 +42,11 @@ func TestDumpWhileOpen(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Check(ctx, bytes.NewReader(buf.Bytes()))
+	c, err := Check(ctx, bytes.NewReader(buf.Bytes()), t.TempDir())
 	if err != nil || c.Tables != 2 || c.Rows != 3 {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := Check(ctx, bytes.NewReader(buf.Bytes()[:buf.Len()/2])); err == nil {
+	if _, err := Check(ctx, bytes.NewReader(buf.Bytes()[:buf.Len()/2]), t.TempDir()); err == nil {
 		t.Fatal("a truncated dump passed")
 	}
 }
