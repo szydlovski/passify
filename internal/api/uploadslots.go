@@ -117,19 +117,29 @@ func (s *Server) createUploadURL(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// newUploadSlot makes an upload URL for v and describes it.
-func (s *Server) newUploadSlot(r *http.Request, v store.Service, ctxDir, output *string) (map[string]any, error) {
-	switch v.Spec.Kind {
+// uploadBase says why sp can't get an upload URL, before anything is made
+// for it, or the address its URL starts with.
+func (s *Server) uploadBase(r *http.Request, name string, sp *spec.Service, output *string) (string, error) {
+	switch sp.Kind {
 	case spec.KindApp, spec.KindStatic:
 	default:
-		return nil, errf(422, "not_buildable", "only apps and static sites build from source", "%s is a %s", target(v), v.Spec.Kind)
+		return "", errf(422, "not_buildable", "only apps and static sites build from source", "%s is a %s", name, sp.Kind)
 	}
-	if output != nil && v.Spec.Kind != spec.KindStatic {
-		return nil, errf(422, "invalid", "output is for static sites", "%s is not a static site", target(v))
+	if output != nil && sp.Kind != spec.KindStatic {
+		return "", errf(422, "invalid", "output is for static sites", "%s is not a static site", name)
 	}
 	base := s.publicBase(r)
 	if base == "" {
-		return nil, errf(409, "no_public_url", "set a panel domain in Settings first", "Passify needs a public address for upload URLs")
+		return "", errf(409, "no_public_url", "set a panel domain in Settings first", "Passify needs a public address for upload URLs")
+	}
+	return base, nil
+}
+
+// newUploadSlot makes an upload URL for v and describes it.
+func (s *Server) newUploadSlot(r *http.Request, v store.Service, ctxDir, output *string) (map[string]any, error) {
+	base, err := s.uploadBase(r, target(v), v.Spec, output)
+	if err != nil {
+		return nil, err
 	}
 	sl := &uploadSlot{ServiceID: v.ID, Actor: actor(r), Expires: time.Now().Add(slotTTL), Context: ctxDir, Output: output}
 	token := s.slots.add(sl)

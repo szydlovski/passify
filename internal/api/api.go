@@ -678,6 +678,11 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.domainClash(r.Context(), "", body.Spec); err != nil {
 		return err
 	}
+	if upload != nil { // or a refusal below would leave the service behind
+		if _, err := s.uploadBase(r, p.Name+"."+envName+"."+body.Name, body.Spec, upload.Output); err != nil {
+			return err
+		}
+	}
 	for k, d := range body.Inputs {
 		if err := s.st.SetInput(r.Context(), p.ID, k, strings.TrimSpace(d), actor(r)); err != nil {
 			return err

@@ -20,9 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"passify/internal/alert"
 	"passify/internal/api"
 	"passify/internal/backup"
+	"passify/internal/dns"
 	"passify/internal/engine"
+	"passify/internal/github"
+	"passify/internal/mcp"
 	"passify/internal/ops"
 	"passify/internal/proxy"
 	"passify/internal/secret"
@@ -179,7 +183,8 @@ func start(t *testing.T) *daemon {
 	}
 	adminDir := filepath.Join(dir, "caddy-admin")
 	caddy := proxy.New(proxy.Config{AdminSocket: proxy.AdminSocketPath(adminDir), HTTPPort: httpPort, HTTPSPort: httpsPort})
-	eng, err := engine.New(engine.Config{DataDir: dir, CaddyImage: "caddy:2", HTTPPort: httpPort, HTTPSPort: httpsPort,
+	dnsm := dns.New(st, log)
+	eng, err := engine.New(engine.Config{DNS: dnsm, DataDir: dir, CaddyImage: "caddy:2", HTTPPort: httpPort, HTTPSPort: httpsPort,
 		AdminDir: adminDir, Listen: "127.0.0.1:0", ProbeDirect: true}, st, caddy, log)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +217,11 @@ func start(t *testing.T) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(st, eng, runner, hub, nil, log, token, "").With(api.Options{Version: "e2e", Backups: backups})
+	gh := github.New(st)
+	nowhere := httptest.NewServer(http.NotFoundHandler()) // GitHub, without the internet
+	t.Cleanup(nowhere.Close)
+	gh.SetAPIBase(nowhere.URL)
+	srv := api.New(st, eng, runner, hub, gh, log, token, "").With(api.Options{Version: "e2e", DNS: dnsm, Backups: backups, Alerts: alert.New(st, log), MCP: mcp.HTTPHandler})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &daemon{t: t, url: ts.URL, dir: dir, eng: eng, srv: srv}
