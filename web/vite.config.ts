@@ -1,10 +1,27 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+// A stylesheet in the head holds back everything, so on a slow connection the
+// page stays blank until it is there. At the end of the body it only holds
+// back what follows: the loading screen shows at once, and the panel's script
+// still waits for the styles.
+const stylesLast: Plugin = {
+  name: "styles-last",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler(html) {
+      const links = html.match(/\s*<link rel="stylesheet"[^>]*>/g) ?? [];
+      if (!links.length) throw new Error("index.html has no stylesheet to move");
+      return links.reduce((h, l) => h.replace(l, ""), html).replace("</body>", links.map((l) => l.trim()).join("") + "\n  </body>");
+    },
+  },
+};
 
 // In development the panel talks to a local passifyd and signs in like it
 // will in production: with the API token.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), stylesLast],
   server: {
     port: 5173,
     proxy: {

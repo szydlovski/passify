@@ -414,6 +414,7 @@ func (s *Server) revokeSessions(w http.ResponseWriter, r *http.Request) error {
 // routes like /p/acme load on refresh. Hashed assets are cached for good.
 func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 	files := http.FileServerFS(panel)
+	var packed packedFiles
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)
@@ -437,6 +438,18 @@ func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 			// A new version of the panel (or its icon) must reach browsers
 			// and installed apps.
 			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if kind := packable[path.Ext(p)]; kind != "" && strings.HasPrefix(p, "assets/") {
+			w.Header().Set("Vary", "Accept-Encoding")
+			if small := packed.of(panel, p); small != nil && r.Header.Get("Range") == "" && takesGzip(r) {
+				w.Header().Set("Content-Type", kind)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(small)))
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(small)
+				}
+				return
+			}
 		}
 		files.ServeHTTP(w, r)
 	})

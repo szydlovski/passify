@@ -251,6 +251,7 @@ html, [data-theme="graphite"], [data-theme="paper"] {
 }
 
 * { box-sizing: border-box; }
+html { background: var(--bg); } /* over the loading screen of index.html */
 html, body, #root { height: 100%; }
 body {
   margin: 0;
