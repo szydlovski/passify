@@ -33,11 +33,11 @@ var cases = []kase{
 	{"delete", "kill while a service is deleted with its data", 1, []string{appImage}, killDelete},
 	{"backup", "kill during a backup of a database and a volume, and of Passify itself", 1, []string{appImage, dbImage, "alpine:3"}, killBackup},
 	{"restore", "kill during the restore of a database and of a volume", 1, []string{appImage, dbImage, "alpine:3"}, killRestore},
-	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{dbImage, newDBImage, "alpine:3"}, killUpgrade},
+	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{appImage, dbImage, newDBImage, "alpine:3"}, killUpgrade},
 	{"update", "kill while Passify replaces its own binary and starts the new one", 1, []string{appImage}, killUpdate},
 	{"compose-move", "kill while a database moves out of a compose stack", 1, []string{appImage, dbImage, "alpine:3"}, killConvert},
 	{"second-server", "lose the second server for a minute during deploys to it", 2, []string{appImage}, lostServer},
-	{"docker", "restart Docker, and stop it for a while, alone and during a deploy", 1, []string{appImage, dbImage}, dockerGone},
+	{"docker", "make Docker hang for half a minute, and cut the power during deploys", 1, []string{appImage, dbImage}, dockerGone},
 	{"disk", "fill the disk Passify's data is on", 1, []string{appImage}, diskFull},
 	{"proxy", "remove the proxy container", 1, []string{appImage}, proxyRemoved},
 }
@@ -50,8 +50,9 @@ type lab struct {
 
 	mu       sync.Mutex
 	problems []string // something is lost, stuck, or shown wrongly
-	outages  []string // down, but Passify says so
+	outages  []string // down, though Passify says so
 	kills    int
+	missed   int // kills after the operation had ended
 	log      strings.Builder
 }
 
@@ -107,7 +108,7 @@ func main() {
 	var mu sync.Mutex
 	running := map[*lab]bool{}
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-stop
 		mu.Lock()
@@ -130,7 +131,10 @@ func main() {
 		if err == nil {
 			err = c.run(l)
 		}
-		bad := err != nil || len(l.problems) > 0
+		if l.missed*2 > l.kills {
+			l.problem("%d of %d faults came too late to interrupt anything", l.missed, l.kills)
+		}
+		bad := err != nil || len(l.problems) > 0 || len(l.outages) > 0
 		serverLog := ""
 		if err != nil {
 			serverLog, _ = l.Fleet("logs", "main")
@@ -148,7 +152,7 @@ func main() {
 			verdict = "✗"
 			failed++
 		}
-		fmt.Printf("%s %s: %d faults, %d problems, %d outages (%.0fs)\n%s", verdict, c.name, l.kills, len(l.problems), len(l.outages), time.Since(at).Seconds(), l.log.String())
+		fmt.Printf("%s %s: %d faults (%d too late), %d problems, %d outages (%.0fs)\n%s", verdict, c.name, l.kills, l.missed, len(l.problems), len(l.outages), time.Since(at).Seconds(), l.log.String())
 		if err != nil {
 			fmt.Printf("    the case stopped: %v\n%s\n", err, testserver.Tail(serverLog, 2500))
 		}

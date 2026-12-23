@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Fault tests for Passify: kill -9 at every step of what it does, and other
-# trouble (Docker gone, a full disk, the proxy removed), each followed by the
-# same checks: it starts, the version that worked still serves, no data is
-# lost, nothing piles up, and the next deploy works.
+# trouble (Docker hanging, a power cut, a full disk, the proxy removed, the
+# second server lost), each followed by checks: it starts, the version that
+# worked still serves, no data is lost, and the next try works. The kills also
+# check that nothing piles up. A site that stays down fails the case, and so do
+# faults that mostly come too late to interrupt anything.
 #
 #   run.sh <passifyd> [case…]     all cases, or the named ones
 #   run.sh --help                 lists them

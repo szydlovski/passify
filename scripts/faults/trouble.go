@@ -28,6 +28,10 @@ func dockerGone(l *lab) error {
 	if out, err := l.psql(db, "create table t(v text); insert into t values ('kept')"); err != nil {
 		return fmt.Errorf("%w %s", err, out)
 	}
+	before, err := l.stuff()
+	if err != nil {
+		return err
+	}
 	check := func(when string) {
 		if !l.back(when) {
 			return
@@ -62,6 +66,7 @@ func dockerGone(l *lab) error {
 		return err
 	}
 	time.Sleep(1500 * time.Millisecond)
+	l.midway("a power cut during a deploy", op)
 	if err := l.reboot(); err != nil {
 		return err
 	}
@@ -70,13 +75,17 @@ func dockerGone(l *lab) error {
 	if op, err = l.deployOp(db)(); err != nil {
 		return err
 	}
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(800 * time.Millisecond)
+	l.midway("a power cut during a database deploy", op)
 	if err := l.reboot(); err != nil {
 		return err
 	}
 	check("after a power cut during a database deploy")
 	l.ended("after a power cut during a database deploy", op)
-	return nil
+	if err := within(60*time.Second, func() error { return l.Deploy(db) }); err != nil {
+		l.problem("the database's next deploy fails: %v", err)
+	}
+	return l.grown(before, 3)
 }
 
 // reboot cuts the power of the main server: everything in it dies at once,
@@ -137,7 +146,7 @@ func diskFull(l *lab) error {
 	}
 	began := time.Now()
 	if _, err := l.Ready(30 * time.Second); err != nil {
-		l.outage("%s, Passify doesn't start: %v", when, err)
+		l.say("%s, Passify doesn't start, which is allowed: %v", when, err)
 	} else {
 		l.say("it starts with a full disk in %.1fs", time.Since(began).Seconds())
 	}

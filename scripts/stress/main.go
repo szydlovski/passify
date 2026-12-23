@@ -96,7 +96,7 @@ func main() {
 
 func (l *lab) measure(sc scenario, builds []string, rounds int, cpus float64, out string, keep bool) (bool, error) {
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-stop
 		if !keep {
@@ -168,7 +168,9 @@ func (l *lab) measure(sc scenario, builds []string, rounds int, cpus float64, ou
 	problems := 0
 	for _, r := range rs {
 		for _, p := range r.Problems {
-			problems++
+			if r.Build == new { // the older build is only there to compare with
+				problems++
+			}
 			fmt.Printf("  ✗ %s, round %d: %s\n", r.Build, r.Round, p)
 		}
 	}

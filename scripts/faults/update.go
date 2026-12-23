@@ -71,7 +71,7 @@ func killUpdate(l *lab) error {
 	}
 
 	if _, err := exec.LookPath("strace"); err != nil {
-		l.say("strace isn't installed: the swap itself wasn't tried")
+		return fmt.Errorf("the swap itself can't be tried without strace: %w", err)
 	} else {
 		for n, what := range []string{"as the old binary is set aside", "as the new binary takes its place"} {
 			when := "update, killed " + what
@@ -90,8 +90,8 @@ func killUpdate(l *lab) error {
 			err = update()
 			_ = trace.Process.Signal(syscall.SIGTERM)
 			_ = trace.Wait()
-			if err == nil {
-				l.say("%s: the update got through, so nothing was killed", when)
+			if now, _ := l.pid(); err == nil || strings.Contains(err.Error(), "the update answers") || now == pid {
+				return fmt.Errorf("%s: nothing was killed (%v)", when, err)
 			}
 			if err := settled(when); err != nil {
 				return err

@@ -90,11 +90,15 @@ docker exec "$c" psql -tA -h 127.0.0.1 -U app -d app -c `
 		return nil
 	}
 
-	id, err := fresh(0)
-	if err != nil {
+	// The project's network stays for its next service.
+	if _, err := l.create("stays", web("stays.faults.test", "here.")); err != nil {
 		return err
 	}
 	before, err := l.stuff()
+	if err != nil {
+		return err
+	}
+	id, err := fresh(0)
 	if err != nil {
 		return err
 	}

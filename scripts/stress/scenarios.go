@@ -186,6 +186,15 @@ func runTraffic(l *lab, r *result) error {
 	close(done)
 	wg.Wait()
 	r.times("request during deploys", ds)
+	stalled := 0
+	for _, d := range ds {
+		if d > time.Second {
+			stalled++
+		}
+	}
+	if stalled > 0 {
+		r.problem("%d of %d requests took over a second during %d deploys", stalled, len(ds), deploys)
+	}
 	for why, n := range failed {
 		r.problem("%d of %d requests failed during %d deploys: %s", n, len(ds), deploys, why)
 	}
@@ -478,7 +487,7 @@ func runLoop(l *lab, r *result) error {
 		}
 	}
 	l.settled(r)
-	r.set("rounds", float64(rounds))
+	r.set("one round, seconds", l.minutes*60/float64(max(rounds, 1)))
 	// The first fifth is warming up. After it, the second half may not sit
 	// clearly above the first.
 	for _, g := range []struct {

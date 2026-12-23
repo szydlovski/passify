@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -65,7 +66,9 @@ func (l *lab) status(id string) (status, error) {
 func (l *lab) page(host string) (int, string, error) {
 	req, _ := http.NewRequest("GET", "http://"+l.IP+"/", nil)
 	req.Host = host
-	res, err := l.HTTP.Do(req)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // slower isn't an answer
+	defer cancel()
+	res, err := l.HTTP.Do(req.WithContext(ctx))
 	if err != nil {
 		return 0, "", err
 	}
@@ -374,6 +377,9 @@ func killLifecycle(l *lab) error {
 					}
 				}
 				if s.Status.State != "running" {
+					if what == "restart" {
+						l.outage("%s: it stays %s", when, s.Status.State)
+					}
 					if err := do("start"); err != nil {
 						l.problem("%s: starting it fails: %v", when, err)
 						if err := l.Deploy(id); err != nil {
@@ -430,8 +436,11 @@ func killDelete(l *lab) error {
 			return fmt.Errorf("Passify doesn't start again")
 		}
 		l.ended(when, op)
-		if _, err := l.status(id); err != nil {
+		if _, err := l.status(id); err != nil && strings.Contains(err.Error(), ": 404") {
 			continue // it went through
+		} else if err != nil {
+			l.problem("%s: %v", when, err)
+			continue
 		}
 		// Still there: deleting it again must work.
 		o, err := del(id)()

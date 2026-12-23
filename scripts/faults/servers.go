@@ -7,8 +7,7 @@ import (
 )
 
 // lostServer takes the second server away for a minute while a service is
-// deployed to it: the link cut, the server frozen, its agent killed, Docker
-// there restarted. The main server's services never notice.
+// deployed to it: the link cut, the server frozen, its agent killed. The main server's services never notice.
 func lostServer(l *lab) error {
 	if err := l.project(); err != nil {
 		return err
@@ -40,7 +39,7 @@ func lostServer(l *lab) error {
 	}{
 		{"the link to it is cut", fleet("cut", "all"), fleet("heal")},
 		{"it hangs", fleet("freeze", "node2"), fleet("thaw", "node2")},
-		{"its agent is killed", fleet("kill", "node2"), nil},
+		{"its agent is killed", l.killAgent, nil},
 	}
 	for _, f := range faults {
 		for _, delay := range []time.Duration{0, 1500 * time.Millisecond} {
@@ -56,6 +55,7 @@ func lostServer(l *lab) error {
 				return fmt.Errorf("%s: %w", when, err)
 			}
 			time.Sleep(delay)
+			l.midway(when, op)
 			l.kills++
 			if err := f.do(); err != nil {
 				return err
@@ -120,4 +120,22 @@ func (l *lab) meanwhile(when, near string) {
 	if err := l.Deploy(near); err != nil {
 		l.problem("%s: a deploy on the main server fails: %v", when, err)
 	}
+}
+
+// killAgent kills passifyd on the second server and waits for it to be back.
+func (l *lab) killAgent() error {
+	const pid = "cat /opt/passify/pid"
+	was, err := l.Sh("node2", pid)
+	if err != nil {
+		return err
+	}
+	if _, err := l.Fleet("kill", "node2"); err != nil {
+		return err
+	}
+	return within(15*time.Second, func() error {
+		if now, err := l.Sh("node2", pid); err != nil || now == was {
+			return fmt.Errorf("the agent wasn't killed (%v)", err)
+		}
+		return nil
+	})
 }

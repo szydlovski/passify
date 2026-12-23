@@ -113,6 +113,11 @@ func killBackup(l *lab) error {
 		return err
 	}
 	for _, kind := range []string{"apps", "system"} {
+		if kind == "system" { // enough that a backup of it takes a while
+			if _, err := l.Sh("main", "head -c 200000000 /dev/urandom > /data/extra"); err != nil {
+				return err
+			}
+		}
 		last, err := l.startBackup(kind)
 		if err != nil {
 			return err
@@ -160,6 +165,9 @@ func killBackup(l *lab) error {
 			if err != nil {
 				return err
 			}
+			if len(rs) > 0 && rs[0].ID != last && rs[0].State == "succeeded" {
+				l.miss(when)
+			}
 			if len(rs) == 0 || rs[0].ID == last {
 				l.problem("%s: nothing in the list says that a backup was cut short", when)
 			}
@@ -177,7 +185,7 @@ func killBackup(l *lab) error {
 		if err != nil {
 			l.problem("the next %s backup after %d kills: %v", kind, kills, err)
 		}
-		l.say("%s backup: killed at %d moments", kind, kills)
+		l.say("%s backup: killed %d times", kind, kills)
 		if err := l.grown(before, kills); err != nil {
 			return err
 		}
@@ -296,11 +304,15 @@ func killUpgrade(l *lab) error {
 		}
 		return err
 	}
-	id, err := fresh(0)
-	if err != nil {
+	// The project's network stays for its next service.
+	if _, err := l.create("stays", web("stays.faults.test", "here.")); err != nil {
 		return err
 	}
 	before, err := l.stuff()
+	if err != nil {
+		return err
+	}
+	id, err := fresh(0)
 	if err != nil {
 		return err
 	}

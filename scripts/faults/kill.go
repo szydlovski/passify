@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -35,10 +36,29 @@ func (l *lab) pid() (int, error) {
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
 		if len(f) == 2 && f[1] == "/opt/passify/passifyd" {
-			return strconv.Atoi(f[0])
+			pid, err := strconv.Atoi(f[0])
+			if err != nil {
+				return 0, err
+			}
+			return pid, l.ours(pid)
 		}
 	}
 	return 0, fmt.Errorf("passifyd isn't running")
+}
+
+// ours makes sure that a number Docker gave is that process here too: with a
+// Docker on another machine it would be someone else's.
+func (l *lab) ours(pid int) error {
+	box, err := exec.Command("docker", "inspect", "-f", "{{.Id}}", l.Name+"-main").Output()
+	if err != nil {
+		return err
+	}
+	cmd, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	group, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if !strings.HasPrefix(string(cmd), "/opt/passify/passifyd") || !strings.Contains(string(group), strings.TrimSpace(string(box))) {
+		return fmt.Errorf("process %d isn't passifyd on this machine: run this where Docker runs", pid)
+	}
+	return nil
 }
 
 func (l *lab) kill() error {
@@ -159,21 +179,45 @@ func (l *lab) killAt(service string, m at, start func() (string, error)) (string
 	if err != nil {
 		return "", err
 	}
-	for e := range evs {
-		if e.Op.ID != id {
-			continue
-		}
-		for _, s := range e.Op.Steps {
-			if s.Name == m.step && s.State == "running" {
-				time.Sleep(m.after)
+	var due <-chan time.Time
+	for {
+		select {
+		case <-due:
+			return id, l.kill()
+		case e, ok := <-evs:
+			if !ok {
+				return id, fmt.Errorf("the events ended before %s", m)
+			}
+			if e.Op.ID != id {
+				continue
+			}
+			if e.Op.State != "running" && e.Op.State != "queued" {
+				// It was quicker this time: killed now, it proves nothing.
+				l.miss(m.String())
 				return id, l.kill()
 			}
-		}
-		if e.Op.State != "running" && e.Op.State != "queued" {
-			break // it went another way this time, or ended first
+			for _, s := range e.Op.Steps {
+				if due == nil && s.Name == m.step && s.State == "running" {
+					due = time.After(m.after)
+				}
+			}
 		}
 	}
-	return id, l.kill()
+}
+
+// miss notes a fault that came after what it was meant to interrupt. A case
+// most of whose faults missed doesn't pass.
+func (l *lab) miss(when string) {
+	l.missed++
+	l.say("too late: it had ended already (%s)", when)
+}
+
+// midway checks that an operation is still under way as a fault begins.
+func (l *lab) midway(when, id string) {
+	var op testserver.Operation
+	if err := l.API("GET", "/operations/"+id, nil, &op); err != nil || op.State != "running" && op.State != "queued" {
+		l.miss(when)
+	}
 }
 
 // back waits for passifyd after a fault and checks that the panel opens.
@@ -218,7 +262,7 @@ func (l *lab) stuff() (stuff, error) {
 	// The database, its journal, and what the proxy and backups keep on
 	// purpose are left out.
 	out, err := l.Sh("main", `docker ps -a --format '{{.Names}}'; echo ==; docker volume ls -q; echo ==; docker network ls --format '{{.Name}}'; echo ==;
-cd /data && find . -mindepth 1 -maxdepth 4 \( -name 'passify.db*' -o -path './caddy-admin*' -o -path './backups/*' \) -prune -o -print; ls -d /tmp/* 2>/dev/null; true`)
+cd /data && find . -mindepth 1 -maxdepth 4 \( -name 'passify.db*' -o -path './caddy-admin*' -o -path './backups/*' \) -prune -o -print; find ./backups -name '.snap-*' 2>/dev/null; ls -d /tmp/* 2>/dev/null; true`)
 	if err != nil {
 		return stuff{}, err
 	}
