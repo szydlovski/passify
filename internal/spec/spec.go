@@ -467,6 +467,7 @@ type Domain struct {
 	// when Passify manages its DNS. Off by default: certificates are then
 	// issued directly, with nothing in between.
 	Proxied bool `json:"proxied,omitempty"`
+	DomainOptions
 }
 
 func (d Domain) TLS() bool { return d.HTTPS == nil || *d.HTTPS }
@@ -585,7 +586,8 @@ func (s *Service) Normalize(name string) {
 		}
 	}
 	for i := range s.Domains {
-		if s.Kind == KindStatic && s.Domains[i].Port == 0 {
+		s.Domains[i].normalizeOptions()
+		if s.Kind == KindStatic && s.Domains[i].Port == 0 && s.Domains[i].Serves() {
 			s.Domains[i].Port = 80 // nothing listens: the proxy serves the files
 		}
 		s.Domains[i].Host = strings.ToLower(strings.TrimSpace(s.Domains[i].Host))
@@ -721,7 +723,7 @@ func (s *Service) Validate() error {
 			add("bucket.quota: must be 0 (none) or more GiB")
 		}
 		for i, d := range s.Domains {
-			if d.Port != BucketAPIPort && d.Port != BucketWebPort {
+			if d.Serves() && d.Port != BucketAPIPort && d.Port != BucketWebPort {
 				add("domains[%d]: port must be %d (S3 API) or %d (public files)", i, BucketAPIPort, BucketWebPort)
 			}
 		}
@@ -835,12 +837,13 @@ func (s *Service) Validate() error {
 		if d.Host != "" && !hostRe.MatchString(d.Host) {
 			add("domains[%d]: %q is not a host name", i, d.Host)
 		}
-		if d.Port <= 0 || d.Port > 65535 {
+		if d.Serves() && (d.Port <= 0 || d.Port > 65535) {
 			add("domains[%d]: port must be 1-65535", i)
 		}
-		if s.Kind == KindCompose && d.Target == "" {
+		if s.Kind == KindCompose && d.Target == "" && d.Serves() {
 			add("domains[%d]: target (compose service) is required", i)
 		}
+		d.checkOptions(add, fmt.Sprintf("domains[%d]", i))
 		paths := d.Paths
 		if len(paths) == 0 {
 			paths = []string{"/"}
@@ -856,6 +859,7 @@ func (s *Service) Validate() error {
 			seen[k] = true
 		}
 	}
+	checkHosts(s.Domains, add)
 	if s.Database != nil {
 		dbs := map[string]bool{s.Database.Database: true}
 		for i, d := range s.Database.Databases {

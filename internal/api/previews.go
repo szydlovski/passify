@@ -87,7 +87,8 @@ type previewState struct {
 	running  map[string]bool          // project id + "#" + number
 	pending  map[string]previewAction // the latest request while one runs
 	seen     map[string]time.Time     // preview host → last request
-	codes    map[string]previewCode   // sign-in codes
+	codes    map[string]gateCode      // sign-in codes
+	gates    map[string]gate          // "host service" → a protected domain's gate
 	hosts    map[string]previewHost   // preview host → its environment
 	cookieMu sync.Mutex
 	key      []byte
@@ -104,7 +105,7 @@ type previewAction struct {
 
 func newPreviewState() *previewState {
 	return &previewState{running: map[string]bool{}, pending: map[string]previewAction{},
-		seen: map[string]time.Time{}, codes: map[string]previewCode{}}
+		seen: map[string]time.Time{}, codes: map[string]gateCode{}}
 }
 
 func previewEnvName(n int) string { return "pr-" + strconv.Itoa(n) }
@@ -286,6 +287,7 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 				if v, err = s.st.CreateService(ctx, env.ID, b.Name, who, sp); err != nil {
 					return err
 				}
+				s.copyAccess(ctx, b.ID, v.ID)
 			} else {
 				full, err := s.st.Service(ctx, v.ID)
 				if err != nil {
@@ -434,14 +436,14 @@ func previewSpec(b store.Service, hosts map[string]string, pv *store.Preview, pr
 	for _, d := range sp.Domains {
 		if !d.Platform() {
 			nh, ok := hosts[d.Host]
-			if !ok {
+			if !ok || !d.Serves() {
 				continue
 			}
 			d.Host, d.HTTPS, d.Proxied = nh, nil, false
 		}
 		ds = append(ds, d)
 	}
-	sp.Domains = ds
+	sp.Domains = copiedDomains(ds, pv != nil)
 	// Server ports belong to one service; a copy would take them twice.
 	sp.Ports = nil
 	if pv != nil {

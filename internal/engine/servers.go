@@ -178,7 +178,7 @@ func (e *Engine) meshActive(ctx context.Context) bool {
 // TCP ports, database or bucket ports, and what the image exposes.
 func (e *Engine) servicePorts(ctx context.Context, sp *spec.Service, image string) []int {
 	set := map[int]bool{}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		set[d.Port] = true
 	}
 	for _, p := range sp.Ports {
@@ -594,7 +594,7 @@ func StackPorts(sp *spec.Service) map[int]string {
 	if sp == nil {
 		return out
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		out[d.Port] = d.Target
 	}
 	for _, p := range sp.Ports {
@@ -614,7 +614,7 @@ func stackPortClash(sp *spec.Service) error {
 		seen[port] = target
 		return nil
 	}
-	for _, d := range sp.Domains {
+	for _, d := range sp.Served() {
 		if err := check(d.Port, d.Target); err != nil {
 			return err
 		}

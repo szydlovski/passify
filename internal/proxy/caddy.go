@@ -41,6 +41,12 @@ type Route struct {
 	Static *StaticSite `json:"static,omitempty"`
 	// AccessLog logs requests to this host (previews: idle detection).
 	AccessLog bool `json:"-"`
+	// Redirect answers with another address instead of the service.
+	Redirect *Redirect `json:"redirect,omitempty"`
+	// Guard is who may use the route; nil is everyone.
+	Guard *Guard `json:"guard,omitempty"`
+	// Headers are set on every response, Passify's own pages included.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // PEMCert is a certificate Passify obtained itself (the platform
@@ -186,6 +192,10 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			handler["headers"] = map[string]any{"request": map[string]any{"set": map[string]any{"X-Forwarded-Proto": []string{"https"}}}}
 		}
 		switch {
+		case r.Guard != nil && len(r.Before) == 0:
+			handler = Refuse()
+		case r.Redirect != nil:
+			handler = r.Redirect.handler()
 		case r.Handle != nil:
 			handler = r.Handle
 		case r.Stopped:
@@ -193,7 +203,10 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		case r.Static != nil:
 			handler = r.Static.handler()
 		}
-		handlers := make([]any, 0, len(r.Before)+1)
+		handlers := make([]any, 0, len(r.Before)+2)
+		if len(r.Headers) > 0 {
+			handlers = append(handlers, responseHeaders(r.Headers))
+		}
 		for _, b := range r.Before {
 			handlers = append(handlers, b)
 		}

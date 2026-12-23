@@ -502,6 +502,14 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			if host == "" {
 				continue
 			}
+			generated := d.Platform()
+			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
+			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
+			tls := (d.TLS() || generated) && !edge
+			if !d.Serves() {
+				routes = append(routes, domainOptions(proxy.Route{Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID}, s, d))
+				continue
+			}
 			var up string
 			var site *proxy.StaticSite
 			port := d.Port
@@ -532,14 +540,10 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			} else {
 				continue
 			}
-			generated := d.Platform()
-			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
-			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
-			tls := (d.TLS() || generated) && !edge
-			routes = append(routes, proxy.Route{
+			routes = append(routes, domainOptions(proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
 				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
-			})
+			}, s, d))
 		}
 	}
 	routes = dropShadowed(routes)

@@ -2,20 +2,10 @@ package api
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
-	"errors"
 	"fmt"
-	"html"
-	"net"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -25,28 +15,19 @@ import (
 
 // Previews sit behind protection and wake on demand, both through
 // passifyd: the proxy asks /__passify/check on the preview's own host
-// before every request (forward auth), and sends a sleeping preview's
-// traffic to passifyd, which starts it and shows a short "waking up" page.
-//
-// Panel sign-in can't use the panel's cookie (it belongs to the panel's
-// host and must never reach apps), so the panel hands the preview host a
-// one-time code, and the preview host sets a cookie of its own.
+// before every request (forward auth, see gate.go), and sends a sleeping
+// preview's traffic to passifyd, which starts it and shows a short "waking
+// up" page.
 
 const (
 	previewCookie = "passify_preview"
 	keyCookieKey  = "previews.cookieKey"
-	previewPath   = "/__passify"
+	previewPath   = gatePath
 )
 
-// PreviewRouteID marks the routes that send /__passify on preview hosts
-// to passifyd.
+// PreviewRouteID marks the routes that send /__passify on previews and
+// protected domains to passifyd.
 const PreviewRouteID = "passify-preview"
-
-type previewCode struct {
-	envID string
-	host  string
-	exp   time.Time
-}
 
 // previewHost is what the routes say about one preview host.
 type previewHost struct {
@@ -91,45 +72,28 @@ func (s *Server) previewRoutes(ctx context.Context, routes []proxy.Route) []prox
 		ph := previewHost{envID: e.ID, projectID: e.ProjectID, protection: cfg.Protection,
 			asleep: e.Preview.State == "sleeping" || e.Preview.State == "waking"}
 		r.AccessLog = true
+		protected := cfg.Protection == "signin" || cfg.Protection == "password"
 		if up == "" {
-			continue // passifyd can't be reached by the proxy: no waking or protection
+			// passifyd can't be reached by the proxy: no waking, and a
+			// protected preview stays shut.
+			if protected {
+				r.Handle = proxy.Refuse()
+			}
+			continue
 		}
 		if ph.asleep {
 			r.Handle = reverseProxy(up)
 		}
-		if cfg.Protection == "signin" || cfg.Protection == "password" {
-			r.Before = []map[string]any{forwardAuth(up)}
+		if protected {
+			r.Before = []map[string]any{forwardAuth(up, previewPath)}
 		}
 		if _, seen := hosts[r.Host]; !seen {
-			extra = append(extra, proxy.Route{Host: r.Host, Paths: []string{previewPath}, TLS: r.TLS, Generated: r.Generated,
-				ServiceID: PreviewRouteID, Upstream: up, Handle: reverseProxy(up)})
+			extra = append(extra, gateRoute(*r, up))
 		}
 		hosts[r.Host] = ph
 	}
 	s.setPreviewHosts(hosts)
 	return append(routes, extra...)
-}
-
-func reverseProxy(up string) map[string]any {
-	return map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]any{"dial": up}}}
-}
-
-// forwardAuth is Caddy's forward_auth directive in JSON: a 2xx answer
-// lets the request through; anything else is returned to the visitor.
-func forwardAuth(up string) map[string]any {
-	return map[string]any{
-		"handler":   "reverse_proxy",
-		"upstreams": []any{map[string]any{"dial": up}},
-		"rewrite":   map[string]any{"method": "GET", "uri": previewPath + "/check"},
-		"headers": map[string]any{"request": map[string]any{"set": map[string]any{
-			"X-Forwarded-Method": []string{"{http.request.method}"},
-			"X-Forwarded-Uri":    []string{"{http.request.uri}"},
-		}}},
-		"handle_response": []any{map[string]any{
-			"match":  map[string]any{"status_code": []int{2}},
-			"routes": []any{map[string]any{"handle": []any{map[string]any{"handler": "vars"}}}},
-		}},
-	}
 }
 
 func (s *Server) setPreviewHosts(h map[string]previewHost) {
@@ -145,116 +109,38 @@ func (s *Server) previewHostInfo(host string) (previewHost, bool) {
 	if s.previews == nil {
 		return previewHost{}, false
 	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
 	s.previews.mu.Lock()
 	defer s.previews.mu.Unlock()
-	ph, ok := s.previews.hosts[strings.ToLower(host)]
+	ph, ok := s.previews.hosts[hostOnly(host)]
 	return ph, ok
 }
 
 // previewFront answers requests the proxy sends for preview hosts.
 func (s *Server) previewFront(w http.ResponseWriter, r *http.Request, ph previewHost) {
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
+	host := hostOnly(r.Host)
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.URL.Path {
 	case previewPath + "/check":
-		s.previewCheck(w, r, ph, host)
+		s.gateCheck(w, r, s.previewGate(ph), host)
 	case previewPath + "/auth":
-		s.previewAuth(w, r, ph, host)
+		s.gateAuth(w, r, s.previewGate(ph), host)
 	default:
 		s.previewWaking(w, r, ph)
 	}
 }
 
-func (s *Server) previewCheck(w http.ResponseWriter, r *http.Request, ph previewHost, host string) {
-	if ph.protection != "signin" && ph.protection != "password" {
-		w.WriteHeader(204)
-		return
+// previewGate is the protection a project set for its previews; cookies
+// are good for one preview environment.
+func (s *Server) previewGate(ph previewHost) gate {
+	g := gate{base: previewPath, cookie: previewCookie, scope: ph.envID, what: "preview",
+		password: func(ctx context.Context, got string) bool {
+			cfg, err := s.previewSettings(ctx, ph.projectID)
+			return err == nil && cfg.passwordOK(got)
+		}}
+	if ph.protection == "signin" || ph.protection == "password" {
+		g.mode = ph.protection
 	}
-	if s.validPreviewCookie(r, ph.envID) {
-		w.WriteHeader(204)
-		return
-	}
-	uri := r.Header.Get("X-Forwarded-Uri")
-	if !localPath(uri) {
-		uri = "/"
-	}
-	if m := r.Header.Get("X-Forwarded-Method"); m != "" && m != http.MethodGet && m != http.MethodHead {
-		http.Error(w, "This preview needs you to sign in first: open it in a browser.", http.StatusUnauthorized)
-		return
-	}
-	if ph.protection == "password" {
-		http.Redirect(w, r, "https://"+host+previewPath+"/auth?return="+url.QueryEscape(uri), http.StatusFound)
-		return
-	}
-	panel := s.eng.PanelHost(r.Context())
-	if panel == "" {
-		http.Error(w, "This preview is protected by Passify sign-in, but the panel has no domain to sign in at. Set one in Settings, or switch the project's previews to a password.", http.StatusUnauthorized)
-		return
-	}
-	q := url.Values{"host": {host}, "return": {uri}}
-	http.Redirect(w, r, "https://"+panel+"/api/v1/previews/signin?"+q.Encode(), http.StatusFound)
-}
-
-func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request, ph previewHost, host string) {
-	ret := r.URL.Query().Get("return")
-	if r.Method == http.MethodPost {
-		ret = r.PostFormValue("return")
-	}
-	if !localPath(ret) {
-		ret = "/"
-	}
-	if code := r.URL.Query().Get("code"); code != "" {
-		s.previews.mu.Lock()
-		c, ok := s.previews.codes[code]
-		delete(s.previews.codes, code)
-		s.previews.mu.Unlock()
-		if !ok || time.Now().After(c.exp) || c.envID != ph.envID || c.host != host {
-			http.Error(w, "This sign-in link expired. Open the preview again.", http.StatusUnauthorized)
-			return
-		}
-		s.setPreviewCookie(w, ph.envID)
-		http.Redirect(w, r, ret, http.StatusFound)
-		return
-	}
-	if ph.protection != "password" {
-		http.Redirect(w, r, ret, http.StatusFound)
-		return
-	}
-	wrong := false
-	if r.Method == http.MethodPost {
-		key := "preview:" + s.clientIP(r)
-		if wait := s.limit.wait(key); wait > 0 {
-			http.Error(w, "Too many wrong passwords. Try again in a minute.", http.StatusTooManyRequests)
-			return
-		}
-		cfg, err := s.previewSettings(r.Context(), ph.projectID)
-		if err == nil && cfg.passwordOK(r.PostFormValue("password")) {
-			s.limit.record(key, true)
-			s.setPreviewCookie(w, ph.envID)
-			http.Redirect(w, r, ret, http.StatusSeeOther)
-			return
-		}
-		s.limit.record(key, false)
-		wrong = true
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if wrong {
-		w.WriteHeader(http.StatusUnauthorized)
-	}
-	msg := ""
-	if wrong {
-		msg = `<p class="err">That's not the password.</p>`
-	}
-	fmt.Fprintf(w, previewPage, "Preview", `<h1>This preview is private</h1><p>Enter the preview password to continue.</p>`+msg+
-		`<form method="post" action="`+previewPath+`/auth"><input type="hidden" name="return" value="`+html.EscapeString(ret)+`">`+
-		`<input type="password" name="password" autofocus autocomplete="current-password" placeholder="Password">`+
-		`<button type="submit">Continue</button></form>`)
+	return g
 }
 
 func (s *Server) previewWaking(w http.ResponseWriter, r *http.Request, ph previewHost) {
@@ -282,93 +168,6 @@ input{width:100%%;box-sizing:border-box;padding:10px 12px;border-radius:8px;bord
 button{width:100%%;padding:10px;border-radius:8px;border:0;background:#6d5efc;color:#fff;font-size:15px;cursor:pointer}
 .err{color:#ff7b72}.spin{width:28px;height:28px;margin:0 auto;border:3px solid #2c313c;border-top-color:#6d5efc;border-radius:50%%;animation:s 1s linear infinite}
 @keyframes s{to{transform:rotate(360deg)}}</style></head><body><main>%s</main></body></html>`
-
-// previewSignin runs on the panel's host: a signed-in person gets a
-// one-time code for the preview host; anyone else signs in first.
-func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
-	host := strings.ToLower(r.URL.Query().Get("host"))
-	ret := r.URL.Query().Get("return")
-	if !localPath(ret) {
-		ret = "/"
-	}
-	ph, ok := s.previewHostInfo(host)
-	if !ok {
-		return errf(404, "not_found", "", "%s is not a preview", host)
-	}
-	if _, ok := s.identify(r, false); !ok {
-		http.Redirect(w, r, "/preview-signin?"+r.URL.RawQuery, http.StatusFound)
-		return nil
-	}
-	code := randomString(24)
-	s.previews.mu.Lock()
-	for k, c := range s.previews.codes {
-		if time.Now().After(c.exp) {
-			delete(s.previews.codes, k)
-		}
-	}
-	s.previews.codes[code] = previewCode{envID: ph.envID, host: host, exp: time.Now().Add(time.Minute)}
-	s.previews.mu.Unlock()
-	q := url.Values{"code": {code}, "return": {ret}}
-	http.Redirect(w, r, "https://"+host+previewPath+"/auth?"+q.Encode(), http.StatusFound)
-	return nil
-}
-
-func (s *Server) cookieKey(ctx context.Context) []byte {
-	s.previews.cookieMu.Lock()
-	defer s.previews.cookieMu.Unlock()
-	if s.previews.key != nil {
-		return s.previews.key
-	}
-	b, err := s.st.Setting(ctx, keyCookieKey)
-	if errors.Is(err, store.ErrNotFound) || len(b) < 32 {
-		b = make([]byte, 32)
-		_, _ = rand.Read(b)
-		if err := s.st.SetSetting(ctx, keyCookieKey, b); err != nil {
-			return nil
-		}
-	} else if err != nil {
-		return nil
-	}
-	s.previews.key = b
-	return b
-}
-
-func (s *Server) previewToken(ctx context.Context, envID string, exp time.Time) string {
-	payload := envID + "|" + strconv.FormatInt(exp.Unix(), 10)
-	mac := hmac.New(sha256.New, s.cookieKey(ctx))
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func (s *Server) setPreviewCookie(w http.ResponseWriter, envID string) {
-	exp := time.Now().Add(7 * 24 * time.Hour)
-	http.SetCookie(w, &http.Cookie{Name: previewCookie, Value: s.previewToken(context.Background(), envID, exp), Path: "/",
-		Expires: exp, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-}
-
-func (s *Server) validPreviewCookie(r *http.Request, envID string) bool {
-	c, err := r.Cookie(previewCookie)
-	if err != nil {
-		return false
-	}
-	p64, sig, ok := strings.Cut(c.Value, ".")
-	if !ok {
-		return false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(p64)
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, s.cookieKey(r.Context()))
-	mac.Write(payload)
-	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(sig), []byte(want)) {
-		return false
-	}
-	id, expS, _ := strings.Cut(string(payload), "|")
-	exp, err := strconv.ParseInt(expS, 10, 64)
-	return err == nil && id == envID && time.Now().Unix() < exp
-}
 
 // passwordOK checks a visitor's preview password against the stored hash
 // (or the plain password settings from before 1.0.4 kept).

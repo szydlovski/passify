@@ -83,8 +83,8 @@ func TestPreviewPasswordDoor(t *testing.T) {
 		"no signature":      base64.RawURLEncoding.EncodeToString([]byte(envID + "|" + future)),
 		"empty signature":   p64 + ".",
 		"payload swapped":   base64.RawURLEncoding.EncodeToString([]byte(envID+"|"+strconv.FormatInt(time.Now().Add(1000*time.Hour).Unix(), 10))) + "." + sig,
-		"expired":           f.s.previewToken(context.Background(), envID, time.Now().Add(-time.Minute)),
-		"another preview's": f.s.previewToken(context.Background(), "env_pr6", time.Now().Add(time.Hour)),
+		"expired":           f.s.gateToken(context.Background(), envID, time.Now().Add(-time.Minute)),
+		"another preview's": f.s.gateToken(context.Background(), "env_pr6", time.Now().Add(time.Hour)),
 		"not base64":        "%%%." + sig,
 	}
 	for name, c := range forged {

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -156,6 +157,9 @@ func (s *Server) serverCheck(ctx context.Context, sp *spec.Service) error {
 // the new one; say what it leaves behind.
 func (s *Server) moveWarnings(ctx context.Context, v store.Service, sp *spec.Service) []string {
 	out := s.domainWarnings(ctx, v.Spec, sp)
+	if v.Spec != nil && sp != nil && !reflect.DeepEqual(v.Spec.Domains, sp.Domains) {
+		out = append(out, s.accessWarnings(ctx, v.ID, sp)...)
+	}
 	if w := s.serverMoveWarning(ctx, v, sp); w != "" {
 		out = append(out, w)
 	}
