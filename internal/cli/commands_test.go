@@ -721,3 +721,16 @@ func TestDomainPasswordAndUptime(t *testing.T) {
 		t.Error("the range isn't sent")
 	}
 }
+
+func TestMoveDatabase(t *testing.T) {
+	f := newFakeAPI(t)
+	const path = "POST /services/acme.production.shop/databases/db/move"
+	f.on(path, `{"service":"db","name":"shop-db","engine":"postgres","version":"16","host":"shop-db","inline":true,"edit":{"file":"services: {}","changes":["service db is taken out"],"check":["service web: command"]}}`)
+	out, _, err := cli("db", "move", "acme.production.shop", "db")
+	if err == nil || !strings.Contains(err.Error(), "--yes") || f.body(path)["plan"] != true {
+		t.Errorf("%v %v", err, f.body(path))
+	}
+	contains(t, "plan", out, "shop-db", "service db is taken out", "check by hand: service web: command")
+	f.on("DELETE /services/acme.production.shop/databases/db/move", f.op("op_c", "cancel moving db", "acme.production.shop", "succeeded", ""))
+	mustCLI(t, "db", "move", "acme.production.shop", "db", "--cancel")
+}

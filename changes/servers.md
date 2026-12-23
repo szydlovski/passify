@@ -29,6 +29,9 @@
 - Live CPU and memory of a service on a server that was just cut off answer
   within 4 seconds.
 
+- A stopped service can be started again after Passify restarts or updates.
+  Before, it showed as missing and had to be deployed.
+
 **Decisions**
 
 - The registry that holds those copies is stopped for the few seconds of its

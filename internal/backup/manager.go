@@ -6,11 +6,13 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"passify/internal/sqlitefile"
 	"path"
@@ -38,7 +40,9 @@ import (
 //     when; a service with hundreds of GB of files stays out unless asked.
 //
 // Each has its own destination, history and files (data/backups/<kind>/
-// on this server, <prefix><kind>/ in its storage location, see storage.go).
+// on this server, <kind>/ in each of its storage locations, see storage.go).
+// Every file is made and checked on this server first; copies.go then sends
+// it to the storage locations.
 
 // Kind is which backup system a run belongs to.
 type Kind string
@@ -66,14 +70,20 @@ func (k Kind) runsKey() string {
 
 const maxRuns = 60
 
+const runIDFormat = "20060102-150405"
+
 // Destination is where a backup system keeps its files.
 type Destination struct {
-	Local     bool   `json:"local"`             // keep copies on this server
-	KeepLocal int    `json:"keepLocal"`         // runs kept on this server
-	KeepDays  int    `json:"keepDays"`          // days kept in S3
-	Storage   string `json:"storage,omitempty"` // storage location id; "" keeps files here only
-	// S3 is the storage location's settings, filled in when a run needs them.
-	S3 *S3Config `json:"-"`
+	Local     bool `json:"local"`     // keep copies on this server
+	KeepLocal int  `json:"keepLocal"` // copies of each item kept on this server
+	// Targets are the storage locations every file is copied to. The first
+	// is the primary, which restores prefer.
+	Targets []Target `json:"targets"`
+	// Storage and KeepDays are how versions before 2.0 named their single
+	// target, always a bucket. They are still written, so that going back
+	// to such a version keeps working.
+	Storage  string `json:"storage,omitempty"`
+	KeepDays int    `json:"keepDays"`
 }
 
 func (d *Destination) normalize() {
@@ -82,6 +92,19 @@ func (d *Destination) normalize() {
 	}
 	if d.KeepDays < 1 {
 		d.KeepDays = 14
+	}
+	if d.Targets == nil {
+		d.Targets = []Target{}
+		if d.Storage != "" {
+			d.Targets = append(d.Targets, Target{Storage: d.Storage, KeepDays: d.KeepDays})
+		}
+	}
+	normalizeTargets(d.Targets)
+}
+
+func normalizeTargets(ts []Target) {
+	for i := range ts {
+		ts[i].normalize()
 	}
 }
 
@@ -106,6 +129,9 @@ type Policy struct {
 	Databases []string `json:"databases,omitempty"` // Postgres databases (pg_dump)
 	Volumes   []string `json:"volumes,omitempty"`   // the spec's named volumes (tar)
 	SQLite    []string `json:"sqlite,omitempty"`    // SQLite files in them, as <volume>/<path>
+	// Targets is where this service's copies go instead of the usual
+	// storage locations: nil the usual ones, empty this server only.
+	Targets []Target `json:"targets"`
 }
 
 // Empty reports whether the policy names nothing to back up.
@@ -131,23 +157,32 @@ type Item struct {
 	Database  string `json:"database,omitempty"`
 	Volume    string `json:"volume,omitempty"`
 	Size      int64  `json:"size"`
-	Verified  bool   `json:"verified"`
-	Uploaded  bool   `json:"uploaded"`
-	Error     string `json:"error,omitempty"`
+	// SHA256 is of the encrypted file, as it lies here and in every copy.
+	SHA256   string `json:"sha256,omitempty"`
+	Verified bool   `json:"verified"`
+	// Uploaded: at least one storage location has it (Copies says which).
+	Uploaded bool   `json:"uploaded"`
+	Copies   []Copy `json:"copies,omitempty"`
+	Local    bool   `json:"local"` // still on this server
+	Error    string `json:"error,omitempty"`
 }
 
 // Run is one backup run.
 type Run struct {
-	ID         string    `json:"id"` // 20261210-030000, also its folder name
-	Kind       Kind      `json:"kind"`
-	Trigger    string    `json:"trigger"`
-	State      string    `json:"state"` // running, succeeded, failed
+	ID      string `json:"id"` // 20261210-030000, also its folder name
+	Kind    Kind   `json:"kind"`
+	Trigger string `json:"trigger"`
+	// State: running (making files), copying (sending them), succeeded,
+	// partial (made, but a copy is missing), failed.
+	State      string    `json:"state"`
 	StartedAt  time.Time `json:"startedAt"`
 	FinishedAt time.Time `json:"finishedAt,omitzero"`
 	Items      []Item    `json:"items"`
 	Error      string    `json:"error,omitempty"`
-	Offsite    bool      `json:"offsite"` // an S3 destination was set
-	Local      bool      `json:"local"`   // its files are still on this server
+	// Problem is what went wrong with the run as a whole.
+	Problem string `json:"problem,omitempty"`
+	Offsite bool   `json:"offsite"` // it had storage locations to go to
+	Local   bool   `json:"local"`   // some of its files are still on this server
 }
 
 // Engine dumps and restores app data (the engine).
@@ -176,12 +211,29 @@ type Manager struct {
 	key     Key
 	// OnFinish is called after every run (alerts).
 	OnFinish func(Run)
+	// OnTarget is called after every attempt to reach a storage location.
+	OnTarget func(TargetEvent)
 	// OnDrill is called after every restore drill (alerts).
 	OnDrill func(Drill)
 
-	mu       sync.Mutex
+	mu       sync.Mutex // also the run history
 	running  map[Kind]string
+	unread   map[Kind]bool // the history of an older version couldn't be read
+	copying  int
 	drilling string
+	retrying map[string]bool
+	// late are scheduled backups that met a running one at their hour.
+	late     map[string]time.Time
+	lateSelf bool
+
+	lockMu  sync.Mutex
+	locks   map[string]chan struct{} // storage location → in use
+	stateMu sync.Mutex               // targetStates
+
+	// Swapped in tests.
+	openTarget func(Location) (target, error)
+	pause      time.Duration // between tries of a broken download
+	checkWait  time.Duration // how long a drill waits for a busy location
 
 	storeMu   sync.Mutex // storage location changes
 	migrateMu sync.Mutex
@@ -199,7 +251,14 @@ func New(st *store.Store, eng Engine, dataDir string, log *slog.Logger) (*Manage
 	if err != nil {
 		return nil, fmt.Errorf("backup key: %w", err)
 	}
-	return &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}}, nil
+	m := &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}, unread: map[Kind]bool{},
+		retrying: map[string]bool{}, late: map[string]time.Time{}, locks: map[string]chan struct{}{},
+		pause: 5 * time.Second, checkWait: 10 * time.Minute}
+	if err := m.loadHistory(context.Background()); err != nil {
+		// Backups must go on even when the old history can't be read.
+		log.Error("read backup history", "err", err)
+	}
+	return m, nil
 }
 
 // Key is the backup encryption key, as people copy it.
@@ -243,33 +302,45 @@ func (m *Manager) AppConfig(ctx context.Context) (AppConfig, error) {
 	return c, err
 }
 
-// destination is where a system's files go, with the location's S3
-// settings filled in.
+// destination is where a system's files go.
 func (m *Manager) destination(ctx context.Context, k Kind) (Destination, error) {
-	var d Destination
 	if k == System {
 		c, err := m.SystemConfig(ctx)
-		if err != nil {
-			return d, err
-		}
-		d = c.Destination
-	} else {
-		c, err := m.AppConfig(ctx)
-		if err != nil {
-			return d, err
-		}
-		d = c.Destination
+		return c.Destination, err
 	}
-	return d, m.resolve(ctx, &d)
+	c, err := m.AppConfig(ctx)
+	return c.Destination, err
 }
 
-// checkStorage reports a storage id that names no location.
-func (m *Manager) checkStorage(ctx context.Context, id string) error {
-	if id == "" {
-		return nil
+// checkTargets reports a target that names no location, or one twice.
+func (m *Manager) checkTargets(ctx context.Context, ts []Target) error {
+	normalizeTargets(ts)
+	for i, t := range ts {
+		if _, err := m.Location(ctx, t.Storage); err != nil {
+			return fmt.Errorf("storage location %q: %w", t.Storage, err)
+		}
+		if findTarget(ts[:i], t.Storage) != nil {
+			return errors.New("the same storage location is listed twice")
+		}
 	}
-	_, err := m.Location(ctx, id)
-	return err
+	return nil
+}
+
+// settleTargets checks a destination about to be saved, and writes its
+// first bucket where older versions look for it.
+func (m *Manager) settleTargets(ctx context.Context, d *Destination) error {
+	d.normalize()
+	if err := m.checkTargets(ctx, d.Targets); err != nil {
+		return err
+	}
+	d.Storage = ""
+	for _, t := range d.Targets {
+		if l, err := m.Location(ctx, t.Storage); err == nil && l.Kind() == TypeS3 {
+			d.Storage, d.KeepDays = t.Storage, t.longest()
+			break
+		}
+	}
+	return nil
 }
 
 // prepareS3 cleans up an S3 config; a blank secret keeps old's.
@@ -296,14 +367,15 @@ func (m *Manager) SetSystemConfig(ctx context.Context, c SystemConfig) (SystemCo
 	if c.Hour < 0 || c.Hour > 23 {
 		return c, errors.New("hour must be 0–23")
 	}
-	if err := m.checkStorage(ctx, c.Storage); err != nil {
+	if err := m.settleTargets(ctx, &c.Destination); err != nil {
 		return c, err
 	}
 	c.Local = true
-	c.normalize()
 	b, _ := json.Marshal(c)
 	return c, m.st.SetSetting(ctx, System.configKey(), b)
 }
+
+var errNowhere = errors.New("keep app backups on this server, in a storage location, or both")
 
 // SetAppDestination saves where app backups go, keeping the policies.
 func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConfig, error) {
@@ -311,18 +383,30 @@ func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConf
 	if err != nil {
 		return c, err
 	}
-	if err := m.checkStorage(ctx, d.Storage); err != nil {
+	if err := m.settleTargets(ctx, &d); err != nil {
 		return c, err
 	}
-	d.normalize()
-	if !d.Local && d.Storage == "" {
-		return c, errors.New("keep app backups on this server, in a storage location, or both")
+	if !d.Local {
+		if len(d.Targets) == 0 {
+			return c, errNowhere
+		}
+		for _, p := range c.Policies {
+			if p.Targets != nil && len(p.Targets) == 0 {
+				return c, errors.New("some services are backed up to this server only; keep copies here, or give them a storage location first")
+			}
+		}
 	}
 	c.Destination = d
 	return c, m.saveApps(ctx, c)
 }
 
 func (m *Manager) saveApps(ctx context.Context, c AppConfig) error {
+	if c.Storage != "" {
+		// Older versions know one rule for the whole bucket.
+		if t := (rules{apps: c, id: c.Storage}).widest(Apps); t != nil {
+			c.KeepDays = t.longest()
+		}
+	}
 	b, _ := json.Marshal(c)
 	return m.st.SetSetting(ctx, Apps.configKey(), b)
 }
@@ -359,6 +443,12 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 		if _, _, err := have.SQLite(f); err != nil {
 			return c, fmt.Errorf("%s: %w", s.Name, err)
 		}
+	}
+	if err := m.checkTargets(ctx, p.Targets); err != nil {
+		return c, err
+	}
+	if !c.Local && p.Targets != nil && len(p.Targets) == 0 {
+		return c, errNowhere
 	}
 	out := c.Policies[:0:0]
 	for _, o := range c.Policies {
@@ -468,75 +558,6 @@ func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable
 	return b, nil
 }
 
-// TestS3 checks that the destination accepts, lists and deletes a file.
-func (m *Manager) TestS3(ctx context.Context, c S3Config) error {
-	if err := c.Validate(); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Join(m.dataDir, "backups"), ".probe-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, _ = f.WriteString("passify write test\n")
-	f.Close()
-	s3 := newS3(c)
-	name := ".passify-write-test"
-	if err := s3.Put(ctx, name, f.Name()); err != nil {
-		return fmt.Errorf("upload: %w", err)
-	}
-	if _, err := s3.List(ctx); err != nil {
-		return fmt.Errorf("list: %w", err)
-	}
-	if err := s3.Delete(ctx, name); err != nil {
-		return fmt.Errorf("delete: %w", err)
-	}
-	return nil
-}
-
-// Runs is a system's history, newest first, marked with what is still local.
-func (m *Manager) Runs(ctx context.Context, k Kind) ([]Run, error) {
-	runs, err := m.loadRuns(ctx, k)
-	if err != nil {
-		return nil, err
-	}
-	for i := range runs {
-		_, err := os.Stat(m.runDir(k, runs[i].ID))
-		runs[i].Local = err == nil
-		runs[i].Kind = k
-	}
-	return runs, nil
-}
-
-func (m *Manager) loadRuns(ctx context.Context, k Kind) ([]Run, error) {
-	runs := []Run{}
-	_, err := m.load(ctx, k.runsKey(), &runs)
-	return runs, err
-}
-
-func (m *Manager) saveRun(ctx context.Context, r Run) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	runs, err := m.loadRuns(ctx, r.Kind)
-	if err != nil {
-		runs = nil
-	}
-	out := []Run{r}
-	for _, o := range runs {
-		if o.ID != r.ID {
-			out = append(out, o)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
-	if len(out) > maxRuns {
-		out = out[:maxRuns]
-	}
-	b, _ := json.Marshal(out)
-	if err := m.st.SetSetting(ctx, r.Kind.runsKey(), b); err != nil {
-		m.log.Error("save backup history", "err", err)
-	}
-}
-
 // Running is the id of a system's run in progress, if any.
 func (m *Manager) Running(k Kind) string {
 	m.mu.Lock()
@@ -565,15 +586,37 @@ func (m *Manager) begin(k Kind, trigger string) (Run, error) {
 	if m.running[k] != "" {
 		return Run{}, ErrBusy
 	}
-	id := time.Now().UTC().Format("20060102-150405")
+	// Ids are seconds; two runs in one second would share a folder.
+	at := time.Now().UTC()
+	for {
+		_, err := m.st.BackupRun(context.Background(), string(k), at.Format(runIDFormat))
+		if errors.Is(err, store.ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return Run{}, fmt.Errorf("read the backup history: %w", err)
+		}
+		at = at.Add(time.Second)
+	}
+	id := at.Format(runIDFormat)
 	m.running[k] = id
 	return Run{ID: id, Kind: k, Trigger: trigger, State: "running", StartedAt: time.Now().UTC(), Items: []Item{}}, nil
 }
 
-func (m *Manager) end(k Kind) {
+// end lets the next run start.
+func (m *Manager) end(r Run) {
 	m.mu.Lock()
-	m.running[k] = ""
+	if m.running[r.Kind] == r.ID {
+		m.running[r.Kind] = ""
+	}
 	m.mu.Unlock()
+}
+
+// Busy reports whether a backup is being made, sent or test-restored.
+func (m *Manager) Busy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running[System] != "" || m.running[Apps] != "" || m.copying > 0 || m.drilling != ""
 }
 
 // Start begins a run in the background. For apps, only names the services
@@ -586,7 +629,6 @@ func (m *Manager) Start(k Kind, trigger string, only []string) (Run, error) {
 	m.saveRun(context.Background(), r)
 	go func() {
 		r := m.run(context.Background(), r, only)
-		m.end(k)
 		if m.OnFinish != nil {
 			m.OnFinish(r)
 		}
@@ -594,56 +636,112 @@ func (m *Manager) Start(k Kind, trigger string, only []string) (Run, error) {
 	return r, nil
 }
 
-// RunNow runs a backup and waits for it (the CLI, tests).
+// RunNow runs a backup and waits for it, copies included. It fails when an
+// item wasn't made, or reached none of its storage locations.
 func (m *Manager) RunNow(ctx context.Context, k Kind, trigger string, only []string) (Run, error) {
 	r, err := m.begin(k, trigger)
 	if err != nil {
 		return r, err
 	}
-	defer m.end(k)
 	r = m.run(ctx, r, only)
-	if r.State != "succeeded" {
+	if !r.Stored() {
 		return r, errors.New(r.Error)
 	}
 	return r, nil
 }
 
+// run makes a run's files, frees the way for the next run, and sends the
+// copies.
 func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
+	keep := context.WithoutCancel(ctx)
+	defer m.end(r)
+	r = m.make(ctx, r, only)
+	r.FinishedAt = time.Now().UTC()
+	pending := false
+	for _, it := range r.Items {
+		pending = pending || len(it.Copies) > 0
+	}
+	if pending {
+		r.State = "copying"
+		m.mu.Lock()
+		m.copying++
+		m.mu.Unlock()
+		m.saveRun(keep, r)
+		m.end(r)
+		cctx, cancel := context.WithTimeout(ctx, 48*time.Hour)
+		r = m.sendCopies(cctx, r)
+		cancel()
+		m.mu.Lock()
+		m.copying--
+		m.mu.Unlock()
+		m.dropStaged(keep, r.Kind, r.ID)
+	} else {
+		r.settle()
+		m.saveRun(keep, r)
+		m.end(r)
+	}
+	if d, err := m.destination(keep, r.Kind); err == nil {
+		m.pruneLocal(keep, r.Kind, r.ID, d.KeepLocal, time.Now())
+	}
+	m.pruneHistory(keep, r.Kind)
+	m.markLocal(&r)
+	switch r.State {
+	case "failed":
+		m.log.Error("backup failed", "kind", r.Kind, "run", r.ID, "err", r.Error)
+	case "partial":
+		m.log.Warn("backup made, copies missing", "kind", r.Kind, "run", r.ID, "err", r.Error)
+	default:
+		m.log.Info("backup done", "kind", r.Kind, "run", r.ID, "items", len(r.Items), "offsite", r.Offsite)
+	}
+	return r
+}
+
+// make writes and checks every file of a run on this server.
+func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Hour)
 	defer cancel()
-	dest, err := m.destination(ctx, r.Kind)
-	if err != nil {
-		return m.finish(ctx, r, err)
+	broken := func(err error) Run {
+		r.Problem = err.Error()
+		return r
 	}
+	names := m.locationNames(ctx)
 	dir := m.runDir(r.Kind, r.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return m.finish(ctx, r, err)
+		return broken(err)
 	}
-	var s3 *s3Client
-	if dest.S3 != nil {
-		s3 = newS3(*dest.S3)
-		r.Offsite = true
-	}
-	m.log.Info("backup started", "kind", r.Kind, "run", r.ID, "trigger", r.Trigger, "offsite", r.Offsite)
+	m.log.Info("backup started", "kind", r.Kind, "run", r.ID, "trigger", r.Trigger)
+	var targets []Target // of the service at hand
 	up := func(it *Item, write func(io.Writer) error, verify func(io.Reader) error) {
-		m.backupItem(ctx, it, filepath.Join(dir, it.Name), s3, string(r.Kind)+"/"+r.ID, write, verify)
+		m.makeItem(it, filepath.Join(dir, it.Name), write, verify)
+		if it.good() {
+			for _, t := range targets {
+				it.Copies = append(it.Copies, Copy{Storage: t.Storage, Name: names[t.Storage]})
+				r.Offsite = true
+			}
+		}
 		r.Items = append(r.Items, *it)
 		m.saveRun(ctx, r)
 	}
 
 	if r.Kind == System {
+		cfg, err := m.SystemConfig(ctx)
+		if err != nil {
+			return broken(err)
+		}
+		targets = cfg.Targets
 		up(&Item{Kind: "data", Name: "data.tar.gz.pfyb"}, func(w io.Writer) error {
 			return WriteDataArchive(ctx, w, m.dataDir, m.st.Snapshot)
 		}, verifyDataArchive)
 	} else {
 		cfg, err := m.AppConfig(ctx)
 		if err != nil {
-			return m.finish(ctx, r, err)
+			return broken(err)
 		}
 		for _, p := range cfg.Policies {
 			if (len(only) == 0 && !p.Enabled) || (len(only) > 0 && !slices.Contains(only, p.ServiceID)) {
 				continue
 			}
+			targets = cfg.TargetsOf(p.ServiceID)
 			s, err := m.st.Service(ctx, p.ServiceID)
 			if err != nil {
 				r.Items = append(r.Items, Item{Kind: "service", ServiceID: p.ServiceID, Error: "service not found: " + err.Error()})
@@ -714,92 +812,55 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 		}
 		if len(r.Items) == 0 {
 			_ = os.RemoveAll(dir)
-			return m.finish(ctx, r, errors.New("nothing to back up: no service has a backup policy"))
+			return broken(errors.New("nothing to back up: no service has a backup policy"))
 		}
 	}
-
-	// Retention.
-	if dest.Local {
-		m.pruneLocal(r.Kind, dest.KeepLocal, r.ID)
-	} else {
-		_ = os.RemoveAll(dir) // only staged here for the upload
-	}
-	if s3 != nil {
-		if err := m.pruneRemote(ctx, s3, r.Kind, dest.KeepDays); err != nil {
-			m.log.Warn("backup retention in S3", "kind", r.Kind, "err", err)
-		}
-	}
-
-	var failed []string
-	for _, it := range r.Items {
-		if it.Error != "" && !strings.HasSuffix(it.Error, "not backed up") {
-			failed = append(failed, cmp.Or(it.Name, it.ServiceID)+": "+it.Error)
-		}
-	}
-	if len(failed) > 0 {
-		return m.finish(ctx, r, errors.New(strings.Join(failed, "; ")))
-	}
-	return m.finish(ctx, r, nil)
-}
-
-func (m *Manager) finish(ctx context.Context, r Run, err error) Run {
-	r.FinishedAt = time.Now().UTC()
-	if err != nil {
-		r.State, r.Error = "failed", err.Error()
-		m.log.Error("backup failed", "kind", r.Kind, "run", r.ID, "err", err)
-	} else {
-		r.State = "succeeded"
-		m.log.Info("backup done", "kind", r.Kind, "run", r.ID, "items", len(r.Items), "offsite", r.Offsite)
-	}
-	_, statErr := os.Stat(m.runDir(r.Kind, r.ID))
-	r.Local = statErr == nil
-	m.saveRun(context.WithoutCancel(ctx), r)
 	return r
 }
 
-// backupItem writes one encrypted file, reads it back through verify, and
-// uploads it.
-func (m *Manager) backupItem(ctx context.Context, it *Item, path string, s3 *s3Client, remoteDir string,
-	write func(io.Writer) error, verify func(io.Reader) error) {
-	if err := writeEncrypted(path, m.key, write); err != nil {
+// makeItem writes one encrypted file and reads it back through verify. The
+// file gets its name only once it is known to be good.
+func (m *Manager) makeItem(it *Item, path string, write func(io.Writer) error, verify func(io.Reader) error) {
+	tmp := path + partialSuffix
+	defer os.Remove(tmp)
+	sum, err := writeEncrypted(tmp, m.key, write)
+	if err != nil {
 		it.Error = err.Error()
-		_ = os.Remove(path)
 		return
 	}
-	if st, err := os.Stat(path); err == nil {
+	if st, err := os.Stat(tmp); err == nil {
 		it.Size = st.Size()
 	}
-	if err := m.verifyFile(path, verify); err != nil {
+	if err := m.verifyFile(tmp, verify); err != nil {
 		it.Error = "verify: " + err.Error()
 		return
 	}
-	it.Verified = true
-	if s3 != nil {
-		if err := s3.Put(ctx, remoteDir+"/"+it.Name, path); err != nil {
-			it.Error = "upload: " + err.Error()
-			return
-		}
-		it.Uploaded = true
+	if err := os.Rename(tmp, path); err != nil {
+		it.Error = err.Error()
+		return
 	}
+	it.SHA256, it.Verified, it.Local = sum, true, true
 }
 
-func writeEncrypted(path string, k Key, write func(io.Writer) error) error {
+// writeEncrypted returns the SHA-256 of the file it wrote.
+func writeEncrypted(path string, k Key, write func(io.Writer) error) (string, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer f.Close()
-	enc, err := Encrypt(f, k)
+	h := sha256.New()
+	enc, err := Encrypt(io.MultiWriter(f, h), k)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := write(enc); err != nil {
-		return err
+		return "", err
 	}
 	if err := enc.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return f.Sync()
+	return hex.EncodeToString(h.Sum(nil)), f.Sync()
 }
 
 func (m *Manager) verifyFile(path string, verify func(io.Reader) error) error {
@@ -854,88 +915,6 @@ func verifyTarGz(r io.Reader) error {
 	return err
 }
 
-func (m *Manager) pruneLocal(k Kind, keep int, current string) {
-	ents, _ := os.ReadDir(m.Dir(k))
-	var ids []string
-	for _, e := range ents {
-		if e.IsDir() && runIDRe.MatchString(e.Name()) {
-			ids = append(ids, e.Name())
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(ids)))
-	for i, id := range ids {
-		if i >= keep && id != current {
-			_ = os.RemoveAll(m.runDir(k, id))
-		}
-	}
-}
-
-// pruneRemote deletes a system's runs older than keepDays from S3, but
-// always keeps its three newest, so a long outage never empties the bucket.
-func (m *Manager) pruneRemote(ctx context.Context, s3 *s3Client, k Kind, keepDays int) error {
-	objs, err := s3.List(ctx)
-	if err != nil {
-		return err
-	}
-	byRun := map[string][]string{}
-	for _, o := range objs {
-		parts := strings.SplitN(o.Key, "/", 3)
-		if len(parts) == 3 && parts[0] == string(k) && runIDRe.MatchString(parts[1]) {
-			byRun[parts[1]] = append(byRun[parts[1]], o.Key)
-		}
-	}
-	var ids []string
-	for id := range byRun {
-		ids = append(ids, id)
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(ids)))
-	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays)
-	for i, id := range ids {
-		t, err := time.Parse("20060102-150405", id)
-		if err != nil || i < 3 || t.After(cutoff) {
-			continue
-		}
-		for _, key := range byRun[id] {
-			if err := s3.Delete(ctx, key); err != nil {
-				return err
-			}
-		}
-		m.log.Info("old backup removed from S3", "kind", k, "run", id)
-	}
-	return nil
-}
-
-// Open returns a run's file, decrypted, from this server or else from S3.
-func (m *Manager) Open(ctx context.Context, k Kind, runID, name string) (io.ReadCloser, error) {
-	if !k.valid() || !runIDRe.MatchString(runID) || name != filepath.Base(name) || !strings.HasSuffix(name, ".pfyb") {
-		return nil, errors.New("no such backup file")
-	}
-	var src io.ReadCloser
-	if f, err := os.Open(filepath.Join(m.runDir(k, runID), name)); err == nil {
-		src = f
-	} else {
-		dest, err := m.destination(ctx, k)
-		if err != nil {
-			return nil, err
-		}
-		if dest.S3 == nil {
-			return nil, fmt.Errorf("%s/%s is no longer on this server and no S3 destination is set", runID, name)
-		}
-		if src, err = newS3(*dest.S3).Get(ctx, string(k)+"/"+runID+"/"+name); err != nil {
-			return nil, err
-		}
-	}
-	rd, err := Decrypt(src, m.key)
-	if err != nil {
-		src.Close()
-		return nil, err
-	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{rd, src}, nil
-}
-
 // Loop starts scheduled runs until ctx ends: Passify's own at its hour,
 // and each app policy at its hour.
 func (m *Manager) Loop(ctx context.Context) {
@@ -946,22 +925,50 @@ func (m *Manager) Loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if m.systemDue(ctx, now) {
-				if _, err := m.Start(System, "schedule", nil); err != nil && !errors.Is(err, ErrBusy) {
-					m.log.Error("scheduled backup", "err", err)
-				}
-			}
-			if due := m.appsDue(ctx, now); len(due) > 0 {
-				if _, err := m.Start(Apps, "schedule", due); err != nil && !errors.Is(err, ErrBusy) {
-					m.log.Error("scheduled app backup", "err", err)
-				}
-			}
+			m.startDue(ctx, now)
+			m.retryDue(ctx, now)
 			if m.drillDue(ctx, now) {
 				if _, err := m.StartDrill("schedule"); err != nil && !errors.Is(err, ErrDrillBusy) {
 					m.log.Error("scheduled restore drill", "err", err)
 				}
 			}
 		}
+	}
+}
+
+// startDue starts the backups whose hour it is. One that meets a running
+// backup waits for it instead of being missed that day.
+func (m *Manager) startDue(ctx context.Context, now time.Time) {
+	if m.lateSelf || m.systemDue(ctx, now) {
+		_, err := m.Start(System, "schedule", nil)
+		m.lateSelf = errors.Is(err, ErrBusy)
+		if err != nil && !m.lateSelf {
+			m.log.Error("scheduled backup", "err", err)
+		}
+	}
+	for _, id := range m.appsDue(ctx, now) {
+		m.late[id] = now
+	}
+	if len(m.late) == 0 {
+		return
+	}
+	// The running backup may be the very one that covers them.
+	runs, err := m.loadRuns(ctx, Apps, "", maxRuns)
+	if err != nil {
+		return
+	}
+	maps.DeleteFunc(m.late, func(id string, at time.Time) bool { return backedUpOn(runs, id, at) })
+	if len(m.late) == 0 {
+		return
+	}
+	due := slices.Sorted(maps.Keys(m.late))
+	_, err = m.Start(Apps, "schedule", due)
+	if errors.Is(err, ErrBusy) {
+		return
+	}
+	clear(m.late)
+	if err != nil {
+		m.log.Error("scheduled app backup", "err", err)
 	}
 }
 
@@ -977,7 +984,7 @@ func (m *Manager) systemDue(ctx context.Context, now time.Time) bool {
 	if err != nil || !cfg.Enabled || now.Hour() != cfg.Hour {
 		return false
 	}
-	runs, err := m.loadRuns(ctx, System)
+	runs, err := m.loadRuns(ctx, System, "", maxRuns)
 	if err != nil {
 		return false
 	}
@@ -996,7 +1003,7 @@ func (m *Manager) appsDue(ctx context.Context, now time.Time) []string {
 	if err != nil {
 		return nil
 	}
-	runs, err := m.loadRuns(ctx, Apps)
+	runs, err := m.loadRuns(ctx, Apps, "", maxRuns)
 	if err != nil {
 		return nil
 	}
@@ -1005,20 +1012,24 @@ func (m *Manager) appsDue(ctx context.Context, now time.Time) []string {
 		if !p.Enabled || p.Hour != now.Hour() {
 			continue
 		}
-		done := false
-		for _, r := range runs {
-			if r.Trigger != "schedule" || !sameDay(now, r.StartedAt) {
-				continue
-			}
-			for _, it := range r.Items {
-				if it.ServiceID == p.ServiceID {
-					done = true
-				}
-			}
-		}
-		if !done {
+		if !backedUpOn(runs, p.ServiceID, now) {
 			due = append(due, p.ServiceID)
 		}
 	}
 	return due
+}
+
+// backedUpOn reports whether a scheduled run of that day covered a service.
+func backedUpOn(runs []Run, serviceID string, day time.Time) bool {
+	for _, r := range runs {
+		if r.Trigger != "schedule" || !sameDay(day, r.StartedAt) {
+			continue
+		}
+		for _, it := range r.Items {
+			if it.ServiceID == serviceID {
+				return true
+			}
+		}
+	}
+	return false
 }
