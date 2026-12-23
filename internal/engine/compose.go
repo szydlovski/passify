@@ -410,6 +410,11 @@ func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Serv
 		_ = e.st.SetDesired(ctx, s.ID, "stopped")
 	case "start", "restart":
 		_ = e.st.SetDesired(ctx, s.ID, "running")
+	case "down":
+		if err := e.SyncRoutes(ctx); err != nil {
+			rep.Logf("warning: proxy update failed: %v", err)
+		}
+		return nil
 	}
 	return e.SyncRoutes(ctx)
 }
