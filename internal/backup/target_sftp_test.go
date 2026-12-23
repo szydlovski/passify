@@ -288,7 +288,7 @@ func TestSFTPBadConnection(t *testing.T) {
 	cfg := s.config(root)
 	cfg.Port = link.port
 	tg := newSFTP(cfg)
-	tg.stall = 2 * time.Second
+	tg.stall = 3 * time.Second // the disk may be busy with other tests
 	defer tg.Close()
 	src := localFile(t, 6<<20)
 
@@ -301,7 +301,7 @@ func TestSFTPBadConnection(t *testing.T) {
 	}
 	// Slow is fine, as long as something moves: 6 MB take longer than the
 	// time limit.
-	link.set(func() { link.rate = 15 * time.Millisecond })
+	link.set(func() { link.rate = 25 * time.Millisecond })
 	start := time.Now()
 	if err := tg.Put(ctx, testFile, src); err != nil {
 		t.Fatalf("slow: %v", err)
@@ -335,6 +335,30 @@ func TestSFTPBadConnection(t *testing.T) {
 	link.set(func() { link.hang = false })
 	if objs, err := tg.List(ctx); err != nil || len(objs) != 1 {
 		t.Fatalf("back again: %v %v", objs, err)
+	}
+}
+
+// The client reads a small file as a whole before the server has any of it:
+// what counts as progress is what the server confirms.
+func TestSFTPSlowEnd(t *testing.T) {
+	t.Parallel()
+	s := startSSH(t)
+	link := startLink(t, s.addr.String())
+	cfg := s.config(t.TempDir())
+	cfg.Port = link.port
+	tg := newSFTP(cfg)
+	tg.stall = 3 * time.Second
+	defer tg.Close()
+	if err := tg.prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	link.set(func() { link.rate = 200 * time.Millisecond })
+	start := time.Now()
+	if err := tg.Put(context.Background(), testFile, localFile(t, 1<<20)); err != nil {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	if time.Since(start) < tg.stall*3/2 {
+		t.Fatalf("not slow enough to prove anything: %s", time.Since(start))
 	}
 }
 

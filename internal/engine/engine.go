@@ -130,6 +130,7 @@ type shared struct {
 
 	held atomic.Bool // see HoldRoutes
 
+	websites   sync.Map     // service id → what its bucket's website was last set to
 	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
 	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
@@ -564,7 +565,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 				routes = append(routes, domainOptions(proxy.Route{Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID}, s, d))
 				continue
 			}
-			var up string
+			var up, upHost string
 			var site *proxy.StaticSite
 			port := d.Port
 			remote := e.Placement(s.ID) != ""
@@ -583,6 +584,15 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 					continue
 				}
 				up = a // the stack's address on its server relays to the target
+			} else if s.Spec.IsSharedBucket() {
+				a := e.storageAddr(ctx)
+				if !a.IsValid() {
+					continue
+				}
+				up = a.String()
+				if port == spec.BucketWebPort {
+					upHost = bucketWebHost(s.Spec.Bucket)
+				}
 			} else if live := e.Live(s.ID); live != "" {
 				if s.Kind == spec.KindStatic {
 					port = SiteServerPort // the site's file server on another server
@@ -596,7 +606,7 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			}
 			routes = append(routes, domainOptions(proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
-				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
+				Upstream: fmt.Sprintf("%s:%d", up, port), UpstreamHost: upHost, Static: site,
 			}, s, d))
 		}
 	}

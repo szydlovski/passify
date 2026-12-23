@@ -100,6 +100,8 @@ func (r *resolver) lookup(ctx context.Context, e *Engine, ref string, depth int)
 	host := parts[0]
 	if sp.IsShared() {
 		host = spec.SharedPostgresHost // the shared server, joined to the environment
+	} else if sp.IsSharedBucket() {
+		host = spec.SharedBucketHost
 	}
 	if len(parts) == 2 && parts[1] == "host" {
 		return host, nil

@@ -7,6 +7,7 @@ import { Icon, useReadOnly, useTableLabels } from "./ui";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 import { SearchPalette, useSearchShortcut } from "./search";
 import { HealthBar } from "./loading";
+import { WhatsNew } from "./notes";
 
 // Five views; domains, agents and every set-once switch live in Settings.
 const views = [
@@ -168,6 +169,7 @@ export function Shell() {
         )}
         <HealthBar conn={conn} />
         <Outlet />
+        <WhatsNew />
         {searching && <SearchPalette onClose={() => setSearching(false)} />}
       </main>
       <nav className="tabbar" aria-label="Views">

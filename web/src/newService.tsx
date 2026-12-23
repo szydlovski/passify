@@ -76,6 +76,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
   const [engine, setEngine] = useState<Engine>("postgres");
   const [dbVersion, setDbVersion] = useState(ENGINE_VERSIONS.postgres[0]);
   const [dbShared, setDbShared] = useState(true);
+  const [bucketShared, setBucketShared] = useState(true);
   const [composeMode, setComposeMode] = useState<"repo" | "inline">("repo");
   const [composePath, setComposePath] = useState("docker-compose.yml");
   const [composeInline, setComposeInline] = useState("");
@@ -150,7 +151,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
     const kind = src === "database" ? "database" : src === "compose" ? "compose" : src === "static" ? "static" : src === "bucket" ? "bucket" : "app";
     const sp: Spec = { kind };
     if (src === "bucket") {
-      if (Number(quota) > 0) sp.bucket = { quota: Number(quota) };
+      sp.bucket = { ...(bucketShared ? { shared: true } : {}), ...(Number(quota) > 0 ? { quota: Number(quota) } : {}) };
       if (host.trim()) sp.domains = [{ host: host.trim().toLowerCase(), port: 3902, ...(isLocal(host) ? { https: false } : {}) }];
       return sp;
     }
@@ -202,7 +203,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
     setError(null);
     try {
       const sp = build();
-      if (server) sp.server = server;
+      if (server && !sp.database?.shared) sp.server = server;
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;
@@ -478,19 +479,31 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
             </>
           )}
           {src === "bucket" && (
+            <div className="preset-grid">
+              <button type="button" className={"choice sm" + (bucketShared ? " on" : "")} onClick={() => setBucketShared(true)}>
+                <b>Shared</b><span>A bucket and key of its own on the shared storage server. Light on memory; good for most apps</span>
+              </button>
+              <button type="button" className={"choice sm" + (!bucketShared ? " on" : "")} onClick={() => setBucketShared(false)}>
+                <b>Dedicated</b><span>Its own server and volume: own resources and limits, on any server</span>
+              </button>
+            </div>
+          )}
+          {src === "bucket" && (
             <div className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-              S3-compatible storage with one bucket and a generated access key.
+              S3-compatible storage with one bucket and a generated access key. {bucketShared && "It can't switch to dedicated later. "}
               Other services connect with <span className="mono">{"${{"}{name || "files"}.endpoint{"}}"}</span>, <span className="mono">.bucket</span>, <span className="mono">.accessKeyId</span> and <span className="mono">.secretAccessKey</span>.
             </div>
           )}
           <label className="field"><span>Name</span>
             <input className="input" value={name} autoFocus placeholder={src === "database" ? "db" : src === "bucket" ? "files" : "web"}
               onChange={(e) => { setNameTouched(true); setName(slug(e.target.value)); }} />
-            {src === "database" && engine === "postgres" && dbShared
+            {src === "bucket" && bucketShared
+              ? <small>The service's name in Passify. Passify names the bucket.</small>
+              : src === "database" && engine === "postgres" && dbShared
               ? <small>The service's name in Passify. Apps reach the database through <span className="mono">{"${{"}{name || "name"}.url{"}}"}</span>.</small>
               : <small>Other services in {environment} reach it at <span className="mono">{name || "name"}</span>.</small>}
           </label>
-          {remotes.length > 0 && (
+          {remotes.length > 0 && !(src === "bucket" && bucketShared) && !(src === "database" && engine === "postgres" && dbShared) && (
             <label className="field"><span>Server</span>
               <select className="select" value={server} onChange={(e) => setServer(e.target.value)}>
                 <option value="">{servers?.[0]?.name ?? "main"} (main)</option>

@@ -5,7 +5,7 @@ import { ObserveTab, routed } from "../../observe";
 import { FromRepoNotice, useFileLock } from "../../stack";
 import { ServiceBackups, useBackups } from "../../serviceBackups";
 import { api, type Service, type Spec } from "../../api";
-import { ActionButton, Crumbs, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick } from "../../ui";
+import { ActionButton, Crumbs, Empty, Icon, sourceLine, StatusPill, Menu, type MenuItem, BusyPill, useServiceAction, useReadOnly, useTick, useActiveInView } from "../../ui";
 import { CronTab } from "../../serviceExtras";
 import { versionOf } from "../project";
 import { type Draft, toDraft, fromDraft, stable, type Edit } from "./draft";
@@ -106,10 +106,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
-  const shared = !!s.spec?.database?.shared;
+  const shared = !!s.spec?.database?.shared || !!s.spec?.bucket?.shared;
   const sections: [string, string, boolean][] = [
     ["general", "General", true],
-    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", !shared],
+    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : shared ? "Domains" : "Domains & ports", !shared || s.kind === "bucket"],
     ["cron", "Cron jobs", s.kind === "app"],
     ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", s.kind !== "static" && !shared],
@@ -147,6 +147,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
     ["settings", "Settings", true],
   ];
   const activeTab = SETTINGS_KEYS.includes(tab) ? "settings" : OBSERVE_KEYS.includes(tab) ? "observe" : tab;
+  const strip = useActiveInView(activeTab);
   const toOps = (op: { id: string }) => nav(`${base}/deployments?op=${op.id}`);
   const deployed = s.deployedRevision > 0;
 
@@ -204,7 +205,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         </div>
       )}
 
-      <nav className="tabs" aria-label="Service sections">
+      <nav ref={strip} className="tabs" aria-label="Service sections">
         {tabs.filter(([, , show]) => show).map(([k, label]) => (
           <NavLink key={k} to={k === "overview" ? base : `${base}/${k}`} end className={() => (activeTab === k ? "active" : "")}>
             {label}{(k === "variables" ? changed("variables") : k === "settings" && settingsChanged) && <span className="tab-dot" title="Unsaved changes" />}

@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -792,10 +793,102 @@ func (s *Server) getSharedPostgres(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+// getSharedStorage says how the shared storage server is doing.
+func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error {
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	type bucket struct {
+		ID       string `json:"id,omitempty"`
+		Service  string `json:"service,omitempty"`
+		Bucket   string `json:"bucket"`
+		Quota    int    `json:"quota,omitempty"`
+		Deployed bool   `json:"deployed"`
+		engine.BucketUse
+	}
+	list, owned := []bucket{}, map[string]bool{}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if err != nil || !full.Spec.IsSharedBucket() {
+			continue
+		}
+		b := full.Spec.Bucket
+		list = append(list, bucket{ID: v.ID, Service: target(v), Bucket: b.Name, Quota: b.Quota, Deployed: v.DeployedRevision > 0})
+		owned[b.Name] = true
+	}
+	out := struct {
+		Running bool     `json:"running"`
+		Size    int64    `json:"sizeBytes"`
+		Buckets []bucket `json:"services"`
+		// Kept are the buckets of services deleted without their files.
+		Kept []bucket `json:"kept"`
+	}{Buckets: list, Kept: []bucket{}}
+	var use map[string]engine.BucketUse
+	out.Running, use = s.eng.SharedStorage(r.Context())
+	for i := range list {
+		list[i].BucketUse = use[list[i].Bucket]
+	}
+	for name, u := range use {
+		out.Size += u.Bytes
+		if !owned[name] {
+			out.Kept = append(out.Kept, bucket{Bucket: name, BucketUse: u})
+		}
+	}
+	slices.SortFunc(out.Kept, func(a, b bucket) int { return strings.Compare(a.Bucket, b.Bucket) })
+	writeJSON(w, 200, out)
+	return nil
+}
+
+// deleteKeptBucket deletes the files a deleted service left on the shared
+// storage server.
+func (s *Server) deleteKeptBucket(w http.ResponseWriter, r *http.Request) error {
+	name := r.PathValue("bucket")
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err // it might be this one's
+		}
+		if full.Spec.IsSharedBucket() && full.Spec.Bucket.Name == name {
+			return errf(409, "in_use", "delete the service with its data instead", "%s belongs to %s", name, target(v))
+		}
+	}
+	n, err := s.eng.DropBucket(r.Context(), name)
+	if errors.Is(err, engine.ErrNoBucket) {
+		return errf(404, "not_found", "see system.shared_storage", "%v", err)
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("deleted a kept bucket", "by", actor(r), "bucket", name, "files", n)
+	writeJSON(w, 200, map[string]any{"bucket": name, "files": n})
+	return nil
+}
+
 // sharedSwitch refuses turning a database between shared and dedicated:
 // the data would stay behind on the other server.
 func sharedSwitch(old, new *spec.Service) error {
-	if old == nil || new == nil || old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
+	if old == nil || new == nil {
+		return nil
+	}
+	if old.Kind == spec.KindBucket && new.Kind == spec.KindBucket && old.IsSharedBucket() != new.IsSharedBucket() {
+		return errf(422, "invalid_spec", "create a new bucket service, then restore a backup of this one into it",
+			"a bucket can't switch between shared and dedicated after it is created")
+	}
+	if old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
 		return nil
 	}
 	return errf(422, "invalid_spec", "create a new database service, then restore a backup of this one into it",
@@ -853,6 +946,10 @@ func keepSecrets(old, new *spec.Service) {
 		}
 		b := new.Bucket
 		if old != nil && old.Bucket != nil {
+			if old.Bucket.Shared && b.Shared {
+				// Passify made them when the bucket was created.
+				b.Name, b.AccessKey, b.SecretKey = old.Bucket.Name, old.Bucket.AccessKey, old.Bucket.SecretKey
+			}
 			if b.AccessKey == "" {
 				b.AccessKey = old.Bucket.AccessKey
 			}
@@ -1471,6 +1568,11 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err := s.st.DeleteService(ctx, v.ID); err != nil {
 			return err
+		}
+		if s.backups != nil {
+			if _, err := s.backups.DropGone(ctx); err != nil {
+				s.log.Warn("remove the service's backup job", "err", err)
+			}
 		}
 		if s.traffic != nil {
 			_ = s.traffic.Forget(ctx, v.ID)

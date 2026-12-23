@@ -118,6 +118,12 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 				continue
 			}
 			x = v
+		} else if routed(s) && s.Spec.IsSharedBucket() {
+			// The proxy reaches it on a network of their own.
+			if e.storageAddr(ctx).IsValid() {
+				envs[sharedStorageNetwork] = true
+			}
+			continue
 		} else if routed(s) {
 			envs[envNetwork(s.EnvID)] = true
 		}

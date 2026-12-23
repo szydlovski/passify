@@ -173,7 +173,7 @@ func (s *Server) checkLocation(r *http.Request, l backup.Location) (backup.Locat
 	code, hint := "storage_failed", ""
 	switch backup.ErrorCode(err) {
 	case "not_mounted":
-		hint = `mount the share first. To keep copies on this server's own disk on purpose, set folder.sameDisk; they won't survive losing the server`
+		hint = `mount the share first. To use this server's own disk on purpose, allow it (folder.sameDisk); those copies are lost together with the server`
 		if l.Kind() == backup.TypeSFTP {
 			hint = "check the folder"
 		}

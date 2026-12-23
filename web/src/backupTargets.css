@@ -1,0 +1,17 @@
+.places { display: flex; flex-direction: column; gap: calc(8px * var(--d)); }
+.place { border: 1px solid var(--line); border-radius: calc(10px * var(--rr)); padding: calc(10px * var(--d)) calc(12px * var(--d)); display: flex; flex-direction: column; gap: calc(8px * var(--d)); }
+.place-top { display: flex; align-items: center; gap: calc(8px * var(--d)); flex-wrap: wrap; }
+.place-top b { overflow-wrap: anywhere; }
+.place-top .end { margin-left: auto; display: flex; gap: calc(4px * var(--d)); }
+.place-keep { display: flex; align-items: center; gap: calc(8px * var(--d)); flex-wrap: wrap; font-size: 13px; }
+.place-keep input { width: 74px; }
+.marks { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.mark { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.mark i { font-style: normal; width: 14px; text-align: center; font-weight: 700; }
+.mark.ok i { color: var(--ok); }
+.mark.bad i { color: var(--bad); }
+.mark.wait i { color: var(--warn); }
+.finger { overflow-wrap: anywhere; font-size: 12px; }
+@media (max-width: 720px) {
+  .marks { align-items: flex-end; }
+}

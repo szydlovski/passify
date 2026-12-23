@@ -431,7 +431,7 @@ func TestProbeRoutes(t *testing.T) {
 		"/api/v1/services/" + id + "/jobs", "/api/v1/services/" + id + "/logs/history", "/api/v1/services/" + id + "/compose",
 		"/api/v1/services/" + id + "/databases",
 		"/api/v1/operations", "/api/v1/routes", "/api/v1/certificates", "/api/v1/servers", "/api/v1/system", "/api/v1/system/ports",
-		"/api/v1/system/shared-postgres", "/api/v1/system/auto-update", "/api/v1/system/platform-domain", "/api/v1/system/alerts",
+		"/api/v1/system/shared-postgres", "/api/v1/system/shared-storage", "/api/v1/system/auto-update", "/api/v1/system/platform-domain", "/api/v1/system/alerts",
 		"/api/v1/system/traffic", "/api/v1/backups", "/api/v1/backups/key", "/api/v1/backups/drills", "/api/v1/logs", "/api/v1/storage",
 		"/api/v1/templates", "/api/v1/dns", "/api/v1/dns/tunnel", "/api/v1/github",
 	} {
