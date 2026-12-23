@@ -45,7 +45,11 @@ func (l *lab) fill(n int) error {
 		l.projects = append(l.projects, name)
 	}
 	l.ids = make([]string, n)
-	errs := testserver.Parallel(n, 8, func(i int) error {
+	width := 8
+	if l.Nodes > 1 {
+		width = 1 // up to 1.6.4 two first deploys at once could take the same mesh address
+	}
+	errs := testserver.Parallel(n, width, func(i int) error {
 		name := fmt.Sprintf("app-%03d", i)
 		id, op, err := l.create(l.projects[i/5], name, app(name+".stress.test"), true)
 		if err != nil {
