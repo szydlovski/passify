@@ -10,7 +10,7 @@ export function ComposeTab({ s, e }: { s: Service; e: Edit }) {
   const sp = s.spec!;
   const inline = e.draft.compose?.inline;
   const hostAccess = (
-    <label className="check" title="Without this, a file that asks for privileged, cap_add, devices, host network/pid/ipc or bind mounts outside its folder is refused.">
+    <label className="check" title="Without this, a file that asks for privileged, cap_add, devices, a GPU, its own runtime or security profile, host network/pid/ipc or bind mounts outside its folder is refused.">
       <input type="checkbox" checked={!!e.draft.compose?.host} onChange={(ev) => e.set((d) => ({ ...d, compose: { ...d.compose, host: ev.target.checked || undefined } }))} />
       Allow host access: whoever can change this file becomes root on the server
     </label>

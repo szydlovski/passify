@@ -45,6 +45,7 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"image":"nginx"}`,
 		`{"image":"nginx","volumes":[` + bind(filepath.Join(dir, "nginx.conf")) + `,{"type":"volume","source":"data","target":"/d"}]}`,
 		`{"image":"nginx","network_mode":"service:db","security_opt":["no-new-privileges:true"]}`,
+		`{"image":"nginx","pre_start":[{"command":["id"],"volumes":[{"type":"volume","source":"data","target":"/d"}]}]}`,
 		`{"volumes":[` + bind(filepath.Join(dir, "incheck")) + `,` + bind(filepath.Join(dir, "later")) + `,` + bind(filepath.Join(dir, "sub", "new")) + `]}`,
 	}
 	for _, svc := range safe {
@@ -71,6 +72,10 @@ func TestComposeHostAccess(t *testing.T) {
 		`{"volumes":[` + bind(filepath.Join(dir, "loop")) + `]}`:          "bind mount",
 		`{"volumes":[{"type":"bind","source":"rel/path","target":"/x"}]}`: "bind mount rel/path",
 	}
+	// Containers that run before a service, and jobs, are checked like
+	// services. Written out here: older Docker Compose doesn't know them.
+	risky[`{"pre_start":[{"command":["id"]},{"volumes":[`+bind("/")+`]}]}`] = "web pre_start: bind mount /"
+	risky[`{"image":"nginx"}},"jobs":{"j":{"runtime":"nvidia"}`] = "job j: runtime nvidia"
 	for svc, want := range risky {
 		got, err := composeHostAccess(cfg(svc), "pfy-test", stackPlace{dir: dir})
 		if err != nil || len(got) != 1 || !strings.Contains(got[0], want) {

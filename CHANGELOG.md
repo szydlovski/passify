@@ -6,7 +6,7 @@ of work that aren't released yet are in `changes/`.
 
 ## 2.0.0 (2026-12-26)
 
-Nothing to do after the update: settings, services and history are taken over. The first deploy of an app without a Dockerfile builds everything once more.
+Settings, services and history are taken over. Nothing to do after the update, unless a compose stack uses a GPU or another rare option (see Works differently). The first deploy of an app without a Dockerfile builds everything once more.
 
 ### New
 
@@ -44,6 +44,7 @@ Nothing to do after the update: settings, services and history are taken over. T
 - A domain listed by name always wins over a wildcard that covers it.
 - `passify.json` refuses unknown fields inside `domains`, so a typo can't leave a domain open.
 - Backups kept on this server are counted for each database or volume, not for each run.
+- A compose stack that uses a GPU, its own container runtime or a custom security profile needs **Allow host access** on its Compose tab before its next deploy. So do a few rarer options; the error names what it found. Until then the running version stays up.
 - A server can't be removed while something still runs on it.
 - **Going back to 1.6.4 opens protected domains to everyone**, because it doesn't know passwords, sign-ins and address lists. Passify says so and asks first. Don't save backup or storage settings there: it would drop the new places.
 

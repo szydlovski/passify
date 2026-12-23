@@ -661,6 +661,61 @@ func composeEnv(env []string) []string {
 	return out
 }
 
+// composeContainer is what composeHostAccess reads of a service, a job, or
+// a container that runs before a service starts.
+type composeContainer struct {
+	PreStart          []composeContainer `json:"pre_start"`
+	Privileged        bool               `json:"privileged"`
+	CapAdd            []string           `json:"cap_add"`
+	Devices           []any              `json:"devices"`
+	DeviceCgroupRules []string           `json:"device_cgroup_rules"`
+	NetworkMode       string             `json:"network_mode"`
+	Pid               string             `json:"pid"`
+	Ipc               string             `json:"ipc"`
+	Uts               string             `json:"uts"`
+	UsernsMode        string             `json:"userns_mode"`
+	Cgroup            string             `json:"cgroup"`
+	CgroupParent      string             `json:"cgroup_parent"`
+	SecurityOpt       []string           `json:"security_opt"`
+	UseAPISocket      bool               `json:"use_api_socket"`
+	Runtime           string             `json:"runtime"`
+	Gpus              []any              `json:"gpus"`
+	Deploy            struct {
+		Resources struct {
+			Reservations struct {
+				Devices []any `json:"devices"`
+			} `json:"reservations"`
+		} `json:"resources"`
+	} `json:"deploy"`
+	Provider    any           `json:"provider"`
+	PostStart   []composeHook `json:"post_start"`
+	PreStop     []composeHook `json:"pre_stop"`
+	LabelFile   []string      `json:"label_file"`
+	VolumesFrom []string      `json:"volumes_from"`
+	Volumes     []struct {
+		Type   string `json:"type"`
+		Source string `json:"source"`
+	} `json:"volumes"`
+	EnvFile []struct {
+		Path string `json:"path"`
+	} `json:"env_file"`
+	Build *struct {
+		Context            string            `json:"context"`
+		Dockerfile         string            `json:"dockerfile"`
+		AdditionalContexts map[string]string `json:"additional_contexts"`
+		Entitlements       []string          `json:"entitlements"`
+		Network            string            `json:"network"`
+		Privileged         bool              `json:"privileged"`
+		SSH                []string          `json:"ssh"`
+		CacheFrom          []string          `json:"cache_from"`
+		CacheTo            []string          `json:"cache_to"`
+	} `json:"build"`
+}
+
+type composeHook struct {
+	Privileged bool `json:"privileged"`
+}
+
 // composeHostAccess lists what a compose file (docker compose config
 // output, variables filled in) asks for that reaches past its containers:
 // root on the server, or another project's data or network, for anyone
@@ -673,49 +728,10 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		File     string `json:"file"`
 		External any    `json:"external"`
 	}
-	type hook struct {
-		Privileged bool `json:"privileged"`
-	}
 	var doc struct {
-		Services map[string]struct {
-			Privileged        bool     `json:"privileged"`
-			CapAdd            []string `json:"cap_add"`
-			Devices           []any    `json:"devices"`
-			DeviceCgroupRules []string `json:"device_cgroup_rules"`
-			NetworkMode       string   `json:"network_mode"`
-			Pid               string   `json:"pid"`
-			Ipc               string   `json:"ipc"`
-			Uts               string   `json:"uts"`
-			UsernsMode        string   `json:"userns_mode"`
-			Cgroup            string   `json:"cgroup"`
-			CgroupParent      string   `json:"cgroup_parent"`
-			SecurityOpt       []string `json:"security_opt"`
-			UseAPISocket      bool     `json:"use_api_socket"`
-			Provider          any      `json:"provider"`
-			PostStart         []hook   `json:"post_start"`
-			PreStop           []hook   `json:"pre_stop"`
-			LabelFile         []string `json:"label_file"`
-			VolumesFrom       []string `json:"volumes_from"`
-			Volumes           []struct {
-				Type   string `json:"type"`
-				Source string `json:"source"`
-			} `json:"volumes"`
-			EnvFile []struct {
-				Path string `json:"path"`
-			} `json:"env_file"`
-			Build *struct {
-				Context            string            `json:"context"`
-				Dockerfile         string            `json:"dockerfile"`
-				AdditionalContexts map[string]string `json:"additional_contexts"`
-				Entitlements       []string          `json:"entitlements"`
-				Network            string            `json:"network"`
-				Privileged         bool              `json:"privileged"`
-				SSH                []string          `json:"ssh"`
-				CacheFrom          []string          `json:"cache_from"`
-				CacheTo            []string          `json:"cache_to"`
-			} `json:"build"`
-		} `json:"services"`
-		Volumes map[string]struct {
+		Services map[string]composeContainer `json:"services"`
+		Jobs     map[string]composeContainer `json:"jobs"`
+		Volumes  map[string]struct {
 			Driver     string         `json:"driver"`
 			DriverOpts map[string]any `json:"driver_opts"`
 			External   any            `json:"external"`
@@ -779,8 +795,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		return !ok || !declared
 	}
 	var out []string
-	for _, name := range sortedKeys(doc.Services) {
-		sv := doc.Services[name]
+	check := func(name string, sv composeContainer) {
 		add := func(what string) { out = append(out, name+": "+what) }
 		if sv.Privileged {
 			add("privileged")
@@ -790,6 +805,17 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		}
 		if len(sv.Devices) > 0 {
 			add("devices")
+		}
+		// These reach what the server's owner installed besides Docker: a
+		// GPU, a device plugin, another container runtime.
+		if len(sv.Gpus) > 0 {
+			add("gpus")
+		}
+		if len(sv.Deploy.Resources.Reservations.Devices) > 0 {
+			add("deploy.resources.reservations.devices")
+		}
+		if sv.Runtime != "" {
+			add("runtime " + sv.Runtime)
 		}
 		if len(sv.DeviceCgroupRules) > 0 {
 			add("device_cgroup_rules")
@@ -811,7 +837,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		if sv.Provider != nil {
 			add("provider (a program run on the server)")
 		}
-		if slices.ContainsFunc(append(sv.PostStart, sv.PreStop...), func(h hook) bool { return h.Privileged }) {
+		if slices.ContainsFunc(append(sv.PostStart, sv.PreStop...), func(h composeHook) bool { return h.Privileged }) {
 			add("a privileged hook")
 		}
 		for _, f := range sv.LabelFile {
@@ -820,7 +846,8 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 			}
 		}
 		for _, o := range sv.SecurityOpt {
-			if strings.Contains(o, "unconfined") || strings.Contains(strings.ReplaceAll(o, ":", "="), "label=disable") {
+			// Everything else replaces a limit Docker sets on its own.
+			if k, _, _ := strings.Cut(strings.ReplaceAll(o, ":", "="), "="); k != "no-new-privileges" {
 				add("security_opt " + o)
 			}
 		}
@@ -878,6 +905,16 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 				}
 			}
 		}
+	}
+	for _, name := range sortedKeys(doc.Services) {
+		sv := doc.Services[name]
+		check(name, sv)
+		for _, before := range sv.PreStart {
+			check(name+" pre_start", before)
+		}
+	}
+	for _, name := range sortedKeys(doc.Jobs) {
+		check("job "+name, doc.Jobs[name])
 	}
 	for _, k := range sortedKeys(doc.Volumes) {
 		v := doc.Volumes[k]

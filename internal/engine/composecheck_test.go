@@ -232,6 +232,34 @@ networks:
     image: alpine
     security_opt: ["label=disable"]
 `, "security_opt label=disable"},
+		"a seccomp profile of its own": {`services:
+  a:
+    image: alpine
+    security_opt: ["seccomp:./open.json"]
+`, "security_opt seccomp"},
+		"an apparmor profile of its own": {`services:
+  a:
+    image: alpine
+    security_opt: ["apparmor=mine"]
+`, "security_opt apparmor=mine"},
+		"a container runtime": {`services:
+  a:
+    image: alpine
+    runtime: nvidia
+`, "runtime nvidia"},
+		"a gpu": {`services:
+  a:
+    image: alpine
+    gpus: all
+`, "a: gpus"},
+		"a reserved device": {`services:
+  a:
+    image: alpine
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: cdi, device_ids: ["example.com/device=all"], capabilities: [gpu]}]
+`, "deploy.resources.reservations.devices"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -284,6 +312,11 @@ func TestComposeCheckSafeFiles(t *testing.T) {
     network_mode: service:cache
   cache:
     image: redis
+    security_opt: ["no-new-privileges:true"]
+    group_add: ["1000"]
+    sysctls: {net.core.somaxconn: 1024}
+    logging: {driver: json-file, options: {max-size: 10m}}
+    deploy: {resources: {limits: {memory: 256M}, reservations: {memory: 64M}}}
 volumes:
   data: {}
 networks:
