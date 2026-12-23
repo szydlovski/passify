@@ -36,8 +36,8 @@ passify domains add acme.production.web www.acme.com --redirect acme.com
 ## Protecting a domain
 
 - **Password:** one per service, for all of its domains that ask for one. Set it under **Visitor Password** on the same page or with `passify domains password <service>` (it is read from the terminal, never an argument). It is stored as a hash, on its own: a spec or a `passify.json` can't hold it. Until you set one, nobody gets in. A new password signs everyone out.
-- **Passify sign-in:** anyone who can sign in to the panel, read-only users too.
-- **Addresses:** behind Cloudflare's proxy without its tunnel, Passify sees Cloudflare's address instead of the visitor's, and says so when you save.
+- **Passify sign-in:** anyone who can sign in to the panel, read-only users too. It ends when they sign out of the panel or lose access to it, and after 7 days.
+- **Addresses:** with another proxy in front of Passify, name it in `PASSIFY_TRUSTED_PROXIES`. Without that every visitor has that proxy's address, and a range that covers it lets everyone in. The same can happen to visitors over IPv6, which Docker may pass on from its own address (such as `172.18.0.1`): don't allow Docker's ranges, and protect with a password as well if the server has IPv6. Behind Cloudflare's proxy without its tunnel, Passify sees Cloudflare's address instead of the visitor's, and says so when you save.
 
 The service's generated address gets the strictest protection of its domains, so it isn't a way around. To leave it open on purpose, add an entry without a host and with `"access": "public"`. A rollback never changes who gets in. TCP ports you publish are not covered.
 
@@ -46,6 +46,8 @@ A sign-in counts for one host. Under a protected wildcard domain, visitors sign 
 Every entry with the same host in a service needs the same protection; use `open` for the parts that are public. A path that could be read in two ways (`..`, encoded slashes, `;`) never counts as open.
 
 Passify decides each request. While it is restarting or can't be reached, a protected domain answers 503 instead of opening up. Previews work the same way.
+
+Passify's proxy keeps its own cookies from your services. A websocket that is open when you change the protection stays open for up to an hour.
 
 ## Uptime
 

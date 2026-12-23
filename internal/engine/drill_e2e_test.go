@@ -41,6 +41,9 @@ func dockerEngine(t *testing.T) *Engine {
 // mirror where Docker Hub rate-limits (CI, cloud sandboxes).
 func image(t *testing.T, ref string) {
 	t.Helper()
+	if os.Getenv("PASSIFY_E2E_DOCKER") == "" {
+		t.Skip("set PASSIFY_E2E_DOCKER=1 to run against Docker")
+	}
 	if exec.Command("docker", "image", "inspect", ref).Run() == nil {
 		return
 	}

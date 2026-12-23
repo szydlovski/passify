@@ -390,7 +390,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		return "", nil, fmt.Errorf("compose config: %w", err)
 	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
-		risks, err := composeHostAccess(raw, filepath.Dir(file), composeProject(s))
+		risks, err := composeHostAccess(raw, composeProject(s), e.stackPlace(s, file))
 		if err != nil {
 			return "", nil, err
 		}
@@ -561,6 +561,21 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 	return out, nil
 }
 
+// stackPlace is where a stack's files are and where it runs.
+type stackPlace struct {
+	dir    string // the compose file's folder
+	repo   string // the checkout around it, "" when that is dir
+	remote bool   // on another server
+}
+
+func (e *Engine) stackPlace(s store.Service, file string) stackPlace {
+	at := stackPlace{dir: filepath.Dir(file), remote: e.Remote()}
+	if s.Spec != nil && s.Spec.Compose != nil && s.Spec.Compose.Inline == "" {
+		at.repo = filepath.Join(e.composeRoot(s), "repo")
+	}
+	return at
+}
+
 // checkComposeFile reads a compose file the way a deploy runs it (same
 // folder, project name and environment, variables filled in) and lists
 // what it asks for that reaches past its own containers. Reading it with
@@ -570,7 +585,7 @@ func checkComposeFile(ctx context.Context, dir, file, proj string, env []string)
 	if err != nil {
 		return nil, err
 	}
-	return composeHostAccess(raw, filepath.Dir(file), proj)
+	return composeHostAccess(raw, proj, stackPlace{dir: filepath.Dir(file)})
 }
 
 // composeConfig is a compose file as JSON, the way a deploy runs it.
@@ -653,7 +668,7 @@ func composeEnv(env []string) []string {
 // checkout, are fine unless a link inside it leads out. proj is the
 // compose project name: volumes and networks it names itself are
 // "<proj>_<key>"; any other name belongs to someone else.
-func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
+func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, error) {
 	type fileRef struct {
 		File     string `json:"file"`
 		External any    `json:"external"`
@@ -723,11 +738,11 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 	if err := json.Unmarshal(config, &doc); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
 	}
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		root = dir
-	}
-	inside := func(p string) bool {
+	under := func(dir, p string) bool {
+		root, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			root = dir
+		}
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			p = real
 		} else if !filepath.IsAbs(p) {
@@ -742,6 +757,9 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 		rel, err := filepath.Rel(root, p)
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
+	inside := func(p string) bool { return under(at.dir, p) }
+	// Builds and labels only read files, so anything in the checkout is fine.
+	inRepo := func(p string) bool { return inside(p) || at.repo != "" && under(at.repo, p) }
 	// A build context can also be a Git URL or another context's name.
 	localPath := func(p string) bool {
 		return p != "" && !strings.Contains(p, "://") && !strings.HasPrefix(p, "git@") && !strings.HasPrefix(p, "service:") && !strings.HasPrefix(p, "docker-image:")
@@ -797,7 +815,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			add("a privileged hook")
 		}
 		for _, f := range sv.LabelFile {
-			if strings.Contains(f, "$") || !inside(f) {
+			if strings.Contains(f, "$") || !inRepo(f) {
 				add("label_file " + f)
 			}
 		}
@@ -824,11 +842,11 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			}
 		}
 		if b := sv.Build; b != nil {
-			if localPath(b.Context) && !inside(b.Context) {
+			if localPath(b.Context) && !inRepo(b.Context) {
 				add("build context " + b.Context)
 			}
 			for k, c := range b.AdditionalContexts {
-				if localPath(c) && !inside(c) {
+				if (localPath(c) || strings.HasPrefix(strings.ToLower(c), "oci-layout:")) && !inRepo(c) {
 					add("build additional_contexts " + k + " " + c)
 				}
 			}
@@ -845,7 +863,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 				if !filepath.IsAbs(f) {
 					f = filepath.Join(b.Context, f)
 				}
-				if !inside(f) {
+				if !inRepo(f) {
 					add("build dockerfile " + b.Dockerfile)
 				}
 			}
@@ -855,7 +873,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 				}
 			}
 			for _, c := range append(b.CacheFrom, b.CacheTo...) {
-				if strings.Contains(c, "type=local") {
+				if localCache(c) {
 					add("build cache " + c)
 				}
 			}
@@ -881,7 +899,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			out = append(out, "network "+k+": a bridge by name (can be one of the server's own)")
 		}
 		for _, c := range n.IPAM.Config {
-			if c.Subnet != "" && !freeSubnet(c.Subnet) {
+			if c.Subnet != "" && !freeSubnet(c.Subnet, at.remote) {
 				out = append(out, "network "+k+": subnet "+c.Subnet+" (not a free private range)")
 			}
 		}
@@ -903,10 +921,22 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 	return out, nil
 }
 
+// localCache reports whether a build cache entry is a folder of the server.
+func localCache(entry string) bool {
+	for _, f := range strings.Split(entry, ",") {
+		k, v, _ := strings.Cut(f, "=")
+		if strings.EqualFold(strings.Trim(k, " \"'"), "type") && strings.EqualFold(strings.Trim(v, " \"'"), "local") {
+			return true
+		}
+	}
+	return false
+}
+
 // freeSubnet reports whether a stack may use a subnet of its choice: a
 // private one that neither Passify nor the server's own network is in.
-// Docker would send the server's own traffic for it to the stack.
-func freeSubnet(subnet string) bool {
+// Docker would send the server's own traffic for it to the stack. Another
+// server's networks aren't known here: remote leaves them out.
+func freeSubnet(subnet string, remote bool) bool {
 	p, err := netip.ParsePrefix(subnet)
 	if err != nil {
 		return false
@@ -918,6 +948,9 @@ func freeSubnet(subnet string) bool {
 	}
 	if !private || p.Overlaps(mesh.Prefix) {
 		return false
+	}
+	if remote {
+		return true
 	}
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {

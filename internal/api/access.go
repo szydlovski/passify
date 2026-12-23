@@ -154,7 +154,32 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		s.previews.gates = gates
 		s.previews.mu.Unlock()
 	}
+	hideGateCookies(routes, gates)
 	return append(routes, extra...)
+}
+
+// hideGateCookies keeps the cookies of hosts with protection from every
+// service there: another one may share the host.
+func hideGateCookies(routes []proxy.Route, gates map[string]gate) {
+	hosts := map[string]bool{}
+	add := func(host string) {
+		_, parent, _ := strings.Cut(host, ".")
+		hosts[host], hosts["*."+parent] = true, true
+	}
+	for k := range gates {
+		host, _, _ := strings.Cut(k, " ")
+		add(host)
+	}
+	for _, r := range routes {
+		if len(r.Before) > 0 {
+			add(r.Host) // a preview
+		}
+	}
+	for i := range routes {
+		r := &routes[i]
+		_, parent, _ := strings.Cut(r.Host, ".")
+		r.HideCookies = r.ServiceID != PreviewRouteID && (len(r.Before) > 0 || hosts[r.Host] || hosts["*."+parent])
+	}
 }
 
 var bcrypts = make(chan struct{}, 4)

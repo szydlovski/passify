@@ -621,7 +621,7 @@ func (s *Service) Normalize(name string) {
 		if s.Kind == KindStatic && s.Domains[i].Port == 0 && s.Domains[i].Serves() {
 			s.Domains[i].Port = 80 // nothing listens: the proxy serves the files
 		}
-		s.Domains[i].Host = strings.ToLower(strings.TrimSpace(s.Domains[i].Host))
+		s.Domains[i].Host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.Domains[i].Host)), ".")
 		sort.Strings(s.Domains[i].Paths)
 	}
 }
