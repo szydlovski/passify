@@ -4,6 +4,46 @@ One section per version, newest first. Passify shows these notes before and
 after an update, and a release can't be published without its section. Pieces
 of work that aren't released yet are in `changes/`.
 
+## 2.0.0 (draft)
+
+Nothing to do after the update: your settings, services and history are taken over. The first deploy of an app without a Dockerfile builds everything once more.
+
+### New
+
+- **Backups in several places.** Copy them to S3 buckets, a NAS or server over SFTP, or a mounted folder, each with its own rule for how long to keep them. One place failing doesn't stop the others. Add places under Settings → Backups.
+- **Database upgrades.** Move Postgres, MySQL or MariaDB to a new major version with its data. Passify checks the copy before it switches, starts the old version again if anything fails, and keeps the old data for 7 days.
+- **Databases out of compose stacks.** Move one into a service of its own, with its data.
+- **Shared buckets.** Many buckets on one storage server, each with its own key. The panel suggests this for new ones.
+- **Protected domains.** Ask for a password or a Passify sign-in, allow only some addresses, and keep paths such as webhooks open.
+- **Redirects and headers.** Add www and redirect it in one click, set response headers, turn on strict HTTPS.
+- **Uptime checks.** Every minute, with an alert after three failures and 30 days of history.
+- **More alerts.** Servers that go offline and certificates about to run out, also on Discord and Telegram.
+- **Release notes.** You see what every new version changes before you update and once after. In a terminal: `passify update --check`.
+- Delete a whole project with its services, under the project's Settings.
+
+### Better
+
+- **No more blank pages.** Every page shows its outline at once, and what's loaded stays when the server is slow. One unreachable server no longer holds up the others' pages.
+- **Quicker on slow connections.** The first visit over a weak phone connection takes about a third of the time.
+- **Faster rebuilds.** Changing a variable no longer installs an app's packages again.
+- **Better on a phone.** Solid bars, bigger buttons, and dialogs that stay above the keyboard.
+- A failed deploy whose old version still runs is shown calmly, with the container's last lines. You can dismiss it.
+- Services on a server that can't be reached can be deleted. What's left there is removed when it answers again.
+- A compose stack whose migration finished well shows Running, not partly running.
+- A backup that a restart cut short is marked as failed instead of running for good.
+
+### Works differently
+
+- A database's major version can no longer be changed in its settings; use Upgrade, which keeps the data.
+- A domain listed by name always wins over a wildcard that covers it.
+- `passify.json` refuses fields it doesn't know inside `domains`, so a typo can't leave a domain open.
+- One alert a day for a backup place that takes no copies, instead of one for every backup.
+
+### If you want them
+
+- Alerts for offline servers and certificates are off. Tick them under Settings → Alerts.
+- To copy backups to a NAS, follow "Try your NAS" in the documentation.
+
 ## 1.6.4 (2026-12-18)
 
 - Private repositories of your organizations work: connecting GitHub now offers to make Passify's GitHub App installable on other accounts.

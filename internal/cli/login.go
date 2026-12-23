@@ -103,7 +103,14 @@ func (a *app) login(ctx context.Context, base string, readOnly bool) error {
 		}
 	})}
 	go func() { _ = hs.Serve(ln) }()
-	defer hs.Close()
+	defer func() {
+		// The browser may still be reading its answer.
+		end, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		if hs.Shutdown(end) != nil {
+			_ = hs.Close()
+		}
+	}()
 
 	var res result
 	select {

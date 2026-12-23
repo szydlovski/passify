@@ -56,7 +56,10 @@ func TestChangelogFile(t *testing.T) {
 	if len(all) == 0 || all[len(all)-1].Version != "1.0.0" {
 		t.Fatalf("%d sections; they go back to 1.0.0", len(all))
 	}
-	if n := len(regexp.MustCompile(`(?m)^## `).FindAllString(passify.Changelog, -1)); n != len(all) {
+	// "## 2.0.0 (draft)" is no section yet: nobody sees it, and it can't be
+	// released before it has its date.
+	released := regexp.MustCompile(`(?m)^## [\d.]+ \(draft\)$`).ReplaceAllString(passify.Changelog, "")
+	if n := len(regexp.MustCompile(`(?m)^## `).FindAllString(released, -1)); n != len(all) {
 		t.Errorf("%d headings but %d sections: a heading isn't \"## 1.2.3 (2026-01-31)\"", n, len(all))
 	}
 	for i, s := range all {

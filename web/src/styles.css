@@ -506,6 +506,7 @@ a.project-card:hover { border-color: var(--line-2); background: var(--surface-2)
 .combo-meta { display: flex; gap: calc(10px * var(--d)); align-items: center; font-size: 12px; flex: 0 0 auto; }
 .combo-empty { padding: calc(12px * var(--d)) calc(10px * var(--d)); font-size: 13px; color: var(--muted); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+dd > .link-btn { white-space: nowrap; flex: none; }
 .link-btn:disabled { color: var(--muted); cursor: default; }
 
 /* project activity */
@@ -787,7 +788,7 @@ a.chip:hover { color: var(--text-strong); }
   .t.stackable tr:last-child { border-bottom: 0; }
   .t.stackable td { padding: 3px 0; border: 0; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; justify-content: space-between; gap: calc(12px * var(--d)); text-align: right; }
   .t.stackable td.num { text-align: right; }
-  .t.stackable td[data-label]::before { content: attr(data-label); color: var(--muted); font: 400 12.5px var(--sans); text-align: left; flex: none; }
+  .t.stackable td[data-label]::before { content: attr(data-label); color: var(--muted); font: 400 12.5px var(--sans); text-align: left; flex: none; margin-right: auto; }
   .t.stackable td[data-label=""]::before { content: none; }
   .t.stackable td:first-child { justify-content: flex-start; text-align: left; padding-bottom: calc(6px * var(--d)); }
   .t.stackable td:first-child::before { content: none; }
