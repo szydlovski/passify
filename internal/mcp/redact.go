@@ -196,7 +196,8 @@ func RestoreHidden(next, current map[string]any) error {
 			}
 		}
 	}
-	missing = append(missing, leftHidden("", next, missing)...)
+	// A read-only sign-in gets the current spec hidden too; the API refuses it.
+	missing = append(missing, leftHidden("", next, append(leftHidden("", current, nil), missing...))...)
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return fmt.Errorf("%s: value is %q but the current spec has no such key; send the real value", strings.Join(missing, ", "), Hidden)

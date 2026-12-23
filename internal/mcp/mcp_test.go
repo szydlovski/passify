@@ -536,6 +536,12 @@ func TestHiddenNeverSaved(t *testing.T) {
 	if err := RestoreHidden(next, map[string]any{}); err == nil || !strings.Contains(err.Error(), "domains[0].headers.X-A") {
 		t.Errorf("a placeholder with nothing behind it: %v", err)
 	}
+	var seen map[string]any
+	_ = json.Unmarshal([]byte(`{"env":{"A":"<hidden>"}}`), &next)
+	_ = json.Unmarshal([]byte(`{"env":{"A":"<hidden>"},"domains":[{"headers":{"X-A":"<hidden>"}}]}`), &seen)
+	if err := RestoreHidden(next, seen); err != nil {
+		t.Errorf("a read-only sign-in's spec: %v", err)
+	}
 }
 
 func TestGuideNamesRealEngines(t *testing.T) {
