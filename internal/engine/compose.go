@@ -563,27 +563,25 @@ func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([
 		return []byte(raw), nil
 	}
 	raw, err := read()
-	if err != nil || bytes.Contains(raw, []byte(`"env_file"`)) {
-		return raw, err
+	if err != nil {
+		return nil, err
 	}
-	// Docker Compose before version 5 lists a service's env files only with
-	// the variables left unfilled.
+	// Some versions of Docker Compose list the files a service reads its
+	// variables and labels from only with the variables left unfilled.
 	plain, err := read("--no-interpolate")
-	if err != nil || !bytes.Contains(plain, []byte(`"env_file"`)) {
-		return raw, err
+	if err != nil {
+		return nil, err
 	}
-	return addEnvFiles(raw, plain)
+	return addFileLists(raw, plain)
 }
 
-// addEnvFiles puts the env files that one reading of a compose file lists
-// into another one.
-func addEnvFiles(raw, from []byte) ([]byte, error) {
+// addFileLists puts the env and label files that only one reading of a
+// compose file lists into another one.
+func addFileLists(raw, from []byte) ([]byte, error) {
 	var doc map[string]json.RawMessage
 	var services map[string]map[string]json.RawMessage
 	var listed struct {
-		Services map[string]struct {
-			EnvFile json.RawMessage `json:"env_file"`
-		} `json:"services"`
+		Services map[string]map[string]json.RawMessage `json:"services"`
 	}
 	if err := errors.Join(json.Unmarshal(raw, &doc), json.Unmarshal(from, &listed)); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
@@ -592,8 +590,10 @@ func addEnvFiles(raw, from []byte) ([]byte, error) {
 		return nil, fmt.Errorf("compose config: %w", err)
 	}
 	for name, sv := range services {
-		if f := listed.Services[name].EnvFile; f != nil && sv != nil {
-			sv["env_file"] = f
+		for _, k := range []string{"env_file", "label_file"} {
+			if f := listed.Services[name][k]; f != nil && sv != nil && sv[k] == nil {
+				sv[k] = f
+			}
 		}
 	}
 	b, err := json.Marshal(services)
@@ -777,7 +777,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			add("a privileged hook")
 		}
 		for _, f := range sv.LabelFile {
-			if !inside(f) {
+			if strings.Contains(f, "$") || !inside(f) {
 				add("label_file " + f)
 			}
 		}
