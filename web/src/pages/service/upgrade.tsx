@@ -63,6 +63,7 @@ export function DatabaseUpgrade({ s }: { s: Service }) {
             <input className="input mono" value={image} placeholder={d.image} onChange={(e) => setImage(e.target.value)} />
             <small>The same image for the new version, with the extensions this database uses.</small></label>}
           <p className="muted" style={{ fontSize: 13, margin: 0 }}>The database is unavailable while its data is copied: a few seconds for a small one, longer for a big one. The old data stays for 7 days.</p>
+          <p className="muted" style={{ fontSize: 13, margin: 0 }}>Not copied: {engine === "postgres" ? "replication slots, certificates, an edited pg_hba.conf and what is in template1. Subscriptions are copied switched off." : "remote servers (CREATE SERVER), plugins, components and loadable functions."} The log names what this database has.</p>
           {err && <div className="error-box">{err}</div>}
         </Dialog>
       )}

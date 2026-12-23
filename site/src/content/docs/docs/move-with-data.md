@@ -25,7 +25,7 @@ an ordinary change.
 1. **Prepare**: the image is sent to the new server while the service still runs.
 2. **Stop**: the service is unavailable from here until the end.
 3. **Copy**: each volume is copied over the encrypted link between the servers,
-   and every file is compared by its checksum.
+   and every file is compared: its content, owner, permissions and time.
 4. **Start**: the service starts on the new server and gets its traffic once it
    is healthy. The other apps and stacks of its environment are deployed again,
    to find it at its new address. Stacks whose file is in Git are not: the plan
@@ -42,6 +42,10 @@ its own data, but jobs from a queue outside could be done twice.
 
 Nothing else can start on the service while it moves, cron jobs included. A job
 that already runs is waited for, up to 5 minutes, before the service stops.
+
+Access lists (ACLs) and extended attributes of files aren't copied. Files with
+holes (sparse files, as some databases and disk images use) are written out in
+full, and the size in the plan counts them that way.
 
 ## The old copy
 

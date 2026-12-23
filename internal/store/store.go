@@ -689,13 +689,22 @@ func (s *Store) AllDeployed(ctx context.Context) ([]Service, error) {
 }
 
 func (s *Store) MarkDeployed(ctx context.Context, id string, rev int, image string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE services SET deployed_revision=?, live_image=?, desired='running', updated_at=? WHERE id=?`,
-		rev, image, now(), id)
-	if err == nil && image != "" {
-		// Remember what each revision ran, for instant rollbacks.
-		_, err = s.db.ExecContext(ctx, `UPDATE service_specs SET image=? WHERE service_id=? AND revision=?`, image, id, rev)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return err
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE services SET deployed_revision=?, live_image=?, desired='running', updated_at=? WHERE id=?`,
+		rev, image, now(), id); err != nil {
+		return err
+	}
+	if image != "" {
+		// Remember what each revision ran, for instant rollbacks.
+		if _, err := tx.ExecContext(ctx, `UPDATE service_specs SET image=? WHERE service_id=? AND revision=?`, image, id, rev); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetDesired(ctx context.Context, id, desired string) error {

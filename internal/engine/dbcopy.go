@@ -131,6 +131,9 @@ func (a dbInventory) summary() string {
 	return fmt.Sprintf("%d databases, %d tables, %s rows", len(dbs), tables, commas(rows))
 }
 
+// afterCopy changes a copy before it is compared (tests).
+var afterCopy func(context.Context, dbEnd)
+
 // copyDatabases copies everything from one server to another empty one of
 // the same engine, and compares the two.
 func copyDatabases(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
@@ -146,6 +149,9 @@ func copyDatabases(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error
 	}
 	if err := copyAll(ctx, rep, from, to); err != nil {
 		return err
+	}
+	if afterCopy != nil {
+		afterCopy(ctx, to)
 	}
 	rep.Step("Compare")
 	a, err := take(ctx, from)
@@ -434,6 +440,17 @@ WHERE Host <> '' AND User NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschem
 	return accounts, plugins, nil
 }
 
+// mysqlRoots are the accounts of root for other machines, quoted. The image
+// makes one for all of them; its owner may have changed that.
+func mysqlRoots(ctx context.Context, s dbEnd) ([]string, error) {
+	return s.lines(ctx, mysqlEnv(s.d), `SELECT CONCAT(QUOTE(User), '@', QUOTE(Host)) FROM mysql.user WHERE User = 'root' AND Host NOT IN ('', 'localhost') ORDER BY 1;`, mysqlQuery)
+}
+
+// without is a without what b has too.
+func without(a, b []string) []string {
+	return slices.DeleteFunc(slices.Clone(a), func(v string) bool { return slices.Contains(b, v) })
+}
+
 // defaultRole is the part of CREATE USER that needs the roles to be granted
 // already.
 var defaultRole = regexp.MustCompile("(?i) DEFAULT ROLE ((?:`(?:[^`]|``)*`@`(?:[^`]|``)*`,?)+)")
@@ -497,6 +514,15 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	if err != nil {
 		return err
 	}
+	rootsWere, err := mysqlRoots(ctx, from)
+	if err != nil {
+		return err
+	}
+	rootsAre, err := mysqlRoots(ctx, to)
+	if err != nil {
+		return err
+	}
+	accounts = append(accounts, without(rootsWere, rootsAre)...)
 	roles, err := mariaRoles(ctx, from)
 	if err != nil {
 		return err
@@ -550,8 +576,13 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 			defaults.WriteString("ALTER USER " + a + m[0] + ";\n")
 		}
 		make.WriteString("DROP USER IF EXISTS " + a + ";\n" + create + ";\n")
+		had := grants.Len()
 		if err := rights(a); err != nil {
 			return err
+		}
+		if slices.Contains(rootsWere, a) {
+			// The rest of the copy may log in as this one.
+			make.WriteString(grants.String()[had:])
 		}
 	}
 	if make.Len() > 0 {
@@ -604,6 +635,13 @@ exec "$bin" -uroot -h 127.0.0.1 --default-character-set=utf8mb4 --single-transac
 			return fmt.Errorf("copy the accounts' rights: %w", err)
 		}
 	}
+	// Last, and through the socket: one of them may be how Passify logs in.
+	if drop := without(rootsAre, rootsWere); len(drop) > 0 {
+		q := "DROP USER " + strings.Join(drop, ", ") + ";"
+		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(q), io.Discard, "exec "+strings.Replace(mysqlClient, "-h 127.0.0.1", "-h localhost", 1)); err != nil {
+			return fmt.Errorf("remove %s, which the original doesn't have: %w", strings.Join(drop, ", "), err)
+		}
+	}
 	return nil
 }
 
@@ -620,7 +658,11 @@ func mysqlInventory(ctx context.Context, s dbEnd) (dbInventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, a := range accounts {
+	roots, err := mysqlRoots(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range append(accounts, roots...) {
 		inv["\taccount "+a] = "yes"
 	}
 	roles, err := mariaRoles(ctx, s)
@@ -669,21 +711,63 @@ SELECT CONCAT('index columns\t', COUNT(*)) FROM information_schema.STATISTICS WH
 	return inv, nil
 }
 
+// ---- what stays behind ----
+
+// notCopied names what a server has that a copy leaves out, for people to
+// set up again.
+func notCopied(ctx context.Context, s dbEnd) (out []string, err error) {
+	ask := func(what, q string) {
+		if err != nil {
+			return
+		}
+		var ls []string
+		if s.d.Engine == spec.EnginePostgres {
+			ls, err = s.lines(ctx, pgEnv(s.d, "template1"), q, pgQuery)
+		} else {
+			ls, err = s.lines(ctx, mysqlEnv(s.d), q, mysqlQuery)
+		}
+		if err == nil && len(ls) > 0 {
+			out = append(out, what+" "+strings.Join(ls, ", "))
+		}
+	}
+	switch s.d.Engine {
+	case spec.EnginePostgres:
+		ask("replication slot", `SELECT slot_name FROM pg_replication_slots ORDER BY 1;`)
+		ask("running subscription (it is copied switched off)", `SELECT subname || ' of ' || datname FROM pg_subscription JOIN pg_database d ON d.oid = subdbid WHERE subenabled ORDER BY 1;`)
+		ask("what was put into template1:", `SET search_path = pg_catalog;
+SELECT 'extension ' || extname FROM pg_extension WHERE extname <> 'plpgsql' UNION ALL
+SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)' AND c.relkind NOT IN ('i', 'I')
+  AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') UNION ALL
+SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+  AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e');`)
+	case spec.EngineMySQL, spec.EngineMariaDB:
+		ask("remote server (CREATE SERVER)", `SELECT Server_name FROM mysql.servers ORDER BY 1;`)
+		ask("installed plugin", `SELECT name FROM mysql.plugin ORDER BY 1;`)
+		ask("loadable function", `SELECT name FROM mysql.func ORDER BY 1;`)
+		if s.d.Engine == spec.EngineMySQL {
+			if have, herr := s.lines(ctx, mysqlEnv(s.d), `SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'mysql' AND TABLE_NAME = 'component';`, mysqlQuery); herr != nil || len(have) > 0 {
+				ask("installed component", `SELECT component_urn FROM mysql.component ORDER BY 1;`)
+			}
+		}
+	}
+	return out, err
+}
+
 // ---- what the other side must have ----
 
 // missingInTarget says what a copy would miss in the new server, before
 // anything stops: extensions, ways to log in.
-func missingInTarget(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
+func missingInTarget(ctx context.Context, from, to dbEnd) error {
 	switch from.d.Engine {
 	case spec.EnginePostgres:
-		return pgMissing(ctx, rep, from, to)
+		return pgMissing(ctx, from, to)
 	case spec.EngineMySQL, spec.EngineMariaDB:
 		return mysqlMissing(ctx, from, to)
 	}
 	return nil
 }
 
-func pgMissing(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
+func pgMissing(ctx context.Context, from, to dbEnd) error {
 	spaces, err := from.lines(ctx, pgEnv(from.d, "template1"), `SELECT spcname FROM pg_tablespace WHERE spcname NOT IN ('pg_default', 'pg_global');`, pgQuery)
 	if err != nil {
 		return err
@@ -697,13 +781,6 @@ func pgMissing(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	}
 	if len(closed) > 0 {
 		return fmt.Errorf("template databases and those that take no connections can't be copied; drop or open them first: %s", strings.Join(closed, ", "))
-	}
-	slots, err := from.lines(ctx, pgEnv(from.d, "template1"), `SELECT slot_name FROM pg_replication_slots;`, pgQuery)
-	if err != nil {
-		return err
-	}
-	if len(slots) > 0 {
-		rep.Logf("replication slots are not copied, set them up again after: %s", strings.Join(slots, ", "))
 	}
 	ls, err := to.lines(ctx, pgEnv(to.d, "template1"), `SELECT name FROM pg_available_extensions;`, pgQuery)
 	if err != nil {

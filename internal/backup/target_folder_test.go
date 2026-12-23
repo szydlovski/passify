@@ -157,13 +157,15 @@ func TestFolderReading(t *testing.T) {
 	if err := tg.Put(ctx, testFile, localFile(t, 8<<20)); err != nil {
 		t.Fatal(err)
 	}
-	tg.stall = time.Second
+	// Well above a second: that long a helper built with the race detector
+	// takes to exit.
+	tg.stall = 3 * time.Second
 	rc, err := tg.Open(ctx, testFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	io.CopyN(io.Discard, rc, 1<<20)
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(3500 * time.Millisecond)
 	if n, err := io.Copy(io.Discard, rc); err != nil || n != 7<<20 {
 		t.Fatalf("%d %v", n, err)
 	}

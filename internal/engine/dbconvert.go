@@ -262,6 +262,11 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 		return nil, fmt.Errorf("%s: read its image: %w", service, err)
 	}
 	p.Lost = carryOver(next, in.Container, img.Config)
+	left, err := notCopied(ctx, end)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", service, err)
+	}
+	p.Lost = append(p.Lost, left...)
 	file, err := e.ComposeFile(ctx, s)
 	if err != nil {
 		return nil, err
@@ -272,6 +277,16 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	} else if err := e.checkCompose(ctx, s, p.Edit.File); err != nil {
 		p.EditProblem = err.Error()
 		p.Edit = ComposeEdit{Changes: []string{}, names: p.Edit.names}
+	}
+	for _, host := range StackAliases(s.Name, service, 0) {
+		if host == name {
+			continue
+		}
+		lost := "the name " + host + ", by which services outside the stack reach it now"
+		if users := e.usersOfHost(ctx, s, host); len(users) > 0 {
+			lost += " (" + strings.Join(users, ", ") + ")"
+		}
+		p.Lost = append(p.Lost, lost)
 	}
 	after := cloneSpec(s.Spec)
 	for _, k := range sortedKeys(after.Env) {
@@ -287,6 +302,38 @@ func (e *Engine) PlanConvert(ctx context.Context, s store.Service, service, name
 	}
 	p.Next = after
 	return p, nil
+}
+
+// usersOfHost are the services of a stack's environment, outside of it,
+// whose settings name a host.
+func (e *Engine) usersOfHost(ctx context.Context, s store.Service, host string) (names []string) {
+	list, err := e.st.Services(ctx, store.ServiceFilter{EnvID: s.EnvID})
+	if err != nil {
+		return nil
+	}
+	for _, o := range list {
+		if o.ID == s.ID {
+			continue
+		}
+		if o.Spec, err = e.st.Spec(ctx, o.ID, o.Revision); err != nil {
+			continue
+		}
+		sp := o.Spec
+		if r, err := e.resolved(ctx, o.EnvID, sp); err == nil {
+			sp = r // with the values of the project's variables
+		}
+		b, _ := json.Marshal(sp)
+		text := strings.NewReplacer(`\n`, " ", `\t`, " ").Replace(string(b))
+		if o.Kind == spec.KindCompose {
+			if f, err := e.ComposeFile(ctx, o); err == nil {
+				text += "\n" + f.Content
+			}
+		}
+		if mentions(text, []string{host}) {
+			names = append(names, o.Name)
+		}
+	}
+	return names
 }
 
 // dataOnVolume makes sure the data is in a volume with a name or a
@@ -529,6 +576,9 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 		c.Commit, _ = output(ctx, dir, nil, "git", "rev-parse", "HEAD")
 		c.Commit = strings.TrimSpace(c.Commit)
 	}
+	if len(p.Lost) > 0 {
+		rep.Logf("%s doesn't get %s", db.Name, strings.Join(p.Lost, "; "))
+	}
 	if err := e.saveConvert(ctx, c); err != nil {
 		return err
 	}
@@ -555,10 +605,14 @@ func (e *Engine) ConvertDatabase(ctx context.Context, rep *ops.Reporter, s, db s
 		return fmt.Errorf("start %s: %w", db.Name, err)
 	}
 	src, dst := dbEnd{x, p.db.ctr, p.db.db}, dbEnd{x, e.Live(db.ID), db.Spec.Database}
-	if err := missingInTarget(ctx, rep, src, dst); err != nil {
+	if err := missingInTarget(ctx, src, dst); err != nil {
 		return err
 	}
-	if err := x.checkSpace(ctx, rep, p.db.ctr, dockerVolume(db.ID, db.Spec.Volumes[db.Spec.DataVolume()]), db.Spec); err != nil {
+	dir, err := dataDir(ctx, src)
+	if err != nil {
+		return err
+	}
+	if err := x.checkSpace(ctx, rep, p.db.ctr, dir, dockerVolume(db.ID, db.Spec.Volumes[db.Spec.DataVolume()])); err != nil {
 		return err
 	}
 
@@ -672,8 +726,15 @@ func (x *Engine) nameDatabase(ctx context.Context, c *dbConvert) error {
 		return err
 	}
 	net, ctr := envNetwork(db.EnvID), x.Live(db.ID)
-	if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ctr, Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	in, err := x.docker.ContainerInspect(ctx, ctr, client.ContainerInspectOptions{})
+	if err != nil {
 		return err
+	}
+	// Cut off right here before, it is off the network already.
+	if ns := in.Container.NetworkSettings; ns != nil && ns.Networks[net] != nil {
+		if _, err := x.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: ctr, Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+			return err
+		}
 	}
 	if _, err := x.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ctr,
 		EndpointConfig: &network.EndpointSettings{Aliases: []string{db.Name}}}); err != nil {

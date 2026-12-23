@@ -17,8 +17,11 @@ concurrency:
 
 jobs:
   e2e:
-    runs-on: [self-hosted, balto]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Make room
+        run: scripts/ci-room.sh
+
       - run: scripts/e2e-docker/run.sh

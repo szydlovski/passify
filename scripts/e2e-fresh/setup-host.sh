@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of a CI runner host (balto) for scripts/e2e-fresh/run.sh:
+# One-time setup of a CI runner host for scripts/e2e-fresh/run.sh:
 #
 #   sudo bash scripts/e2e-fresh/setup-host.sh [runner-user]
 #
