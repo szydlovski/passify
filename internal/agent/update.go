@@ -50,6 +50,16 @@ var (
 	exit       = os.Exit
 )
 
+// updateWait is how long to wait after so many failed attempts: a minute, for
+// a main server that was just restarting, then twice as long each time, up to
+// an hour.
+func updateWait(tries int) time.Duration {
+	if tries < 1 {
+		return 0
+	}
+	return min(time.Minute<<min(tries-1, 6), time.Hour)
+}
+
 func (a *Agent) selfUpdate(ctx context.Context, version string) error {
 	exe, err := executable()
 	if err != nil {

@@ -68,7 +68,7 @@ export function Overview() {
         <div>
           <h1>Overview</h1>
           <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-            <Link to="/projects" className="muted">{projects.data?.length ?? "–"} projects</Link> ·{" "}
+            <Link to="/projects" className="muted">{projects.data?.length ?? "–"} {projects.data?.length === 1 ? "project" : "projects"}</Link> ·{" "}
             {services.data ? `${running}/${deployed.length}` : "–"} services running · {routes.data ? hosts : "–"} {hosts === 1 ? "domain" : "domains"}
           </div>
         </div>
@@ -157,7 +157,7 @@ function Attention({ tone, to, what, label, children }: { tone: "bad" | "warn"; 
   return (
     <div style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "12px 0", borderTop: "1px solid var(--line)" }}>
       <span className="dot" style={{ background: `var(--${tone})`, marginTop: 7 }} />
-      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+      <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "baseline" }}>
           <Link to={to} style={{ color: "var(--text)", fontWeight: 600, fontSize: 14 }}>{what}</Link>
           <span style={{ color: `var(--${tone})`, fontWeight: 500 }}>{label}</span>

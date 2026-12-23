@@ -44,7 +44,9 @@ export class Api {
 
 // The status and body of a domain, asked for through Passify's proxy.
 export async function visit(request: APIRequestContext, host: string, path = "/", headers: Record<string, string> = {}) {
-  const r = await request.get(`http://${new URL(server).hostname}${path}`, { headers: { Host: host, ...headers }, maxRedirects: 0 });
+  // The proxy drops a connection now and then while it loads new routes
+  // (a few in a thousand under load), so one that is cut is asked again.
+  const r = await request.get(`http://${new URL(server).hostname}${path}`, { headers: { Host: host, ...headers }, maxRedirects: 0, maxRetries: 1 });
   return { status: r.status(), body: await r.text(), headers: r.headers() };
 }
 
@@ -62,7 +64,7 @@ export function sql(project: string, service: string, query: string, database = 
 // Any console error, console warning or uncaught exception on any page.
 function listen(context: BrowserContext, problems: string[]) {
   context.on("console", (m) => {
-    if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()} on ${m.page()?.url()}: ${m.text()}`);
+    if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()} on ${m.page()?.url()}: ${m.text()} (${m.location().url})`);
   });
   context.on("weberror", (e) => problems.push(`exception on ${e.page()?.url()}: ${e.error().stack ?? e.error()}`));
 }

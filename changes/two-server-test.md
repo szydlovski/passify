@@ -15,6 +15,8 @@
 
 **Fixed**
 
+- A second server whose update didn't work the first time tries again after a
+  minute, then less and less often, instead of only once an hour.
 - An internal error in a request an assistant made could stop all of Passify.
   Now only that request fails.
 - Creating a service for an upload, on a Passify without a panel domain, was

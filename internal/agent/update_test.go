@@ -134,3 +134,11 @@ func TestFlushUpdatesUnderSystemdOnly(t *testing.T) {
 		t.Fatalf("asked for the binary %d times, want once an hour", asked.Load())
 	}
 }
+
+func TestUpdateWait(t *testing.T) {
+	for tries, want := range map[int]time.Duration{0: 0, 1: time.Minute, 2: 2 * time.Minute, 6: 32 * time.Minute, 7: time.Hour, 500: time.Hour} {
+		if got := updateWait(tries); got != want {
+			t.Errorf("after %d tries: %s, want %s", tries, got, want)
+		}
+	}
+}

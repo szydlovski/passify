@@ -364,16 +364,15 @@ try:
                 print("      " + line[:160])
     check("the update is recorded as done", (api("GET", "/system").get("lastUpdate") or {}).get("state") == "done")
     follows = until(90, lambda: next(s for s in api("GET", "/servers") if s["name"] == "node2").get("version") == new_version)
-    check("the second server follows", bool(follows))
+    if not check("the second server follows", bool(follows)):
+        print("── node2's log ──\n" + "\n".join(fleet("logs", "node2", check=False).splitlines()[-40:]))
     fleet("mesh-up", "90")
 
     step("Comparing")
     now = containers()
     moved = [n for n, c in ran.items() if now.get(n) != c]
     check(f"no service container restarted ({len(ran)})", not moved, ", ".join(moved))
-    # Since 2.0 a bucket's files are backed up instead of its volume, which
-    # is therefore no longer offered.
-    diffs = [d for d in differences(before, snapshot()) if d != f"./backups.apps.services[{ids['files']}].volumes has 0 entries, had 1"]
+    diffs = list(differences(before, snapshot()))
     check(f"the API still shows everything it did ({len(before)} answers)", not diffs, f"{len(diffs)} differences")
     for d in diffs[:40]:
         print("      " + d)
