@@ -1,9 +1,15 @@
 package main
 
 import (
+	_ "embed"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -153,4 +159,45 @@ func (l *lab) proxied(host string) (int, error) {
 	defer res.Body.Close()
 	_, err = io.Copy(io.Discard, res.Body)
 	return res.StatusCode, err
+}
+
+//go:embed panel.mjs
+var panelScript []byte
+
+// runPanel opens the panel in a browser (Playwright and Chromium).
+func runPanel(l *lab, r *result) error {
+	script := filepath.Join(os.TempDir(), l.Name+"-panel.mjs")
+	if err := os.WriteFile(script, panelScript, 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(script)
+	cmd := exec.Command("node", script, l.projects[0], "app-000", "3")
+	cmd.Env = append(os.Environ(), "PASSIFY_SERVER="+l.URL, "PASSIFY_TOKEN="+l.Token)
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return fmt.Errorf("%w: %s", err, testserver.Tail(string(ee.Stderr), 800))
+		}
+		return err
+	}
+	var all []struct {
+		Name string
+		Ms   float64
+	}
+	if err := json.Unmarshal(out, &all); err != nil {
+		return err
+	}
+	var names []string
+	by := map[string][]float64{}
+	for _, m := range all {
+		if by[m.Name] == nil {
+			names = append(names, m.Name)
+		}
+		by[m.Name] = append(by[m.Name], m.Ms)
+	}
+	for _, n := range names {
+		r.set(n+", ms", middle(by[n]))
+	}
+	return nil
 }

@@ -36,6 +36,7 @@ var cases = []kase{
 	{"upgrade", "kill during a database upgrade to a new major version", 1, []string{dbImage, newDBImage, "alpine:3"}, killUpgrade},
 	{"update", "kill while Passify replaces its own binary and starts the new one", 1, []string{appImage}, killUpdate},
 	{"compose-move", "kill while a database moves out of a compose stack", 1, []string{appImage, dbImage, "alpine:3"}, killConvert},
+	{"second-server", "lose the second server for a minute during deploys to it", 2, []string{appImage}, lostServer},
 	{"docker", "restart Docker, and stop it for a while, alone and during a deploy", 1, []string{appImage, dbImage}, dockerGone},
 	{"disk", "fill the disk Passify's data is on", 1, []string{appImage}, diskFull},
 	{"proxy", "remove the proxy container", 1, []string{appImage}, proxyRemoved},
@@ -64,6 +65,7 @@ func (l *lab) note(list *[]string, mark, s string) {
 	defer l.mu.Unlock()
 	*list = append(*list, s)
 	fmt.Fprintf(&l.log, "    %s%s\n", mark, s)
+	fmt.Fprintf(os.Stderr, "  %s: %s%s\n", l.name, mark, s) // as it is found; some cases take minutes
 }
 
 func (l *lab) say(format string, a ...any) {

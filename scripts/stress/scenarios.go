@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -492,5 +493,39 @@ func runLoop(l *lab, r *result) error {
 		}
 	}
 	r.set("data written, MB an hour", math.Max(0, disk[len(disk)-1]-disk[2])/(l.minutes*0.8)*60)
+
+	// The product has no debug endpoint, but SIGQUIT makes any Go program
+	// list its goroutines as it ends: once after all this work, and once
+	// again after a fresh start.
+	time.Sleep(15 * time.Second) // connections of the readers close
+	worked, err := l.goroutines()
+	if err != nil {
+		return err
+	}
+	time.Sleep(15 * time.Second)
+	fresh, err := l.goroutines()
+	if err != nil {
+		return err
+	}
+	r.set("goroutines after the work", float64(worked))
+	r.set("goroutines after a fresh start", float64(fresh))
+	if worked > fresh+20 {
+		r.problem("%d goroutines after %d rounds, %d after a fresh start", worked, rounds, fresh)
+	}
 	return nil
+}
+
+// goroutines ends passifyd with SIGQUIT and counts what it lists; it is up
+// again when this returns.
+func (l *lab) goroutines() (int, error) {
+	out, err := l.Sh("main", `cd /opt/passify; from=$(wc -l < log); kill -QUIT $(cat pid); sleep 2; tail -n +$((from+1)) log`)
+	if err != nil {
+		return 0, err
+	}
+	n := strings.Count(out, "\ngoroutine ")
+	if n == 0 {
+		return 0, errors.New("passifyd listed no goroutines on SIGQUIT")
+	}
+	_, err = l.Ready(time.Minute)
+	return n, err
 }
