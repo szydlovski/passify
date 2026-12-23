@@ -45,6 +45,16 @@
 
 - A stopped service can be started again after Passify restarts or updates.
   Before, it showed as missing and had to be deployed.
+- When the link to a server drops during a deploy, the service there is put in
+  order as soon as the server answers again. Only one container of a service
+  with data runs at a time: before one starts, any other is stopped.
+- A deploy to another server that fails leaves nothing running there, also when
+  the link drops before Passify can clean up. This includes compose stacks.
+- After a failed first move, other services still find the service by name.
+- A new service stays reachable when the agent on its server restarts right
+  after the deploy.
+- The link between servers no longer reopens its port every minute on machines
+  without IPv6.
 
 **Decisions**
 
@@ -53,6 +63,7 @@
 - After a move, the other apps and stacks of the environment are deployed again,
   because they reach the service at its old address. Stacks from Git are only
   named, since a deploy could bring newer code.
+- A server can't be renamed while a service moves from or to it with its data.
 - A move with data needs a running service without undeployed changes, so it is
   known to work before it moves.
 - A move is given up when the other server can't be reached for 45 seconds, so

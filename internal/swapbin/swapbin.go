@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -40,6 +41,44 @@ func Swap(exe, pending string) error {
 		return err
 	}
 	return sync(dir)
+}
+
+// GiveUp counts the starts of a version that was just installed and hasn't
+// come up yet (exe.pending). Once three of them failed and a minute passed, it
+// puts the previous program back and reports true: the caller exits, and that
+// one starts. The rollback unit does the same for a version that fails within
+// seconds; it never sees one that takes longer.
+func GiveUp(exe, version string, now time.Time) (bool, error) {
+	raw, err := os.ReadFile(exe + ".pending")
+	if err != nil {
+		return false, nil // nothing to prove
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 || lines[0] != version {
+		return false, nil // not about this program
+	}
+	starts := lines[1:]
+	if len(starts) >= 3 {
+		first, _ := strconv.ParseInt(starts[0], 10, 64)
+		if _, err := os.Stat(exe + ".prev"); err == nil && now.Unix()-first >= 60 {
+			return true, back(exe)
+		}
+	}
+	lines = append(lines, strconv.FormatInt(now.Unix(), 10))
+	return false, os.WriteFile(exe+".pending", []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+// back puts exe.prev in exe's place and keeps the failed one as exe.failed.
+func back(exe string) error {
+	_ = os.Remove(exe + ".failed")
+	if err := os.Link(exe, exe+".failed"); err != nil {
+		_ = duplicate(exe, exe+".failed") // only kept to look at
+	}
+	if err := os.Rename(exe+".prev", exe); err != nil {
+		return err
+	}
+	_ = os.Remove(exe + ".pending")
+	return sync(filepath.Dir(exe))
 }
 
 // Version runs a program that was just written and returns the version it

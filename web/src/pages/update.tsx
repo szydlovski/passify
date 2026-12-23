@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { ReleaseInfo, SystemInfo, VersionNote } from "../api";
 import { ago, Crumbs, describeError, useConfirm } from "../ui";
 import { startUpdating } from "../updating";
@@ -176,13 +176,23 @@ function ThisInstallCard({ sys: i }: { sys: SystemInfo }) {
   const input = useRef<HTMLInputElement>(null);
   const u = i.lastUpdate;
   const pick = async (f: File) => {
+    let older = ""; // why the server refused it, when it is an older version
     const ok = await ask({
       title: "Install this Passify?", confirmLabel: "Install and restart", busyLabel: "Uploading",
       body: <>Uploads <span className="mono">{f.name}</span> ({(f.size / 1024 / 1024).toFixed(1)} MB), checks it runs, swaps it in and restarts Passify.
         Services keep running; the panel reloads by itself once the new version is up. If the new version doesn't start, the previous one comes back by itself.</>,
-      run: async () => { await api.updatePassify(f); },
+      run: async () => {
+        try { await api.updatePassify(f); } catch (e) {
+          if (!(e instanceof ApiError && e.code === "older_version")) throw e;
+          older = e.message;
+        }
+      },
     });
-    if (ok) startUpdating(i.startedAt);
+    if (!ok || (older && !await ask({
+      title: "Go back to an older version?", danger: true, confirmLabel: "Install the older version", busyLabel: "Uploading",
+      body: <>{older}.</>, run: () => api.updatePassify(f, true),
+    }))) return;
+    startUpdating(i.startedAt);
   };
   return (
     <div className="card card-pad">

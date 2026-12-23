@@ -165,7 +165,8 @@ type updateReq struct{ URL, SHA256, Release string }
 
 // update installs a new passifyd: the request body is the binary
 // (application/octet-stream), or JSON {"release": "latest" | "x.y.z"} (from
-// the release repository, checksum verified), or {"url", "sha256"}.
+// the release repository, checksum verified), or {"url", "sha256"}. A version
+// older than the running one needs ?older=1.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 	if ok, why := selfUpdatable(); !ok {
 		return errf(409, "cannot_update", "", "%s", why)
@@ -213,7 +214,7 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) error {
 		body, src, wantSum = resp.Body, req.URL, strings.ToLower(req.SHA256)
 	}
 write:
-	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r), 30*time.Second)
+	rec, err := s.installBinary(r.Context(), exe, body, src, wantSum, actor(r), 30*time.Second, r.URL.Query().Get("older") == "1")
 	if err != nil {
 		return err
 	}
@@ -233,7 +234,8 @@ write:
 // it in keeping the old one as .prev, and records the update. From then on
 // no operation starts: the caller restarts. Operations that began while the
 // file arrived get wait to finish; when they don't, nothing is installed.
-func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, src, wantSum, who string, wait time.Duration) (rec UpdateRecord, err error) {
+// older allows a version from before the running one.
+func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, src, wantSum, who string, wait time.Duration, older bool) (rec UpdateRecord, err error) {
 	// Each its own file: another update may be arriving.
 	f, err := os.CreateTemp(filepath.Dir(exe), filepath.Base(exe)+".new-*")
 	if err != nil {
@@ -263,6 +265,11 @@ func (s *Server) installBinary(ctx context.Context, exe string, body io.Reader, 
 	ver, err := swapbin.Version(ctx, next)
 	if err != nil || ver == "" {
 		return rec, errf(400, "invalid", "build it for linux/"+runtime.GOARCH, "the new binary doesn't run here: %v", err)
+	}
+	if !older {
+		if err := s.refuseOlder(ctx, ver); err != nil {
+			return rec, err
+		}
 	}
 
 	s.installMu.Lock()

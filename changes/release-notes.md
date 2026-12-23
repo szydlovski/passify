@@ -13,6 +13,12 @@
 
 - `passify update` prints what changes before it installs.
 - The screen shown while Passify restarts has the notes to read meanwhile.
+- An older version is only installed after a confirmation that names what stops
+  working, first of all the domains that would be open to everyone. In a
+  terminal: `passify update <version> --older`; for the installer: `--older`.
+- A new version that keeps failing is undone also when each start takes a while
+  to fail: after three failed starts and at least a minute.
+- The installer undoes an upgrade that doesn't start, as the panel does.
 
 **Fixed**
 

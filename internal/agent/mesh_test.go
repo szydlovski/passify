@@ -247,6 +247,60 @@ func TestMeshFollowsTheMainServer(t *testing.T) {
 	}
 }
 
+// An agent that restarts right after it was given an address still has it,
+// and what the main server says afterwards counts.
+func TestPushedAddressesOutliveARestart(t *testing.T) {
+	_, ctlAddr := meshTest(t)
+	m := &meshMain{cfg: mesh.AgentConfig{Mesh: &mesh.Node{Index: 3, ServiceAddrs: []string{"10.209.3.4"}}, ControlKey: "pfc_k",
+		Relays: []mesh.Relay{}, Egress: &mesh.EgressPolicy{}}}
+	main := httptest.NewServer(http.HandlerFunc(m.report))
+	defer main.Close()
+	dir := t.TempDir()
+	start := func() *Agent {
+		a := testAgent(main.URL)
+		a.NoMesh, a.DataDir, a.docker = false, dir, noDocker(t)
+		a.meshBoot()
+		return a
+	}
+	a := start()
+	a.flush(t.Context())
+	push := func() {
+		t.Helper()
+		req, _ := http.NewRequest("PUT", "http://"+*ctlAddr+"/passify/state",
+			strings.NewReader(`{"addrs":["10.209.3.4","10.209.3.5"],"relays":[{"addr":"127.0.0.6","ports":[2],"container":"api"}]}`))
+		req.Header.Set("Authorization", "Bearer pfc_k")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 204 {
+			t.Fatal(res.Status)
+		}
+	}
+	push()
+	a.flush(t.Context()) // a reply made before the push
+	a.meshClose()
+
+	link, _ := meshTest(t)
+	a = start()
+	defer a.meshClose()
+	if link.count() != 1 || !slices.Equal(link.last().ServiceAddrs, []string{"10.209.3.4", "10.209.3.5"}) {
+		t.Fatalf("restored %+v", link.applied)
+	}
+	if got := a.m.relays.Current(); len(got) != 1 || got[0].Container != "api" {
+		t.Errorf("restored relays %v", got)
+	}
+	// Another address came while it was away.
+	m.mu.Lock()
+	m.cfg.Mesh = &mesh.Node{Index: 3, ServiceAddrs: []string{"10.209.3.6"}}
+	m.mu.Unlock()
+	a.flush(t.Context())
+	if got := link.last().ServiceAddrs; !slices.Equal(got, []string{"10.209.3.6"}) {
+		t.Errorf("kept %v, the main server says 10.209.3.6", got)
+	}
+}
+
 func TestMeshErrorsAreReported(t *testing.T) {
 	link, _ := meshTest(t)
 	cfg := mesh.AgentConfig{Mesh: &mesh.Node{Index: 2}, ControlKey: "k"}

@@ -35,6 +35,7 @@ import (
 	"passify/internal/secret"
 	"passify/internal/sqlitefile"
 	"passify/internal/store"
+	"passify/internal/swapbin"
 	"passify/internal/tcpfwd"
 	"passify/internal/traffic"
 	"passify/internal/wildcard"
@@ -135,6 +136,15 @@ func envInt(key string, def int) int {
 }
 
 func run(log *slog.Logger) error {
+	// First of all, so that whatever stops this version, it is counted.
+	if exe, err := os.Executable(); err == nil {
+		back, err := swapbin.GiveUp(exe, version, time.Now())
+		if err != nil {
+			log.Warn("check of the last update", "err", err)
+		} else if back {
+			return fmt.Errorf("%s kept failing to start: the previous version is back and starts next", version)
+		}
+	}
 	dataDir, err := filepath.Abs(env("PASSIFY_DATA", "data"))
 	if err != nil {
 		return err

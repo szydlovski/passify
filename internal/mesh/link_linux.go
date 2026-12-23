@@ -133,7 +133,9 @@ func (l *Link) Apply(n Node) error {
 	}
 	ka := time.Duration(Keepalive) * time.Second
 	cfg := wgtypes.Config{PrivateKey: &l.key}
-	if cur.ListenPort != port {
+	// WireGuard in this process reports port 0 on a machine without IPv6.
+	// Setting the port again would close and reopen its socket.
+	if cur.ListenPort != port && (cur.ListenPort != 0 || l.listenPort != port) {
 		cfg.ListenPort = &port
 	}
 	want := map[wgtypes.Key]bool{}
@@ -168,6 +170,7 @@ func (l *Link) Apply(n Node) error {
 		}
 	}
 	if err := wc.ConfigureDevice(Interface, cfg); err != nil {
+		l.listenPort = 0 // not known to be set
 		return fmt.Errorf("configure %s: %w", Interface, err)
 	}
 	if l.listenPort != port {
