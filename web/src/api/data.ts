@@ -52,6 +52,11 @@ export type SharedPostgres = {
   services: { id: string; service: string; database: string; connections: number; deployed: boolean }[];
 };
 
+export type SharedStorage = {
+  running: boolean; sizeBytes: number;
+  services: { id: string; service: string; bucket: string; quota?: number; deployed: boolean; objects: number; bytes: number }[];
+};
+
 export const dataApi = {
   registries: () => call<Registry[]>("GET", "/registries"),
   setRegistry: (host: string, body: { username: string; password: string }) => call<Registry[]>("PUT", `/registries/${encodeURIComponent(host)}`, body),
@@ -67,6 +72,7 @@ export const dataApi = {
   restoreKept: (id: string, kept: string) => call<Operation>("POST", `/services/${id}/kept/${kept}/restore`),
   pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   sharedPostgres: () => call<SharedPostgres>("GET", "/system/shared-postgres"),
+  sharedStorage: () => call<SharedStorage>("GET", "/system/shared-storage"),
   // Measuring walks every file, which takes minutes on a big volume.
   volumes: (id: string, size = false) => size
     ? call<MountInfo[]>("GET", `/services/${id}/volumes?size=1`, undefined, false, 15 * 60_000)

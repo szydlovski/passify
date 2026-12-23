@@ -106,10 +106,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const edit: Edit = { draft, set: (fn) => setDraft((d) => fn(d)), locked, dirty };
 
   const hasBackups = s.kind === "compose" || !!backups.data?.apps.services.some((x) => x.serviceId === s.id);
-  const shared = !!s.spec?.database?.shared;
+  const shared = !!s.spec?.database?.shared || !!s.spec?.bucket?.shared;
   const sections: [string, string, boolean][] = [
     ["general", "General", true],
-    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : "Domains & ports", !shared],
+    ["domains", s.kind === "database" ? "Ports" : s.kind === "static" ? "Domains" : shared ? "Domains" : "Domains & ports", !shared || s.kind === "bucket"],
     ["cron", "Cron jobs", s.kind === "app"],
     ["databases", "Databases", s.kind === "database"],
     ["volumes", "Volumes & files", s.kind !== "static" && !shared],

@@ -444,6 +444,13 @@ func (s *Store) CreateService(ctx context.Context, envID, name, actor string, sp
 		cp.Database = &db
 		sp = &cp
 	}
+	if sp.IsSharedBucket() {
+		// So are a shared bucket's name and key.
+		cp, b := *sp, *sp.Bucket
+		b.Name = spec.SharedBucketName(name, id)
+		b.AccessKey, b.SecretKey = "GK"+secret.Hex(12), secret.Hex(32)
+		cp.Bucket, sp = &b, &cp
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Service{}, err

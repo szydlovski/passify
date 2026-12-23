@@ -1,0 +1,240 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"passify/internal/ops"
+	"passify/internal/s3"
+	"passify/internal/spec"
+	"passify/internal/store"
+)
+
+// Two shared buckets in two environments: each key opens its own bucket
+// and nothing of the other; stop closes the key, delete keeps the files,
+// purge deletes them.
+func TestE2ESharedBucket(t *testing.T) {
+	e := dockerEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if exec.Command("docker", "container", "inspect", SharedStorageName).Run() == nil {
+		t.Skip("a passify-storage already runs on this Docker; not touching it")
+	}
+	image(t, (&spec.Bucket{Version: spec.GarageVersion}).Image())
+	image(t, volumeHelperImage)
+	st := e.st
+	runner := ops.NewRunner(st, ops.NewHub(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var envs []store.Environment
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", SharedStorageName).Run()
+		_ = exec.Command("docker", "volume", "rm", "-f", sharedStorageVolume).Run()
+		for _, env := range envs {
+			_ = exec.Command("docker", "network", "rm", envNetwork(env.ID)).Run()
+		}
+		_ = exec.Command("docker", "network", "rm", sharedStorageNetwork).Run()
+	})
+	p, err := st.CreateProject(ctx, "sharedbucket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs, _ = st.Environments(ctx, p.ID)
+	staging, err := st.CreateEnvironment(ctx, p.ID, "staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs = append(envs, staging)
+	op := func(s store.Service, job ops.Job) {
+		t.Helper()
+		o, err := runner.Start(ctx, ops.Request{ServiceID: s.ID, Kind: "test"}, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.Wait()
+		// There is no proxy here, and nothing else may fail.
+		if o, _ = st.Op(ctx, o.ID); o.State != "succeeded" && !strings.Contains(o.Error, "caddy admin") {
+			t.Fatalf("%s: %s", o.State, o.Error)
+		}
+	}
+	add := func(envID string) (store.Service, *s3.Client) {
+		t.Helper()
+		// Whatever name and key someone asks for, they get their own.
+		sp := &spec.Service{Kind: spec.KindBucket, Bucket: &spec.Bucket{Shared: true, Name: "files", AccessKey: "GK000000000000000000000000", SecretKey: "s"},
+			Domains: []spec.Domain{{Host: envID[len(envID)-5:] + ".example.com", Port: spec.BucketWebPort}}}
+		sp.Normalize("files")
+		if err := sp.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := st.CreateService(ctx, envID, "files", "test", sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op(s, func(ctx context.Context, rep *ops.Reporter) error { return e.Deploy(ctx, rep, s, s.Spec, 1) })
+		if s, err = st.Service(ctx, s.ID); err != nil || s.DeployedRevision != 1 {
+			t.Fatalf("not deployed: %v", err)
+		}
+		b := s.Spec.Bucket
+		return s, &s3.Client{Endpoint: "http://" + storageIP(t, SharedStorageName) + ":3900", Region: b.RegionName(), Bucket: b.Name, Key: b.AccessKey, Secret: b.SecretKey, HTTP: http.DefaultClient}
+	}
+	a, ac := add(envs[0].ID)
+	b, bc := add(staging.ID)
+	if ac.Bucket == bc.Bucket || ac.Key == bc.Key || ac.Key == "GK000000000000000000000000" {
+		t.Fatalf("they share a name or key: %s %s", ac.Bucket, bc.Bucket)
+	}
+	put := func(c *s3.Client, key, text string) error {
+		return c.Put(ctx, key, http.Header{"Content-Type": {"text/plain"}}, strings.NewReader(text), int64(len(text)))
+	}
+	get := func(c *s3.Client, key string) (string, error) {
+		res, err := c.Get(ctx, key)
+		if err != nil {
+			return "", err
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		return string(b), err
+	}
+	odd := []string{"index.html", "a b/ż+%.txt", "x//y", "é&?#=.bin"}
+	for _, k := range odd {
+		if err := put(ac, k, "hello "+k); err != nil {
+			t.Fatalf("put %q: %v", k, err)
+		}
+		if got, err := get(ac, k); err != nil || got != "hello "+k {
+			t.Fatalf("get %q: %q %v", k, got, err)
+		}
+	}
+	var keys []string
+	if err := ac.Walk(ctx, func(o s3.Object) error { keys = append(keys, o.Key); return nil }); err != nil || len(keys) != len(odd) {
+		t.Fatalf("list %q %v", keys, err)
+	}
+
+	// Staging's key on production's bucket: no reading, listing, writing or
+	// deleting, and no new buckets.
+	thief := *bc
+	thief.Bucket = ac.Bucket
+	denied := func(what string, err error) {
+		t.Helper()
+		var se *s3.Error
+		if !errors.As(err, &se) || se.Status != http.StatusForbidden {
+			t.Errorf("%s with another service's key: %v", what, err)
+		}
+	}
+	_, err = get(&thief, "index.html")
+	denied("read", err)
+	denied("list", thief.Walk(ctx, func(s3.Object) error { return nil }))
+	denied("write", put(&thief, "evil", "x"))
+	denied("delete", thief.Delete(ctx, "index.html"))
+	fresh := *bc
+	fresh.Bucket = "brand-new"
+	if err := put(&fresh, "", ""); err == nil {
+		t.Error("a key made a bucket of its own")
+	}
+
+	// Public files are served at the bucket's own domain only.
+	web := func(host string) (int, string) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+storageIP(t, SharedStorageName)+":3902/", nil)
+		req.Host = host
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	if code, body := web(a.Spec.Domains[0].Host); code != 200 || body != "hello index.html" {
+		t.Errorf("website: %d %s", code, body)
+	}
+	if code, _ := web(b.Spec.Domains[0].Host); code != 404 {
+		t.Errorf("staging's website shows something: %d", code)
+	}
+	// The domain moves to the other bucket.
+	moved := cloneSpec(b.Spec)
+	moved.Domains[0].Host = a.Spec.Domains[0].Host
+	if err := put(bc, "index.html", "staging"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bucketWebsite(ctx, nil, b, SharedStorageName, moved); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := web(a.Spec.Domains[0].Host); code != 200 || body != "staging" {
+		t.Errorf("moved domain: %d %s", code, body)
+	}
+
+	// A size limit holds.
+	limited := cloneSpec(b.Spec)
+	limited.Bucket.Quota = 1
+	op(b, func(ctx context.Context, rep *ops.Reporter) error { return e.Deploy(ctx, rep, b, limited, 1) })
+	if err := bc.Put(ctx, "big", nil, io.LimitReader(zeros{}, 1<<30+1), 1<<30+1); err == nil {
+		t.Error("wrote more than the limit")
+	}
+
+	// Stop closes it for its own key as well, and only it.
+	op(a, func(ctx context.Context, rep *ops.Reporter) error { return e.Stop(ctx, rep, a, a.Spec) })
+	_, err = get(ac, "index.html")
+	denied("a stopped bucket's", err)
+	if _, err := get(bc, "index.html"); err != nil {
+		t.Errorf("the other bucket: %v", err)
+	}
+	sts, _ := e.Statuses(ctx)
+	if sts[a.ID].State != "stopped" || sts[b.ID].State != "running" {
+		t.Errorf("states %+v %+v", sts[a.ID], sts[b.ID])
+	}
+	op(a, func(ctx context.Context, rep *ops.Reporter) error { return e.Start(ctx, rep, a, a.Spec) })
+	if got, err := get(ac, "index.html"); err != nil || got != "hello index.html" {
+		t.Errorf("after a start: %q %v", got, err)
+	}
+	if running, use := e.SharedStorage(ctx, []string{ac.Bucket}); !running || use[ac.Bucket].Objects != 4 {
+		t.Errorf("use %v %+v", running, use)
+	}
+
+	// Deleted without purge the files stay, closed; with purge they go.
+	op(a, func(ctx context.Context, rep *ops.Reporter) error { return e.Remove(ctx, rep, a, a.Spec, false, false) })
+	if _, err := get(ac, "index.html"); err == nil {
+		t.Error("a deleted service's key still works")
+	}
+	if info, err := e.bucketInfo(ctx, SharedStorageName, ac.Bucket); err != nil || info.Objects != 4 || len(info.GlobalAliases) != 1 {
+		t.Errorf("kept bucket %+v %v", info, err)
+	}
+	for i := range 30 {
+		if err := put(bc, strings.Repeat("d/", i)+"f", "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op(b, func(ctx context.Context, rep *ops.Reporter) error { return e.Remove(ctx, rep, b, b.Spec, true, false) })
+	names, err := e.bucketNames(ctx)
+	if err != nil || names[bc.Bucket] || !names[ac.Bucket] {
+		t.Errorf("buckets %v %v", names, err)
+	}
+	out, err := e.garage(ctx, SharedStorageName, "key", "list")
+	if err != nil || strings.Contains(out, "GK") {
+		t.Errorf("keys are left: %s %v", out, err)
+	}
+	time.Sleep(time.Second)
+	if left, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=passify-pipe-").Output(); len(bytes.TrimSpace(left)) > 0 {
+		t.Errorf("helper containers are left: %s", left)
+	}
+	e.RemoveEnvNetwork(ctx, staging.ID)
+	if exec.Command("docker", "network", "inspect", envNetwork(staging.ID)).Run() == nil {
+		t.Error("the shared server kept staging's network alive")
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func storageIP(t *testing.T, name string) string {
+	t.Helper()
+	out, err := exec.Command("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", name).Output()
+	if err != nil || len(strings.Fields(string(out))) == 0 {
+		t.Fatalf("no address: %v", err)
+	}
+	return strings.Fields(string(out))[0]
+}

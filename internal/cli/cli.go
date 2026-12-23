@@ -476,6 +476,9 @@ type serviceView struct {
 		Git   *struct {
 			Repo, Branch string
 		} `json:"git"`
+		Bucket *struct {
+			Shared bool `json:"shared"`
+		} `json:"bucket"`
 		Database *struct {
 			Engine, Version string
 			Shared          bool
@@ -498,6 +501,8 @@ func (s serviceView) source() string {
 		return "folder " + strings.TrimPrefix(s.Spec.Git.Repo, "upload:")[:min(7, len(s.Spec.Git.Repo)-7)]
 	case s.Spec.Git != nil:
 		return s.Spec.Git.Repo + "@" + s.Spec.Git.Branch
+	case s.Spec.Bucket != nil && s.Spec.Bucket.Shared:
+		return "bucket (shared)"
 	case s.Spec.Database != nil && s.Spec.Database.Shared:
 		return s.Spec.Database.Engine + " " + s.Spec.Database.Version + " (shared)"
 	case s.Spec.Database != nil:

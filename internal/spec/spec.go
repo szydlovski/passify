@@ -181,6 +181,9 @@ type Limits struct {
 
 // Bucket is S3-compatible storage, served by Garage.
 type Bucket struct {
+	// Shared: a bucket and key on the one storage server all shared buckets
+	// use, instead of a server of its own. Fixed once created.
+	Shared bool `json:"shared,omitempty"`
 	// Version is the Garage image tag. Default GarageVersion.
 	Version string `json:"version,omitempty"`
 	// Name of the bucket. Default: the service name.
@@ -215,7 +218,16 @@ const (
 	// LegacyBucketRegion is what buckets made before 1.2.1 answer as.
 	LegacyBucketRegion = "garage"
 	BucketDataDir      = "/var/lib/garage"
+	// SharedBucketHost is where services reach the shared storage server.
+	SharedBucketHost = "shared-storage.internal"
 )
+
+// SharedBucketName is a bucket's name on the shared storage server, unique
+// there: the service's name and the end of its id.
+func SharedBucketName(name, id string) string {
+	_, short, _ := strings.Cut(id, "_")
+	return strings.ToLower(name[:min(len(name), 40)] + "-" + short)
+}
 
 // Image is the Garage image.
 func (b *Bucket) Image() string { return "dxflrs/garage:" + b.Version }
@@ -347,6 +359,15 @@ func SharedName(service, id string) string {
 func (s *Service) IsShared() bool {
 	return s != nil && s.Database != nil && s.Database.Shared && (s.Kind == KindDatabase || s.Kind == KindPostgres)
 }
+
+// IsSharedBucket reports whether a spec is a bucket on the shared server.
+func (s *Service) IsSharedBucket() bool {
+	return s != nil && s.Kind == KindBucket && s.Bucket != nil && s.Bucket.Shared
+}
+
+// OnSharedServer reports whether a service lives on a server Passify runs
+// for all of them, and has no container of its own.
+func (s *Service) OnSharedServer() bool { return s.IsShared() || s.IsSharedBucket() }
 
 // SQL reports whether the engine has databases and users.
 func (d *DB) HasDatabases() bool { return d.Engine != EngineRedis }
@@ -572,7 +593,9 @@ func (s *Service) Normalize(name string) {
 		if s.Bucket.Name == "" {
 			s.Bucket.Name = name
 		}
-		if len(s.Volumes) == 0 {
+		if s.Bucket.Shared {
+			s.Bucket.Version, s.Bucket.Region = "", BucketRegion // the server's
+		} else if len(s.Volumes) == 0 {
 			s.Volumes = []Volume{{Name: "data", Target: BucketDataDir}}
 		}
 	}
@@ -732,6 +755,14 @@ func (s *Service) Validate() error {
 		}
 		if s.Bucket != nil && s.Bucket.Quota < 0 {
 			add("bucket.quota: must be 0 (none) or more GiB")
+		}
+		if s.IsSharedBucket() {
+			if s.Server != "" {
+				add("bucket.shared: shared buckets live on the main server; leave server empty")
+			}
+			if len(s.Ports) > 0 || len(s.Volumes) > 0 || len(s.Files) > 0 || len(s.Command) > 0 || s.Limits != nil || len(s.Env) > 0 {
+				add("bucket.shared: ports, volumes, files, command, env and limits belong to a bucket's own server; use a dedicated bucket for them")
+			}
 		}
 		for i, d := range s.Domains {
 			if d.Serves() && d.Port != BucketAPIPort && d.Port != BucketWebPort {
@@ -923,7 +954,7 @@ func (s *Service) Validate() error {
 			add("volumes[%d]: external: %q is not a Docker volume name", i, v.External)
 		}
 	}
-	container := (s.Kind == KindApp || s.Kind == KindDatabase || s.Kind == KindBucket) && !s.IsShared()
+	container := (s.Kind == KindApp || s.Kind == KindDatabase || s.Kind == KindBucket) && !s.OnSharedServer()
 	if !container && len(s.Aliases) > 0 {
 		add("aliases: only services with a container of their own have aliases; a compose stack names its own in the compose file")
 	}
@@ -952,7 +983,7 @@ func (s *Service) Validate() error {
 // Stateful services cannot run two copies at once (a volume is in use,
 // or a database holds a lock), so they are replaced stop-then-start.
 func (s *Service) Stateful() bool {
-	if s.IsShared() {
+	if s.OnSharedServer() {
 		return false
 	}
 	return s.Kind == KindDatabase || s.Kind == KindBucket || len(s.Volumes) > 0

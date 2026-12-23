@@ -229,20 +229,21 @@ export function BucketCard({ s, value, onChange }: { s: Service; value: Spec["bu
   const b = value ?? {};
   return (
     <div className="card card-pad">
-      <div className="card-title">Bucket</div>
+      <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>Bucket
+        {b.shared && <Help>This bucket lives on the one storage server Passify runs for all shared buckets. Its key opens only this bucket. The server's CPU, memory, disk and restarts are shared.</Help>}</div>
       <div className="row" style={{ flexWrap: "wrap" }}>
         <label className="field" style={{ flex: "2 1 180px" }}><span>Bucket name</span>
-          <input className="input mono" value={b.name ?? ""} placeholder={s.name} disabled={s.deployedRevision > 0}
+          <input className="input mono" value={b.name ?? ""} placeholder={s.name} disabled={b.shared || s.deployedRevision > 0}
             onChange={(e) => onChange({ ...b, name: e.target.value || undefined })} />
-          {s.deployedRevision > 0 && <small>A new name makes a new, empty bucket, so it's fixed once deployed.</small>}</label>
+          {!b.shared && s.deployedRevision > 0 && <small>A new name makes a new, empty bucket, so it's fixed once deployed.</small>}</label>
         <label className="field" style={{ flex: "1 1 120px" }}><span>Quota (GiB)</span>
           <input className="input mono" value={b.quota ?? ""} placeholder="none" inputMode="numeric"
             onChange={(e) => onChange({ ...b, quota: Number(e.target.value.replace(/\D/g, "")) || undefined })} /></label>
-        <label className="field" style={{ flex: "1 1 120px" }}><span>Region</span>
+        {!b.shared && <><label className="field" style={{ flex: "1 1 120px" }}><span>Region</span>
           <input className="input mono" value={b.region ?? ""} placeholder="(old default)" onChange={(e) => onChange({ ...b, region: e.target.value.trim() || undefined })} />
           {(b.region ?? "") !== "us-east-1" && <small>Most S3 clients assume us-east-1 when they can't be told otherwise. Set it here, then redeploy the bucket and the services that use it.</small>}</label>
         <label className="field" style={{ flex: "1 1 120px" }}><span>Server version</span>
-          <input className="input mono" value={b.version ?? ""} onChange={(e) => onChange({ ...b, version: e.target.value || undefined })} /></label>
+          <input className="input mono" value={b.version ?? ""} onChange={(e) => onChange({ ...b, version: e.target.value || undefined })} /></label></>}
       </div>
     </div>
   );
@@ -258,7 +259,7 @@ export function BucketConnection({ s }: { s: Service }) {
   const web = (s.spec?.domains ?? []).find((d) => d.port === 3902);
   const copy = (t: string) => navigator.clipboard.writeText(t).then(() => toast({ title: "Copied" })).catch((e) => toast({ ...describeError(e), bad: true }));
   const rows: [string, string, string, boolean?][] = [
-    ["Endpoint (inside the environment)", `http://${s.name}:3900`, `\${{${s.name}.endpoint}}`],
+    ["Endpoint (inside the environment)", `http://${b.shared ? "shared-storage.internal" : s.name}:3900`, `\${{${s.name}.endpoint}}`],
     ["Bucket", b.name ?? s.name, `\${{${s.name}.bucket}}`],
     ["Region", b.region || "garage", `\${{${s.name}.region}}`],
     ["Access key ID", b.accessKey ?? "", `\${{${s.name}.accessKeyId}}`],
@@ -280,7 +281,7 @@ export function BucketConnection({ s }: { s: Service }) {
       </dl>
       <div className="muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
         In other services' variables use references such as <span className="mono">{`AWS_ENDPOINT_URL=\${{${s.name}.endpoint}}`}</span>; they pick up changes on their next deploy. Use path-style addressing (<span className="mono">forcePathStyle</span>).
-        {api3900 ? <> From outside: <span className="mono">{api3900.host || "the platform address"}</span>.</> : <> For tools outside the server, add a domain on port 3900 or publish TCP port 3900.</>}
+        {api3900 ? <> From outside: <span className="mono">{api3900.host || "the platform address"}</span>.</> : <> For tools outside the server, add a domain on port 3900{b.shared ? "" : " or publish TCP port 3900"}.</>}
         {web && <> Public files at <span className="mono">{web.host || "the platform address"}</span>.</>}
       </div>
     </div>

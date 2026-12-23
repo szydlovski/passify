@@ -792,10 +792,61 @@ func (s *Server) getSharedPostgres(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+// getSharedStorage says how the shared storage server is doing.
+func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error {
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	type bucket struct {
+		ID       string `json:"id"`
+		Service  string `json:"service"`
+		Bucket   string `json:"bucket"`
+		Quota    int    `json:"quota,omitempty"`
+		Deployed bool   `json:"deployed"`
+		engine.BucketUse
+	}
+	list, names := []bucket{}, []string{}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if err != nil || !full.Spec.IsSharedBucket() {
+			continue
+		}
+		b := full.Spec.Bucket
+		list = append(list, bucket{ID: v.ID, Service: target(v), Bucket: b.Name, Quota: b.Quota, Deployed: v.DeployedRevision > 0})
+		if v.DeployedRevision > 0 {
+			names = append(names, b.Name)
+		}
+	}
+	out := struct {
+		Running bool     `json:"running"`
+		Size    int64    `json:"sizeBytes"`
+		Buckets []bucket `json:"services"`
+	}{Buckets: list}
+	var use map[string]engine.BucketUse
+	out.Running, use = s.eng.SharedStorage(r.Context(), names)
+	for i := range list {
+		list[i].BucketUse = use[list[i].Bucket]
+		out.Size += list[i].Bytes
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
 // sharedSwitch refuses turning a database between shared and dedicated:
 // the data would stay behind on the other server.
 func sharedSwitch(old, new *spec.Service) error {
-	if old == nil || new == nil || old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
+	if old == nil || new == nil {
+		return nil
+	}
+	if old.Kind == spec.KindBucket && new.Kind == spec.KindBucket && old.IsSharedBucket() != new.IsSharedBucket() {
+		return errf(422, "invalid_spec", "create a new bucket service, then copy the files over or restore a backup of this one into it",
+			"a bucket can't switch between shared and dedicated after it is created")
+	}
+	if old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {
 		return nil
 	}
 	return errf(422, "invalid_spec", "create a new database service, then restore a backup of this one into it",
@@ -853,6 +904,10 @@ func keepSecrets(old, new *spec.Service) {
 		}
 		b := new.Bucket
 		if old != nil && old.Bucket != nil {
+			if old.Bucket.Shared && b.Shared {
+				// Passify made them when the bucket was created.
+				b.Name, b.AccessKey, b.SecretKey = old.Bucket.Name, old.Bucket.AccessKey, old.Bucket.SecretKey
+			}
 			if b.AccessKey == "" {
 				b.AccessKey = old.Bucket.AccessKey
 			}

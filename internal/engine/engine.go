@@ -130,6 +130,7 @@ type shared struct {
 
 	held atomic.Bool // see HoldRoutes
 
+	websites   sync.Map     // service id → what its bucket's website was last set to
 	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
 	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
@@ -583,6 +584,8 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 					continue
 				}
 				up = a // the stack's address on its server relays to the target
+			} else if s.Spec.IsSharedBucket() {
+				up = SharedStorageName // it is on the environment's network
 			} else if live := e.Live(s.ID); live != "" {
 				if s.Kind == spec.KindStatic {
 					port = SiteServerPort // the site's file server on another server

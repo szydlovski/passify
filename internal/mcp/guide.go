@@ -43,7 +43,10 @@ A Postgres, MySQL or MariaDB inside a compose stack can become a database servic
 Shared or dedicated is fixed once created: to switch, create the other kind and restore a backup into it.
 Backups: the backups tool turns on a daily dump per database (backups service=X enabled=true); overview flags databases and buckets with none.`,
 
-	"buckets": `A bucket ({kind:bucket, bucket:{name?, quota?, region?}}) is S3-compatible storage. Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
+	"buckets": `A bucket ({kind:bucket, bucket:{shared?, name?, quota?, region?}}) is S3-compatible storage.
+- shared:true: a bucket and key of its own on the one storage server Passify runs for all shared buckets, on the main server. Costs no extra container. Passify names the bucket; no limits, ports or server of its own.
+- without shared: a storage server of its own, on any server (spec.server), with limits.
+Shared or dedicated is fixed once created. quota is in GiB (0 = none). Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
 Other services use ${{files.endpoint}}, ${{files.bucket}}, ${{files.accessKeyId}}, ${{files.secretAccessKey}}, ${{files.region}}, ${{files.publicEndpoint}}, ${{files.publicUrl}} (also the AWS_* and S3_* names, e.g. ${{files.AWS_SECRET_ACCESS_KEY}}). get_service on the bucket lists them under provides. A domain on port 3900 exposes the S3 API, on 3902 the files publicly.
 Back it up with the backups tool (it archives the bucket's volume).`,
 

@@ -292,13 +292,17 @@ func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
 		return nil
 	}
 	var out []string
-	shared := false
+	shared, storage := false, false
 	for _, o := range list {
 		if o.ID == s.ID || o.Kind == spec.KindStatic {
 			continue
 		}
-		if o.Kind == spec.KindDatabase && e.isShared(ctx, o) {
+		switch id := e.sharedMeshID(ctx, o); id {
+		case SharedPGMeshID:
 			shared = true // reached at the shared server's host name, below
+			continue
+		case SharedStorageMeshID:
+			storage = true
 			continue
 		}
 		m, ok := addrs[o.ID]
@@ -343,6 +347,12 @@ func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
 			out = append(out, spec.SharedPostgresHost+":"+a)
 		}
 	}
+	if storage && e.Remote() {
+		v := &Engine{st: e.st, server: "", shared: e.shared}
+		if a, err := v.ensureMeshAddr(ctx, SharedStorageMeshID, []int{spec.BucketAPIPort}); err == nil {
+			out = append(out, spec.SharedBucketHost+":"+a)
+		}
+	}
 	sort.Strings(out)
 	return out
 }
@@ -374,18 +384,28 @@ func (e *Engine) reserveStackAddr(ctx context.Context, id string) (store.MeshAdd
 	return store.MeshAddr{ServiceID: id, Server: srv, Addr: a, Ports: ports}, true
 }
 
-// isShared reports whether a database service of the environment lives on
-// the shared Postgres server (the list's services come without specs).
-func (e *Engine) isShared(ctx context.Context, o store.Service) bool {
+// sharedMeshID is the mesh id of the shared server a service lives on, ""
+// for one with a container of its own (the list's services come without
+// specs).
+func (e *Engine) sharedMeshID(ctx context.Context, o store.Service) string {
+	if o.Kind != spec.KindDatabase && o.Kind != spec.KindBucket {
+		return ""
+	}
 	sp := o.Spec
 	if sp == nil {
 		full, err := e.st.Service(ctx, o.ID)
 		if err != nil {
-			return false
+			return ""
 		}
 		sp = full.Spec
 	}
-	return sp != nil && sp.IsShared()
+	switch {
+	case sp.IsShared():
+		return SharedPGMeshID
+	case sp.IsSharedBucket():
+		return SharedStorageMeshID
+	}
+	return ""
 }
 
 // stackHosts are the names a compose stack's services answer to from
@@ -493,7 +513,11 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			continue
 		}
 		ctr := ""
-		if m.ServiceID == SharedPGMeshID {
+		if m.ServiceID == SharedStorageMeshID {
+			if m.Server == "" && e.storageRunning(ctx) {
+				ctr = SharedStorageName
+			}
+		} else if m.ServiceID == SharedPGMeshID {
 			if m.Server == "" && e.sharedRunning(ctx) {
 				ctr = SharedPGName
 			}
@@ -543,8 +567,8 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 const stateWait = 5 * time.Second
 
 // egressPolicy says which mesh addresses each service's containers may
-// call: those of the services in its own environment, and the shared
-// Postgres server's when its environment has a shared database. Every
+// call: those of the services in its own environment, and a shared server's
+// when its environment has a database or bucket there. Every
 // other connection from a container into the mesh is dropped on the
 // server it starts from (another project's service included).
 func (e *Engine) egressPolicy(ctx context.Context, addrs []store.MeshAddr) mesh.EgressPolicy {
@@ -554,18 +578,18 @@ func (e *Engine) egressPolicy(ctx context.Context, addrs []store.MeshAddr) mesh.
 		return p
 	}
 	envOf := map[string]string{}
-	shared := map[string]bool{} // environments with a shared database
+	shared := map[string][]string{} // environment → the shared servers it uses
 	for _, s := range all {
 		envOf[s.ID] = s.EnvID
-		if s.Kind == spec.KindDatabase && e.isShared(ctx, s) {
-			shared[s.EnvID] = true
+		if id := e.sharedMeshID(ctx, s); id != "" && !slices.Contains(shared[s.EnvID], id) {
+			shared[s.EnvID] = append(shared[s.EnvID], id)
 		}
 	}
 	byEnv := map[string][]string{}
-	sharedAddr := ""
+	sharedAddr := map[string]string{}
 	for _, m := range addrs {
-		if m.ServiceID == SharedPGMeshID {
-			sharedAddr = m.Addr
+		if m.ServiceID == SharedPGMeshID || m.ServiceID == SharedStorageMeshID {
+			sharedAddr[m.ServiceID] = m.Addr
 			continue
 		}
 		if env, ok := envOf[m.ServiceID]; ok {
@@ -574,8 +598,10 @@ func (e *Engine) egressPolicy(ctx context.Context, addrs []store.MeshAddr) mesh.
 	}
 	for _, s := range all {
 		list := slices.Clone(byEnv[s.EnvID])
-		if shared[s.EnvID] && sharedAddr != "" {
-			list = append(list, sharedAddr)
+		for _, id := range shared[s.EnvID] {
+			if a := sharedAddr[id]; a != "" {
+				list = append(list, a)
+			}
 		}
 		slices.Sort(list)
 		p.Services[s.ID] = list

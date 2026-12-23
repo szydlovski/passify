@@ -51,6 +51,7 @@
 
 **Not tested**
 
+- Moving a database out of a stack that runs on another server.
 - A disk that fills up during the copy. The unfinished copy is deleted before
   the old version starts again, but this was only checked by reading the code.
 - Databases of many gigabytes. The copy is one stream per database, about as
