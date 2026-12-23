@@ -254,13 +254,12 @@ type drillTarget struct {
 const drillsCover = 35 * 24 * time.Hour
 
 // targets picks the newest good copy of everything that is backed up, if it
-// is still somewhere.
-func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
-	var out []drillTarget
+// is still somewhere. gone says why, when copies were made and none is left.
+func (m *Manager) targets(ctx context.Context) (out []drillTarget, gone string, err error) {
 	for _, k := range []Kind{System, Apps} {
 		runs, err := m.RunsBefore(ctx, k, "", 0)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		seen := map[string]bool{}
 		for i, r := range runs {
@@ -268,7 +267,13 @@ func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
 				continue
 			}
 			for _, it := range r.Items {
-				if !it.good() || seen[it.series()] || !it.Local && !it.stored() {
+				if !it.good() || seen[it.series()] {
+					continue
+				}
+				if !it.Local && !it.stored() {
+					if len(it.Copies) > 0 && gone == "" {
+						gone = fmt.Sprintf("no backup can be restored: %s/%s in %s: %s", r.ID, it.Name, it.Copies[0].Name, it.Copies[0].Error)
+					}
 					continue
 				}
 				seen[it.series()] = true
@@ -276,15 +281,20 @@ func (m *Manager) targets(ctx context.Context) ([]drillTarget, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, gone, nil
 }
 
 func (m *Manager) drill(ctx context.Context, d Drill) Drill {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
-	targets, err := m.targets(ctx)
+	// First, since what was gone may be back, and is then restored below.
+	d.Copies = m.checkCopies(ctx)
+	targets, gone, err := m.targets(ctx)
 	if err != nil {
 		return m.finishDrill(ctx, d, err)
+	}
+	if len(targets) == 0 && gone != "" {
+		return m.finishDrill(ctx, d, errors.New(gone))
 	}
 	if len(targets) == 0 {
 		d.State, d.FinishedAt = "empty", time.Now().UTC()
@@ -302,7 +312,6 @@ func (m *Manager) drill(ctx context.Context, d Drill) Drill {
 			failed = append(failed, c.File+": "+c.Error)
 		}
 	}
-	d.Copies = m.checkCopies(ctx)
 	for _, c := range d.Copies {
 		if c.State == "failed" {
 			failed = append(failed, c.Name+": "+c.Error)
