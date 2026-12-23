@@ -261,13 +261,31 @@ func (s *Server) deployAll(ctx context.Context, svcs []store.Service, actor stri
 	}
 	wave := func(list []store.Service) {
 		var started []store.Operation
+		later := map[string]<-chan store.Operation{}
 		for _, v := range list {
 			op, err := s.startDeployAs(ctx, v, actor)
+			if err != nil && mustWait(err) {
+				if later[v.Name], err = s.deployLater(ctx, v, actor); err == nil {
+					continue
+				}
+			}
 			if err != nil {
 				failed[v.Name] = err.Error()
 				continue
 			}
 			started = append(started, op)
+		}
+		for name, ch := range later {
+			select {
+			case op, ok := <-ch:
+				if !ok {
+					failed[name] = "could not be deployed after the operation it waited for"
+					continue
+				}
+				started = append(started, op)
+			case <-ctx.Done():
+				failed[name] = ctx.Err().Error()
+			}
 		}
 		for _, op := range started {
 			done, err := s.waitOp(ctx, op.ID)
@@ -290,12 +308,13 @@ func (s *Server) deployAll(ctx context.Context, svcs []store.Service, actor stri
 	return failed
 }
 
-// startDeployAs deploys a service's current revision outside a request.
+// startDeployAs deploys a service's newest revision outside a request.
 func (s *Server) startDeployAs(ctx context.Context, v store.Service, actor string) (store.Operation, error) {
-	sp, err := s.st.Spec(ctx, v.ID, v.Revision)
+	v, err := s.st.Service(ctx, v.ID)
 	if err != nil {
 		return store.Operation{}, err
 	}
+	sp := v.Spec
 	missing, err := s.missingInputs(ctx, v, sp)
 	if err != nil {
 		return store.Operation{}, err
@@ -342,6 +361,7 @@ func (s *Server) removeServices(ctx context.Context, env store.Environment, purg
 			errs = append(errs, err)
 			continue
 		}
+		s.forgetLater(ctx, v.ID)
 		if busy := s.runner.Busy(v.ID); busy != "" {
 			s.runner.Cancel(busy)
 			_, _ = s.waitOp(ctx, busy)

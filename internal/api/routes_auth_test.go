@@ -124,6 +124,10 @@ func TestWebhookDeliveryReplay(t *testing.T) {
 	if !d.seenBefore("abc", now.Add(time.Minute)) {
 		t.Fatal("replay within the window went through")
 	}
+	d.forget("abc")
+	if d.seenBefore("abc", now.Add(time.Minute)) {
+		t.Error("a delivery that wasn't carried out can't come again")
+	}
 	if d.seenBefore("abc", now.Add(deliveryWindow+2*time.Minute)) {
 		t.Fatal("a delivery long after is new again")
 	}

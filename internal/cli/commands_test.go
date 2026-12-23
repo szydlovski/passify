@@ -753,3 +753,29 @@ func TestMoveDatabase(t *testing.T) {
 	f.on("DELETE /services/acme.production.shop/databases/db/move", f.op("op_c", "cancel moving db", "acme.production.shop", "succeeded", ""))
 	mustCLI(t, "db", "move", "acme.production.shop", "db", "--cancel")
 }
+
+// An apply whose deploy never comes ends with an error; one that waits for
+// another operation says so.
+func TestApplyDoesNotHang(t *testing.T) {
+	old := quietWait
+	quietWait = 100 * time.Millisecond
+	t.Cleanup(func() { quietWait = old })
+	f := newFakeAPI(t)
+	f.on("POST /projects/acme/environments/production/stack/plan", `{"changes":[{"service":"web","action":"update"}]}`)
+	f.on("POST /projects/acme/environments/production/stack/apply", `{"plan":{"changes":[{"service":"web","action":"update"}]},"deploying":["web"]}`)
+	polls := 0
+	f.handle("GET /operations", func(w http.ResponseWriter, _ *http.Request) {
+		if polls++; polls > 2 {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"id":"op_1","kind":"restart","state":"running","target":"acme.production.web","createdAt":"2026-01-01T00:00:00Z"}]`)
+	})
+	_, stderr, err := cli("stack", "apply", "--project", "acme", "--env", "production")
+	if err == nil || !strings.Contains(err.Error(), "no deploy finished") {
+		t.Errorf("ended with %v", err)
+	}
+	if !strings.Contains(stderr, "(restart) has finished") {
+		t.Errorf("doesn't say what it waits for: %s", stderr)
+	}
+}

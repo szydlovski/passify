@@ -88,6 +88,7 @@ type Runner struct {
 	wg      sync.WaitGroup
 
 	onFinish func(store.Operation)
+	onFree   func()
 	refuse   func(context.Context, Request) error
 	closed   bool
 }
@@ -113,6 +114,13 @@ func (r *Runner) Close(ctx context.Context) error {
 	}
 }
 
+// Stop lets no operation start from now on: Passify is ending.
+func (r *Runner) Stop() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+}
+
 // Reopen undoes Close.
 func (r *Runner) Reopen() {
 	r.mu.Lock()
@@ -131,6 +139,14 @@ func (r *Runner) Refuse(fn func(context.Context, Request) error) {
 func (r *Runner) OnFinish(fn func(store.Operation)) {
 	r.mu.Lock()
 	r.onFinish = fn
+	r.mu.Unlock()
+}
+
+// OnFree registers fn to run when an operation has ended and another one can
+// start.
+func (r *Runner) OnFree(fn func()) {
+	r.mu.Lock()
+	r.onFree = fn
 	r.mu.Unlock()
 }
 
@@ -248,7 +264,7 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 			delete(r.brief, lock)
 		}
 		close(done)
-		fn := r.onFinish
+		fn, free := r.onFinish, r.onFree
 		r.mu.Unlock()
 		rep.finish(err)
 		if fn != nil {
@@ -256,6 +272,9 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 			final := rep.snapshot()
 			rep.mu.Unlock()
 			fn(final)
+		}
+		if free != nil {
+			free()
 		}
 	}()
 	return op, nil
