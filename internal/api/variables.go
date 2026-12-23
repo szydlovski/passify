@@ -374,6 +374,7 @@ type varBag struct {
 	env   store.Environment
 	svc   *store.Service // nil for the project's shared variables
 	vars  map[string]string
+	rev   int // of the shared variables
 	dirty bool
 }
 
@@ -393,7 +394,7 @@ func (s *Server) openBag(ctx context.Context, p store.Project, pl varPlace) (*va
 		if err != nil {
 			return nil, err
 		}
-		b.vars = maps.Clone(ev.Vars)
+		b.vars, b.rev = maps.Clone(ev.Vars), ev.Revision
 		return b, nil
 	}
 	v, err := s.loadService(ctx, p.Name+"."+b.env.Name+"."+pl.Service)
@@ -416,11 +417,7 @@ func (s *Server) saveBag(ctx context.Context, b *varBag, who string) error {
 		return nil
 	}
 	if b.svc == nil {
-		cur, err := s.st.EnvVars(ctx, b.env.ID)
-		if err != nil {
-			return err
-		}
-		_, err = s.st.SetEnvVars(ctx, b.env.ID, cur.Revision, who, b.vars)
+		_, err := s.st.SetEnvVars(ctx, b.env.ID, b.rev, who, b.vars)
 		return err
 	}
 	sp := *b.svc.Spec

@@ -706,14 +706,14 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	v, err := s.st.CreateService(r.Context(), envID, body.Name, actor(r), body.Spec)
+	if err != nil {
+		return err
+	}
 	for k, d := range body.Inputs {
 		if err := s.st.SetInput(r.Context(), p.ID, k, strings.TrimSpace(d), actor(r)); err != nil {
 			return err
 		}
-	}
-	v, err := s.st.CreateService(r.Context(), envID, body.Name, actor(r), body.Spec)
-	if err != nil {
-		return err
 	}
 	resp := map[string]any{"service": s.view(v, nil)}
 	ws := append(s.domainWarnings(r.Context(), nil, body.Spec), s.accessWarnings(r.Context(), v.ID, body.Spec)...)
@@ -778,7 +778,11 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	if body.Spec == nil {
 		return errf(400, "bad_request", "", "spec is required")
 	}
+	body.Spec.Upgrade()
 	gitAutoDeploy(raw, v.Spec, body.Spec)
+	if body.Spec.Kind != v.Spec.Kind {
+		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
+	}
 	keepSecrets(v.Spec, body.Spec)
 	if err := s.dataSwitch(r.Context(), &v, body.Spec); err != nil {
 		return err
@@ -1095,7 +1099,7 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp *spec.Service,
 	fresh := maps.Clone(mine) // not served by the service yet
 	if selfID != "" {
 		self, err := s.st.Service(ctx, selfID)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) { // a stack file's new service
 			return err
 		}
 		if self.DeployedRevision > 0 {
@@ -1114,21 +1118,14 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp *spec.Service,
 		mine = fresh
 	}
 	sameEnv, _ := ctx.Value(stackEnvKey{}).(string)
-	all, err := s.st.Services(ctx, store.ServiceFilter{})
+	all, err := s.st.OtherServices(ctx, selfID)
 	if err != nil {
 		return err
 	}
 	var clashes []string
 	for _, o := range all {
-		if o.ID == selfID {
-			continue
-		}
-		full, err := s.st.Service(ctx, o.ID)
-		if err != nil || full.Spec == nil {
-			continue
-		}
 		saved := map[string]bool{}
-		for _, d := range full.Spec.Domains {
+		for _, d := range o.Spec.Domains {
 			for _, p := range routePaths(d) {
 				saved[d.Host+p] = true
 				if mine[d.Host+p] {
@@ -1136,11 +1133,11 @@ func (s *Server) hostClash(ctx context.Context, selfID string, sp *spec.Service,
 				}
 			}
 		}
-		if full.DeployedRevision == 0 || full.DeployedRevision == full.Revision || o.EnvID == sameEnv {
+		if o.DeployedRevision == 0 || o.DeployedRevision == o.Revision || o.EnvID == sameEnv {
 			continue
 		}
 		// What runs may still have a host its saved settings gave up.
-		live, err := s.st.Spec(ctx, o.ID, full.DeployedRevision)
+		live, err := s.st.Spec(ctx, o.ID, o.DeployedRevision)
 		if err != nil {
 			return err
 		}
@@ -1272,12 +1269,28 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 			op, err = s.startDeploy(r, v, v.Revision, "deploy")
 		}
 		if err != nil {
-			return err
+			return savedOnly(err, v.Revision)
 		}
 		resp["operation"] = op
 	}
 	writeJSON(w, 200, resp)
 	return nil
+}
+
+// savedOnly adds to why a deploy didn't start that the settings are saved.
+func savedOnly(err error, rev int) error {
+	said := fmt.Sprintf("; the settings are saved as r%d, but not deployed", rev)
+	var ae *apiError
+	var busy *ops.BusyError
+	switch {
+	case errors.As(err, &ae):
+		e := *ae
+		e.Message += said
+		return &e
+	case errors.As(err, &busy):
+		return &apiError{Status: 409, Code: "busy", Message: busy.Error() + said, OpID: busy.Op.ID, Hint: "deploy when the running operation has ended, or cancel it"}
+	}
+	return err
 }
 
 func (s *Server) revisions(w http.ResponseWriter, r *http.Request) error {

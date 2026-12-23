@@ -690,7 +690,14 @@ func itoaCLI(i int) string { b, _ := json.Marshal(i); return string(b) }
 func TestDatabases(t *testing.T) {
 	f := newFakeAPI(t)
 	f.on("POST /services/acme.production.db/database/upgrade", f.op("op_u", "upgrade database", "acme.production.db", "succeeded", ""))
-	mustCLI(t, "db", "upgrade", "acme.production.db", "18")
+	f.on("DELETE /services/acme.production.db/kept/k1", `{}`)
+	for _, args := range [][]string{{"db", "upgrade", "acme.production.db", "18"}, {"db", "forget", "acme.production.db", "k1"}} {
+		if _, _, err := cli(args...); err == nil || !strings.Contains(err.Error(), "--yes") || f.saw("POST") || f.saw("DELETE") {
+			t.Errorf("%v without --yes: %v", args, err)
+		}
+		mustCLI(t, append(args, "--yes")...)
+		f.seen = nil
+	}
 	if got := f.body("POST /services/acme.production.db/database/upgrade"); got["version"] != "18" {
 		t.Errorf("upgrade body %v", got)
 	}

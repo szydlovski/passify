@@ -42,7 +42,7 @@ passify machines                    # servers
 passify move acme.production.api eu-2             # --with-data takes its volumes along
 passify uptime acme.production.web  # the last 30 days
 passify domains password acme.production.web      # the visitors' password, read from the terminal
-passify db upgrade acme.production.db 18          # also: db move, db old, db back
+passify db upgrade acme.production.db 18 --yes          # also: db move, db old, db back
 passify update --check              # what a newer Passify changes
 passify update 1.6.4 --older        # go back; asks for --older because old versions ignore new settings
 ```

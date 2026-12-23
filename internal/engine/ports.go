@@ -93,22 +93,17 @@ func (e *Engine) AssignPorts(ctx context.Context, selfID string, sp *spec.Servic
 	for p, who := range e.reserved() {
 		used4[p], used6[p] = who, who
 	}
-	all, err := e.st.Services(ctx, store.ServiceFilter{})
+	all, err := e.st.OtherServices(ctx, selfID)
 	if err != nil {
 		return err
 	}
 	var prev *spec.Service
+	if self, err := e.st.Service(ctx, selfID); err == nil {
+		prev = self.Spec
+	}
 	for _, o := range all {
-		full, err := e.st.Service(ctx, o.ID)
-		if err != nil || full.Spec == nil {
-			continue
-		}
-		if o.ID == selfID {
-			prev = full.Spec
-			continue
-		}
 		who := o.Project + "." + o.Environment + "." + o.Name
-		for _, p := range full.Spec.Ports {
+		for _, p := range o.Spec.Ports {
 			if p.Public > 0 {
 				used4[p.Public] = who
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -52,7 +53,7 @@ func redact(parent string, v any) any {
 				out[k] = hideAll(val)
 			case secretMap(parent, k):
 				out[k] = hideAll(val)
-			case secretKey(k):
+			case parent != "headers" && secretKey(k): // every visitor gets the headers
 				out[k] = hideScalar(val)
 			case k == "connection":
 				if s, ok := val.(string); ok {
@@ -195,9 +196,31 @@ func RestoreHidden(next, current map[string]any) error {
 			}
 		}
 	}
+	// A read-only sign-in gets the current spec hidden too; the API refuses it.
+	missing = append(missing, leftHidden("", next, append(leftHidden("", current, nil), missing...))...)
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return fmt.Errorf("%s: value is %q but the current spec has no such key; send the real value", strings.Join(missing, ", "), Hidden)
 	}
 	return nil
+}
+
+// leftHidden lists the places in v that still say Hidden, but for those in
+// known: saving them would replace the value by the placeholder.
+func leftHidden(path string, v any, known []string) (out []string) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			out = append(out, leftHidden(strings.TrimPrefix(path+"."+k, "."), val, known)...)
+		}
+	case []any:
+		for i, val := range t {
+			out = append(out, leftHidden(fmt.Sprintf("%s[%d]", path, i), val, known)...)
+		}
+	case string:
+		if t == Hidden && !slices.Contains(known, path) {
+			out = append(out, path)
+		}
+	}
+	return out
 }

@@ -15,7 +15,7 @@ old one. Passify copies the data over for you.
 Or from the command line:
 
 ```sh
-passify db upgrade acme.production.db 18
+passify db upgrade acme.production.db 18 --yes
 ```
 
 In an environment that follows a `passify.json`, unlink the file first, upgrade

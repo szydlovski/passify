@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 )
 
@@ -50,16 +51,21 @@ func (s *Store) DeleteInput(ctx context.Context, projectID, name string) error {
 // one new revision. Unlike SetEnvVars it needs no revision: it only touches
 // the names it is given.
 func (s *Store) PatchEnvVars(ctx context.Context, envID, actor string, set map[string]string, unset []string) (EnvVars, error) {
-	cur, err := s.EnvVars(ctx, envID)
-	if err != nil {
-		return cur, err
+	for try := 0; ; try++ {
+		cur, err := s.EnvVars(ctx, envID)
+		if err != nil {
+			return cur, err
+		}
+		next := maps.Clone(cur.Vars)
+		maps.Copy(next, set)
+		for _, k := range unset {
+			delete(next, k)
+		}
+		saved, err := s.SetEnvVars(ctx, envID, cur.Revision, actor, next)
+		if !errors.Is(err, ErrStale) || try == 100 {
+			return saved, err
+		}
 	}
-	next := maps.Clone(cur.Vars)
-	maps.Copy(next, set)
-	for _, k := range unset {
-		delete(next, k)
-	}
-	return s.SetEnvVars(ctx, envID, cur.Revision, actor, next)
 }
 
 // Fingerprint is a short keyed hash of a value, so two values can be
