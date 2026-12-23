@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+	"sync"
+	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 
 	"passify/internal/ops"
@@ -30,6 +32,15 @@ type Leftover struct {
 	// Volumes and PurgeProject: the owner asked to delete the data too.
 	Volumes      []string `json:"volumes,omitempty"`
 	PurgeProject bool     `json:"purgeProject,omitempty"`
+}
+
+// cleanTimeout bounds one leftover's cleanup, on a server whose Docker hangs.
+const cleanTimeout = 3 * time.Minute
+
+// cleaning is the lock for one server's cleanup.
+func (e *Engine) cleaning(serverID string) *sync.Mutex {
+	mu, _ := e.cleanMu.LoadOrStore(serverID, &sync.Mutex{})
+	return mu.(*sync.Mutex)
 }
 
 const leftoverKey = "engine.leftovers"
@@ -85,8 +96,11 @@ func (e *Engine) ForgetServer(ctx context.Context, serverID string) {
 // CleanLeftovers removes what deleted and moved services left on a server
 // while it was out of reach.
 func (e *Engine) CleanLeftovers(ctx context.Context, serverID string) {
-	e.cleanMu.Lock()
-	defer e.cleanMu.Unlock()
+	mu := e.cleaning(serverID)
+	if !mu.TryLock() {
+		return // the previous report's cleanup still runs
+	}
+	defer mu.Unlock()
 	list := e.Leftovers(ctx, serverID)
 	if len(list) == 0 {
 		return
@@ -103,7 +117,7 @@ func (e *Engine) CleanLeftovers(ctx context.Context, serverID string) {
 			e.dropLeftover(ctx, l)
 			continue
 		}
-		if err := x.clean(ctx, l); err != nil {
+		if err := x.cleanAll(ctx, l); err != nil {
 			e.log.Warn("leftovers: clean up", "server", serverID, "service", l.Name, "err", err)
 			continue
 		}
@@ -112,21 +126,45 @@ func (e *Engine) CleanLeftovers(ctx context.Context, serverID string) {
 	}
 }
 
-// comingBack removes what an earlier move left on the server a service is
-// about to be deployed to, so the cleanup can't mistake its new containers
-// for the old ones.
-func (x *Engine) comingBack(ctx context.Context, serviceID string) error {
+// comingBack settles what was left on the server a service is about to be
+// deployed to, by the service itself or by a deleted stack with the same
+// compose project, so a later cleanup can't mistake the new containers and
+// volumes for the old ones.
+func (x *Engine) comingBack(ctx context.Context, rep *ops.Reporter, s store.Service) error {
 	e := x.main
-	if !x.Remote() || e.Placement(serviceID) == x.server {
+	if !x.Remote() {
 		return nil
 	}
-	e.cleanMu.Lock()
-	defer e.cleanMu.Unlock()
+	project := ""
+	if s.Spec != nil && s.Spec.Kind == spec.KindCompose {
+		project = composeProject(s)
+	}
+	concerns := func(l Leftover) bool {
+		if l.ServiceID == s.ID {
+			return e.Placement(s.ID) != x.server
+		}
+		return project != "" && l.Project == project
+	}
+	if !slices.ContainsFunc(e.Leftovers(ctx, x.server), concerns) {
+		return nil
+	}
+	mu := e.cleaning(x.server)
+	mu.Lock()
+	defer mu.Unlock()
 	for _, l := range e.Leftovers(ctx, x.server) {
-		if l.ServiceID != serviceID {
+		if !concerns(l) {
 			continue
 		}
-		if err := x.clean(ctx, l); err != nil {
+		cctx, cancel := context.WithTimeout(ctx, cleanTimeout)
+		err := x.cleanContainers(cctx, l)
+		if err == nil {
+			if verr := x.cleanVolumes(cctx, l); verr != nil {
+				// Never delete them later, under the new deployment.
+				rep.Logf("kept data that was to be deleted on this server: %v", verr)
+			}
+		}
+		cancel()
+		if err != nil {
 			return fmt.Errorf("remove the containers left on this server earlier: %w", err)
 		}
 		e.dropLeftover(ctx, l)
@@ -140,7 +178,16 @@ func (e *Engine) dropLeftover(ctx context.Context, l Leftover) {
 	})
 }
 
-func (x *Engine) clean(ctx context.Context, l Leftover) error {
+func (x *Engine) cleanAll(ctx context.Context, l Leftover) error {
+	ctx, cancel := context.WithTimeout(ctx, cleanTimeout)
+	defer cancel()
+	if err := x.cleanContainers(ctx, l); err != nil {
+		return err
+	}
+	return x.cleanVolumes(ctx, l)
+}
+
+func (x *Engine) cleanContainers(ctx context.Context, l Leftover) error {
 	cs, err := x.containers(ctx, l.ServiceID)
 	if err != nil {
 		return err
@@ -148,11 +195,10 @@ func (x *Engine) clean(ctx context.Context, l Leftover) error {
 	grace := 10
 	for _, c := range cs {
 		_, _ = x.docker.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &grace})
-		if _, err := x.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+		if _, err := x.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			return err
 		}
 	}
-	vols := l.Volumes
 	if l.Project != "" {
 		byProject := make(client.Filters).Add("label", "com.docker.compose.project="+l.Project)
 		if nets, err := x.docker.NetworkList(ctx, client.NetworkListOptions{Filters: byProject}); err == nil {
@@ -160,18 +206,24 @@ func (x *Engine) clean(ctx context.Context, l Leftover) error {
 				_, _ = x.docker.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
 			}
 		}
-		if l.PurgeProject {
-			res, err := x.docker.VolumeList(ctx, client.VolumeListOptions{Filters: byProject})
-			if err != nil {
-				return err
-			}
-			for _, v := range res.Items {
-				vols = append(vols, v.Name)
-			}
+	}
+	return nil
+}
+
+func (x *Engine) cleanVolumes(ctx context.Context, l Leftover) error {
+	vols := slices.Clone(l.Volumes)
+	if l.Project != "" && l.PurgeProject {
+		res, err := x.docker.VolumeList(ctx, client.VolumeListOptions{
+			Filters: make(client.Filters).Add("label", "com.docker.compose.project="+l.Project)})
+		if err != nil {
+			return err
+		}
+		for _, v := range res.Items {
+			vols = append(vols, v.Name)
 		}
 	}
 	for _, v := range vols {
-		if _, err := x.docker.VolumeRemove(ctx, v, client.VolumeRemoveOptions{}); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+		if _, err := x.docker.VolumeRemove(ctx, v, client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
 			return fmt.Errorf("volume %s: %w", v, err)
 		}
 	}
@@ -232,7 +284,20 @@ func (e *Engine) letGo(ctx context.Context, rep *ops.Reporter, s store.Service, 
 	if e.serverGone(ctx, id) {
 		rep.Logf("the server it ran on was removed from Passify: nothing is cleaned up there")
 	} else {
-		if err := e.leaveBehind(ctx, leftover(s, sp, id, purge)); err != nil {
+		l := leftover(s, sp, id, purge)
+		if s.DeployedRevision > 0 && s.DeployedRevision != s.Revision {
+			// What runs there is the deployed spec, not the edited one.
+			if was, err := e.st.Spec(ctx, s.ID, s.DeployedRevision); err == nil {
+				w := leftover(s, was, id, purge)
+				l.Project, l.PurgeProject = w.Project, w.PurgeProject
+				for _, v := range w.Volumes {
+					if !slices.Contains(l.Volumes, v) {
+						l.Volumes = append(l.Volumes, v)
+					}
+				}
+			}
+		}
+		if err := e.leaveBehind(ctx, l); err != nil {
 			return err
 		}
 		rep.Logf("%v", cause)
@@ -262,6 +327,7 @@ func (e *Engine) forgetPlaced(ctx context.Context, serviceID string) {
 // clean up after it.
 func (e *Engine) retired(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, serverID string, cause error) {
 	if serverID == "" || e.serverGone(ctx, serverID) {
+		rep.Logf("could not clean up the old server: %v", cause)
 		return
 	}
 	if err := e.leaveBehind(ctx, leftover(s, sp, serverID, false)); err != nil {

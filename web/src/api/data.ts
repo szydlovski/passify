@@ -54,7 +54,7 @@ export const dataApi = {
   servers: () => call<ServerInfo[]>("GET", "/servers"),
   addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string; install: string }>("POST", "/servers", { name }),
   setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),
-  removeServer: (id: string) => call<void>("DELETE", `/servers/${id}`),
+  removeServer: (id: string, force = false) => call<void>("DELETE", `/servers/${id}${force ? "?force=1" : ""}`),
   renameServer: (id: string, name: string) =>
     call<{ id: string; name: string; services: number; warning?: string }>("PATCH", `/servers/${encodeURIComponent(id)}`, { name }),
   serverMetrics: (id: string, range: string) => call<ServerMetrics>("GET", `/servers/${encodeURIComponent(id)}/metrics?range=${range}`),

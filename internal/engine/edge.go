@@ -134,7 +134,13 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 		}
 		ok := true
 		for _, ch := range edgeChanges(s, cs) {
-			if err := x.applyEdgeChange(ctx, s, ch); err != nil {
+			cctx, cancel := ctx, context.CancelFunc(func() {})
+			if x != e {
+				cctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+			}
+			err := x.applyEdgeChange(cctx, s, ch)
+			cancel()
+			if err != nil {
 				ok = false
 				e.log.Warn("edge network", "service", s.ID, "container", ch.ID, "err", err)
 			}

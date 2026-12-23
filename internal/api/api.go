@@ -409,6 +409,15 @@ func (s *Server) removeProject(ctx context.Context, p store.Project, purge, forc
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
+	// Something may have been added meanwhile (a preview, a colleague).
+	if left, err := s.st.Services(ctx, store.ServiceFilter{ProjectID: p.ID}); err != nil {
+		return err
+	} else if len(left) > 0 {
+		return fmt.Errorf("%d service(s) were added while it was being deleted; delete the project again", len(left))
+	}
+	if now, err := s.st.Project(ctx, p.ID); err == nil {
+		p = now
+	}
 	if err := s.st.DeleteProject(ctx, p.ID); err != nil {
 		return err
 	}

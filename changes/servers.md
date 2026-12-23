@@ -10,7 +10,8 @@
   works. It goes at once, and what it left on the server is removed when the
   server answers again. The same happens when a service moves away from such a
   server. In the CLI and MCP, add `force`.
-- A server can't be removed while a live deployment is still on it.
+- A server can't be removed while a live deployment is still on it, or while
+  something deleted there still waits to be cleaned up (`force=1` skips that).
 
 **New**
 

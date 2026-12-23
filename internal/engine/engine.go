@@ -120,7 +120,7 @@ type shared struct {
 	fleet Fleet // nil: one server
 
 	leftoverMu sync.Mutex // serializes changes to the stored leftovers
-	cleanMu    sync.Mutex // one cleanup of leftovers at a time
+	cleanMu    sync.Map   // server id → *sync.Mutex: one cleanup of leftovers at a time
 	hostCertMu sync.Mutex // serializes changes to the stored host certificates
 	registryMu sync.Mutex // and to the stored registry logins
 }
@@ -602,6 +602,8 @@ func logConfig() container.LogConfig {
 // run executes a CLI command (git, docker build, docker compose), streaming
 // combined output to w. Extra env is appended to the daemon's environment.
 func run(ctx context.Context, w io.Writer, dir string, env []string, name string, args ...string) error {
+	ctx, stop := whileReachable(ctx)
+	defer stop()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
@@ -614,7 +616,7 @@ func run(ctx context.Context, w io.Writer, dir string, env []string, name string
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		return fmt.Errorf("%s %s: %w", name, firstArg(args), err)
 	}

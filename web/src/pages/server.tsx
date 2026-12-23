@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { ago, Crumbs, describeError, Dialog, Empty, Help, Sheet, useConfirm, useToast } from "../ui";
 import type { MeshSettings, ServerInfo } from "../api";
 import { ServerHistory } from "../serverMetrics";
@@ -249,10 +249,23 @@ function RemoveServer({ s }: { s: ServerInfo }) {
   const ask = useConfirm();
   const qc = useQueryClient();
   const nav = useNavigate();
+  const remove = async (force: boolean) => { await api.removeServer(s.id, force); await qc.invalidateQueries({ queryKey: ["servers"] }); nav("/servers/local"); };
   const run = () => ask({
     title: `Remove ${s.name}?`, danger: true, confirmLabel: "Remove", busyLabel: "Removing",
     body: <>Its agent token stops working, it leaves the mesh and its metrics are deleted. Services must move off it first. Stop <span className="mono">passifyd agent</span> on that server too.</>,
-    run: async () => { await api.removeServer(s.id); await qc.invalidateQueries({ queryKey: ["servers"] }); nav("/servers/local"); },
+    run: async () => {
+      try {
+        await remove(false);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== "leftovers") throw e;
+        const why = e.message;
+        setTimeout(() => ask({
+          title: `Remove ${s.name} anyway?`, danger: true, confirmLabel: "Remove anyway", busyLabel: "Removing",
+          body: <>{why}. Passify removes them when the server answers again. If you remove the server now, they stay there until you clean them up by hand.</>,
+          run: () => remove(true),
+        }));
+      }
+    },
   });
   return <button type="button" className="btn" onClick={run}>Remove…</button>;
 }

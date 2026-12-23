@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -102,7 +103,7 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
 	e := x.main // builds, routes and files stay on the main server
 	var err error
-	if err := x.comingBack(ctx, s.ID); err != nil {
+	if err := x.comingBack(ctx, rep, s); err != nil {
 		return err
 	}
 	if ctx, err = x.withCLI(ctx); err != nil {
@@ -324,9 +325,12 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if fromErr != nil {
 		e.retired(ctx, rep, s, sp, fromID, fromErr)
 	}
-	err = x.removeOthers(ctx, rep, s.ID, name, sp.Grace())
+	if err := x.removeOthers(ctx, rep, s.ID, name, sp.Grace()); err != nil {
+		// The new one serves already; the next deploy tries again.
+		rep.Logf("warning: an old container is still there: %v", err)
+	}
 	e.pruneFiles(s.ID, rev)
-	return err
+	return nil
 }
 
 // recover undoes a failed deploy: removes the new container and, for a
@@ -634,11 +638,14 @@ func (e *Engine) containers(ctx context.Context, serviceID string) ([]container.
 	return res.Items, err
 }
 
+// removeOthers removes a service's containers except keep. It carries on
+// past one that can't be removed, and returns that as an error.
 func (e *Engine) removeOthers(ctx context.Context, rep *ops.Reporter, serviceID, keep string, grace int) error {
 	cs, err := e.containers(ctx, serviceID)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, c := range cs {
 		name := strings.TrimPrefix(c.Names[0], "/")
 		if name == keep {
@@ -647,13 +654,16 @@ func (e *Engine) removeOthers(ctx context.Context, rep *ops.Reporter, serviceID,
 		if c.State == "running" {
 			_ = e.stop(ctx, rep, name, grace)
 		}
-		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			rep.Logf("could not remove %s: %v", name, err)
+			if !strings.Contains(err.Error(), "already in progress") {
+				errs = append(errs, fmt.Errorf("remove %s: %w", name, err))
+			}
 			continue
 		}
 		rep.Logf("removed %s", name)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ---- lifecycle ----
@@ -793,6 +803,9 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		if err := e.composeCmd(ctx, rep, s, args...); err != nil {
 			rep.Logf("compose down: %v", err)
+			if purge && e.Remote() {
+				return err // its volumes are still there: let the owner retry, or force it
+			}
 		}
 		e.mu.Lock()
 		delete(e.stacks, s.ID)
@@ -810,6 +823,7 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 	}
 	if purge && sp.Kind != spec.KindCompose {
 		rep.Step("Remove volumes")
+		var errs []error
 		for _, v := range sp.Volumes {
 			if v.External != "" {
 				rep.Logf("volume %s was here before the service and is kept; remove it with docker volume rm when its data is no longer needed", v.External)
@@ -817,9 +831,13 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 			if v.Name == "" {
 				continue
 			}
-			if _, err := e.docker.VolumeRemove(ctx, volumeName(s.ID, v.Name), client.VolumeRemoveOptions{}); err != nil {
+			if _, err := e.docker.VolumeRemove(ctx, volumeName(s.ID, v.Name), client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
 				rep.Logf("volume %s: %v", v.Name, err)
+				errs = append(errs, fmt.Errorf("volume %s: %w", v.Name, err))
 			}
+		}
+		if e.Remote() {
+			return errors.Join(errs...)
 		}
 	}
 	return nil

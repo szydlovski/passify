@@ -819,7 +819,45 @@ func (e *Engine) withCLI(ctx context.Context) (context.Context, error) {
 	if err != nil {
 		return ctx, err
 	}
+	ctx = context.WithValue(ctx, cliServerKey{}, func() error { _, err := e.main.on(ctx, e.server); return err })
 	return context.WithValue(ctx, cliEnvKey{}, env), nil
+}
+
+type cliServerKey struct{}
+
+// How often a running docker command's server is looked at, and how long it
+// may be out of reach before the command is given up.
+var cliCheck, cliPatience = 2 * time.Second, 15 * time.Second
+
+// whileReachable ends ctx when the server a docker command talks to stays
+// out of reach: the command itself would wait on a dead connection.
+func whileReachable(ctx context.Context) (context.Context, func()) {
+	check, _ := ctx.Value(cliServerKey{}).(func() error)
+	if check == nil {
+		return ctx, func() {}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		t := time.NewTicker(cliCheck)
+		defer t.Stop()
+		var since time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if err := check(); err == nil {
+				since = time.Time{}
+			} else if since.IsZero() {
+				since = time.Now()
+			} else if time.Since(since) >= cliPatience {
+				cancel(err)
+				return
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 // cliEnvOf is the environment for a docker command (nil: passifyd's own).
@@ -857,6 +895,8 @@ func (e *Engine) MoveWarning(ctx context.Context, s store.Service, old, new *spe
 	case spec.KindCompose:
 		s.Spec = old
 		var what []string
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		if vols, err := e.ServiceVolumes(ctx, s); err == nil && len(vols) > 0 {
 			what = append(what, "volumes "+strings.Join(sortedKeys(vols), ", "))
 		}

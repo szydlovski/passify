@@ -134,7 +134,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		if err := stackPortClash(sp); err != nil {
 			return err
 		}
-		if err := x.comingBack(ctx, s.ID); err != nil {
+		if err := x.comingBack(ctx, rep, s); err != nil {
 			return err
 		}
 	}

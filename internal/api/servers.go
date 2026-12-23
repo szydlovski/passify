@@ -449,6 +449,12 @@ func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) error {
 		return errf(409, "in_use", "move them (save and deploy) or delete them first; delete with force=1 when the server is gone for good",
 			"%d service(s) run on %s: %s%s", n, srv.Name, strings.Join(names, ", "), more)
 	}
+	if r.URL.Query().Get("force") != "1" {
+		if left := s.eng.Leftovers(r.Context(), id); len(left) > 0 {
+			return errf(409, "leftovers", "wait until the server answers again, or remove it with force=1 and clean it up by hand",
+				"%s still has containers or data of %d deleted or moved service(s), such as %s", srv.Name, len(left), left[0].Name)
+		}
+	}
 	s.removeLogShipper(r, srv.Name)
 	if err := s.st.DeleteServer(r.Context(), id); err != nil {
 		return err

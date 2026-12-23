@@ -143,7 +143,10 @@ func TestUnreachableServerDoesNotBlock(t *testing.T) {
 	if l := f.eng.Leftovers(ctx, srv.ID); len(l) != 1 || l[0].ServiceID != svc.ID {
 		t.Errorf("leftovers %+v", l)
 	}
-	f.want(204, "DELETE", "/api/v1/servers/"+srv.ID, nil, nil)
+	if body := f.want(409, "DELETE", "/api/v1/servers/"+srv.ID, nil, nil); !strings.Contains(body, "leftovers") {
+		t.Errorf("remove with leftovers: %s", body)
+	}
+	f.want(204, "DELETE", "/api/v1/servers/"+srv.ID+"?force=1", nil, nil)
 	if l := f.eng.Leftovers(ctx, ""); len(l) != 0 {
 		t.Errorf("leftovers of a removed server: %+v", l)
 	}
