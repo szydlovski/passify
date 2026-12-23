@@ -81,6 +81,8 @@ cleanup() {
     echo; echo "── What the machines say (failed after $((SECONDS - START))s) ──"
     for m in "$MAIN" "$NODE"; do
       "$INCUS" info "$m" >/dev/null 2>&1 || continue
+      echo "── $m: network ──"
+      vm "$m" sh -c 'ip -br addr; ip route; getent ahosts api.github.com; curl -sS -o /dev/null -w "%{remote_ip} %{http_code}\n" --max-time 10 https://api.github.com/zen' 2>&1 || true
       echo "── $m: journal ──"
       vm "$m" journalctl -u passify -u passify-agent --no-pager -n 80 2>/dev/null || true
       echo "── $m: containers ──"

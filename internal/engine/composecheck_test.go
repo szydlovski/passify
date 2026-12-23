@@ -221,3 +221,32 @@ func TestComposeEnvLeavesDaemonOut(t *testing.T) {
 		t.Fatalf("passifyd's environment reached the stack:\n%s", out)
 	}
 }
+
+// Docker Compose 2.35 to 2.40 leaves env_file out of what it prints, unless
+// the variables stay unfilled.
+func TestComposeConfigOlderCompose(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	fake := `#!/bin/sh
+case "$*" in
+*--no-interpolate*) echo '{"services":{"a":{"image":"${I}","env_file":[{"path":"/etc/other"},{"path":"'$PWD'/${F}"},{"path":"'$PWD'/mine"}]},"b":{}}}' ;;
+*) echo '{"name":"x","services":{"a":{"image":"alpine","privileged":true},"b":{}}}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	got, err := checkComposeFile(t.Context(), dir, filepath.Join(dir, "c.yml"), "pfy-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(got, "; ")
+	for _, want := range []string{"env_file /etc/other", "/${F}", "privileged"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("%q doesn't name %q", all, want)
+		}
+	}
+	if strings.Contains(all, "/mine") {
+		t.Errorf("a file of the checkout is a risk: %q", all)
+	}
+}

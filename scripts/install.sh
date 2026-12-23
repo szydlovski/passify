@@ -65,6 +65,17 @@ if ! command -v docker >/dev/null 2>&1 && ! command -v apt-get >/dev/null 2>&1; 
   exit 1
 fi
 command -v curl >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq curl ca-certificates; }
+# curl, tried again when a server can't be reached or its name not found:
+# starting Docker just now can cut the network off for a moment.
+curl() {
+  local n code
+  for n in 2 4 8 16; do
+    code=0
+    command curl "$@" || code=$?
+    case $code in 6|7) sleep "$n" ;; *) return $code ;; esac
+  done
+  command curl "$@"
+}
 MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
 [ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 900 ] && echo "⚠ Only ${MEM_MB} MB of memory: builds may run out. 2 GB or more is comfortable." >&2
 FREE_GB=$(df -Pk / | awk 'NR==2 {print int($4/1048576)}')
