@@ -11,6 +11,8 @@
 - A proxy that was removed or stopped comes back within seconds. Before, every site was down until Passify was started again.
 - When Docker doesn't answer, service pages say so after 5 seconds instead of waiting half a minute, and the state is "unreachable", not "missing".
 - An update of Passify (or of a server's agent) that is cut off, by a power cut for example, always leaves a version that starts. The new file is on the disk before it takes the old one's place, and the swap is a single step.
+- Deleting a compose stack left its folder with its variables on the disk. The folder goes now, on every server the stack was on; folders of stacks deleted earlier are cleared when Passify starts. When you delete a stack without its data and it keeps data in that folder, only what Passify wrote there goes.
+- Deleting a stack with its data also deletes volumes that its compose file doesn't name any more, such as the old one of a database that moved out.
 
 ## Changed
 - Pages with many services are faster: everybody who asks for the state of the services gets it from one list, which is read again when a container changes.

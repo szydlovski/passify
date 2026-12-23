@@ -202,6 +202,7 @@ func (e *Engine) Boot(ctx context.Context) error {
 	// Measuring volumes is slow; do it once in the background so the
 	// Volumes tab has sizes when someone opens it.
 	go e.volumeSizes(context.Background())
+	go e.sweepFolders(context.Background())
 	if err := e.SyncTunnelAgent(ctx); err != nil {
 		e.log.Warn("cloudflare tunnel", "err", err)
 	}

@@ -303,6 +303,11 @@ func (e *Engine) retireStack(ctx context.Context, rep *ops.Reporter, s store.Ser
 		}
 		rep.Logf("could not clean up the old server: %v", err)
 	}
+	if from.Remote() {
+		if err := from.removeStackFolders(fctx, s.ID, false); err != nil {
+			rep.Logf("its variables are still in its folder there: %v", err)
+		}
+	}
 }
 
 // rememberStack learns which container serves each service of a stack

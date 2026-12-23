@@ -68,6 +68,7 @@ type Server struct {
 	wildcard      *wildcard.Issuer
 	previews      *previewState
 	fleet         *fleet.Fleet
+	reachOf       func(serverID string) fleet.Reach // tests; nil: the fleet's
 	slots         slotStore
 	registrations regLimit
 	deliveries    deliverySeen

@@ -832,8 +832,13 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 	}
-	if err := e.remove(ctx, rep, s, sp, purge, force); err != nil || !purge {
+	was := e.Placement(s.ID)
+	if err := e.remove(ctx, rep, s, sp, purge, force); err != nil {
 		return err
+	}
+	e.removeTried(ctx, rep, s, was, purge)
+	if !purge {
+		return nil
 	}
 	for _, k := range e.KeptCopies(ctx, s.ID) {
 		if err := e.main.dropKept(ctx, k); err != nil {
@@ -843,6 +848,29 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 	}
 	return nil
+}
+
+// removeTried cleans up on a server that a service was to run on, but never
+// did: its deploy there failed. was is where it ran.
+func (e *Engine) removeTried(ctx context.Context, rep *ops.Reporter, s store.Service, was string, purge bool) {
+	if s.Spec == nil {
+		return
+	}
+	id, err := e.ServerID(ctx, s.Spec.Server)
+	if err != nil || id == was {
+		return
+	}
+	l := leftover(s, s.Spec, id, purge)
+	y, err := e.on(ctx, id)
+	if err == nil {
+		err = y.cleanAll(ctx, l)
+	}
+	if err != nil {
+		rep.Logf("what a failed deploy left on %s goes when it answers again: %v", serverLabel(s.Spec.Server), err)
+		if err := e.leaveBehind(ctx, l); err != nil {
+			e.log.Warn("note a leftover", "service", s.ID, "err", err)
+		}
+	}
 }
 
 func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
@@ -866,8 +894,7 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 		e.forgetPlaced(ctx, s.ID)
-		e.removeSites(s.ID) // a site's builds stay on the main server
-		e.removeFiles(s.ID)
+		e.removeFolders(ctx, s.ID, purge) // builds and sources are on the main server
 		return nil
 	}
 	if sp.Kind == spec.KindCompose {
@@ -900,9 +927,22 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 	}
+	if sp.Kind == spec.KindCompose {
+		s.Spec = sp
+		if purge {
+			// Also volumes that the compose file doesn't name any more.
+			if err := e.cleanVolumes(ctx, Leftover{Project: composeProject(s), PurgeProject: true}); err != nil {
+				return err
+			}
+		}
+		if e.Remote() {
+			if err := e.removeStackFolders(ctx, s.ID, purge); err != nil {
+				rep.Logf("its folder on the server is still there: %v", err)
+			}
+		}
+	}
 	if !e.Remote() {
-		e.removeFiles(s.ID)
-		e.removeSites(s.ID)
+		e.removeFolders(ctx, s.ID, purge)
 		_ = e.st.DeleteMeshAddr(ctx, s.ID)
 	}
 	if purge && sp.Kind != spec.KindCompose {
