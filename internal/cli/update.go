@@ -21,6 +21,7 @@ import (
 //	passify update 1.4.1      a release
 //	passify update --file F   a passifyd binary from this computer
 //	passify update --url U [--sha256 S]
+//	passify update 1.4.1 --older   go back, although it ignores newer settings
 //	passify update --check    only what the latest release would change
 //
 // It prints what changes: before installing a release, and afterwards for a
@@ -32,12 +33,13 @@ func (a *app) cmdUpdate(ctx context.Context, c *mcp.Client, args []string) error
 	sum := fs.String("sha256", "", "")
 	noWait := fs.Bool("no-wait", false, "")
 	check := fs.Bool("check", false, "")
+	older := fs.Bool("older", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 1 || (len(pos) == 1 && (*file != "" || *src != "")) || (*file != "" && *src != "") || (*check && (*file != "" || *src != "")) {
-		return errors.New("usage: passify update [version] [--check] | --file <passifyd> | --url <url> [--sha256 <sum>]")
+		return errors.New("usage: passify update [version] [--check] | --file <passifyd> | --url <url> [--sha256 <sum>]; --older to go back to an older version")
 	}
 	var before struct {
 		Version string `json:"version"`
@@ -73,7 +75,11 @@ func (a *app) cmdUpdate(ctx context.Context, c *mcp.Client, args []string) error
 		From string `json:"from"`
 		To   string `json:"to"`
 	}
-	if err := c.JSON(ctx, "POST", "/system/update", nil, body, &rec); err != nil {
+	var q url.Values
+	if *older {
+		q = url.Values{"older": {"1"}}
+	}
+	if err := c.JSON(ctx, "POST", "/system/update", q, body, &rec); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.err, "Installing Passify %s (was %s); it restarts…\n", rec.To, firstOf(rec.From, before.Version))

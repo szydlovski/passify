@@ -42,7 +42,7 @@ Nothing to do after the update: settings, services and history are taken over. T
 - `passify.json` refuses unknown fields inside `domains`, so a typo can't leave a domain open.
 - Backups kept on this server are counted for each database or volume, not for each run.
 - A server can't be removed while something still runs on it.
-- If you go back to 1.6.4, don't save storage settings there: it would drop the SFTP and folder places.
+- **Going back to 1.6.4 opens protected domains to everyone**, because it doesn't know passwords, sign-ins and address lists. Passify says so and asks first. Don't save backup or storage settings there: it would drop the new places.
 
 ### If you want them
 

@@ -6,6 +6,7 @@
 # That downloads the latest release for this machine (amd64 or arm64),
 # checks its sha256 and sets everything up. Running it again upgrades.
 #   … | sudo bash -s -- --version 1.0.0   # a specific release
+#   … --version 1.0.0 --older              # also when a newer one is installed
 #   sudo ./install.sh ./passifyd           # a binary you built
 #   sudo ./install.sh https://…/passifyd   # or one at a URL
 # PASSIFY_REPO=owner/name picks a fork's releases.
@@ -27,6 +28,7 @@
 set -euo pipefail
 
 AGENT=""
+OLDER=""
 VERSION="${PASSIFY_VERSION:-latest}"
 REPO="${PASSIFY_REPO:-szydlovski/passify}"
 SRC=""
@@ -40,7 +42,8 @@ while [ $# -gt 0 ]; do
       shift 3 ;;
     --version) VERSION="${2:?--version needs a version, like 1.0.0}"; VERSION="${VERSION#v}"; shift 2 ;;
     --repo) REPO="${2:?--repo needs owner/name}"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0" 2>/dev/null || true; exit 0 ;;
+    --older) OLDER=1; shift ;;
+    -h|--help) sed -n '2,31p' "$0" 2>/dev/null || true; exit 0 ;;
     -*) echo "Unknown option $1" >&2; exit 2 ;;
     *) SRC="$1"; shift ;;
   esac
@@ -174,8 +177,19 @@ chmod 0755 "$TMP"
 NEW_VERSION="$("$TMP" --version)" || { echo "That file doesn't run as passifyd." >&2; exit 1; }
 if [ -f "$DIR/passifyd" ]; then
   OLD_VERSION="$("$DIR/passifyd" --version 2>/dev/null || echo unknown)"
+  # Both are x.y.z, and the new one sorts first: a step back.
+  OLD_N="${OLD_VERSION%%-*}" NEW_N="${NEW_VERSION%%-*}"
+  if [ -z "$AGENT$OLDER" ] && [ "$OLD_N" != "$NEW_N" ] && [[ "$OLD_N$NEW_N" =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ ]] &&
+     [ "$(printf '%s\n%s\n' "$OLD_N" "$NEW_N" | sort -V | head -n 1)" = "$NEW_N" ]; then
+    echo "Passify $OLD_VERSION is installed, and $NEW_VERSION is older. It ignores settings it doesn't" >&2
+    echo "know: before 2.0.0, domains with a password, a sign-in or an address list are open" >&2
+    echo "to everyone. To install it anyway, add --older." >&2
+    exit 1
+  fi
   echo "▸ Upgrading passifyd $OLD_VERSION → $NEW_VERSION (the old one stays as passifyd.prev)"
   cp -p "$DIR/passifyd" "$DIR/passifyd.prev"
+  # Unproven until it starts: passify-rollback.service then restores the old one.
+  [ -n "$AGENT" ] || echo "$NEW_VERSION" > "$DIR/passifyd.pending"
 fi
 mv "$TMP" "$DIR/passifyd"
 
@@ -289,10 +303,16 @@ systemctl enable passify.service >/dev/null
 systemctl restart passify.service
 
 echo "▸ Waiting for Passify"
-for _ in $(seq 1 30); do
-  [ -s "$DIR/data/api-token" ] && break
+for _ in $(seq 1 60); do
+  [ -s "$DIR/data/api-token" ] && [ ! -e "$DIR/passifyd.pending" ] && break
   sleep 1
 done
+if [ "$("$DIR/passifyd" --version)" != "$NEW_VERSION" ]; then
+  echo "Passify $NEW_VERSION didn't start; $OLD_VERSION is back. See journalctl -u passify." >&2
+  exit 1
+elif [ -e "$DIR/passifyd.pending" ]; then
+  echo "⚠ Passify $NEW_VERSION hasn't started yet. If it doesn't, $OLD_VERSION comes back by itself. See journalctl -u passify." >&2
+fi
 systemctl --no-pager --lines=0 status passify.service | head -3 || true
 # The address the default route leaves from; hostname -I can list
 # Docker's bridge (172.17.0.1) first.
