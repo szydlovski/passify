@@ -224,7 +224,9 @@ func TestE2EVolumeCopyIsCompared(t *testing.T) {
 	const vol = "passify-volcmp-test"
 	docker(t, "volume", "create", vol)
 	t.Cleanup(func() { _ = exec.Command("docker", "volume", "rm", "-f", vol).Run() })
-	in := func(script string) { docker(t, "run", "--rm", "-v", vol+":/v", volumeHelperImage, "sh", "-ec", "cd /v; "+script) }
+	in := func(script string) {
+		docker(t, "run", "--rm", "-v", vol+":/v", volumeHelperImage, "sh", "-ec", "cd /v; "+script)
+	}
 	in("echo hello > a; mkdir d; echo x > d/b; ln -s a l; ln a hard")
 	for _, harm := range []string{"echo hellO > a", "chmod 600 d/b", "chown 33 a", "chown 33 d", "rm d/b", "echo > new", "ln -sf d l", "touch -d 2001-01-01 a"} {
 		was, _, err := fingerprint(ctx, "x", vol)

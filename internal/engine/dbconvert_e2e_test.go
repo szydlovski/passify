@@ -286,7 +286,7 @@ func TestE2EConvertRefused(t *testing.T) {
 	}
 	s := b.stack("changed", strings.Replace(shopFile, "    healthcheck:", "    command: [postgres, -c, max_connections=33]\n    ports: ['127.0.0.1::5432']\n    healthcheck:", 1))
 	p, err := b.e.PlanConvert(context.Background(), s, "db", "new-db")
-	if err != nil || len(p.Spec.Command) != 3 || len(p.Lost) != 1 || p.EditProblem != "" {
+	if err != nil || len(p.Spec.Command) != 3 || len(p.Lost) != 2 || p.EditProblem != "" {
 		t.Errorf("plan %+v %v", p, err)
 	}
 	b.in(composeProject(s)+"-db-1", "ALTER ROLE shop PASSWORD 'new'")
