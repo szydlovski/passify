@@ -107,6 +107,9 @@ type shared struct {
 	// container name, which the mesh relays to.
 	stacks map[string]map[string]string
 
+	// lists: the containers of each remote server, as last read.
+	lists map[string]*remoteList
+
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
@@ -116,6 +119,8 @@ type shared struct {
 
 	fleet Fleet // nil: one server
 
+	leftoverMu sync.Mutex // serializes changes to the stored leftovers
+	cleanMu    sync.Mutex // one cleanup of leftovers at a time
 	hostCertMu sync.Mutex // serializes changes to the stored host certificates
 	registryMu sync.Mutex // and to the stored registry logins
 }
@@ -126,7 +131,7 @@ func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*En
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, docker: dc, st: st, caddy: caddy, log: log,
-		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}}}
+		shared: &shared{live: map[string]string{}, placed: map[string]string{}, views: map[string]*Engine{}, stacks: map[string]map[string]string{}, lists: map[string]*remoteList{}}}
 	e.main = e
 	return e, nil
 }
@@ -142,6 +147,7 @@ func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Ro
 // Boot prepares shared infrastructure, learns which containers are live
 // and pushes routes. Safe to run on every boot.
 func (e *Engine) Boot(ctx context.Context) error {
+	e.loadPlacement(ctx)
 	if _, err := e.docker.Ping(ctx, client.PingOptions{}); err != nil {
 		return fmt.Errorf("docker is not reachable: %w", err)
 	}
@@ -151,7 +157,6 @@ func (e *Engine) Boot(ctx context.Context) error {
 	if err := e.ensureCaddy(ctx); err != nil {
 		return err
 	}
-	e.loadPlacement(ctx)
 	if err := e.discoverLive(ctx); err != nil {
 		return err
 	}

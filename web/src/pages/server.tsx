@@ -137,6 +137,7 @@ function OtherServers({ servers }: { servers: ServerInfo[] }) {
           <div className="muted" style={{ fontSize: 13 }}>{x.lastSeen
             ? `${x.hostname ?? ""} · last report ${ago(x.lastSeen)} · ${meshLine(x)} · ${x.services ?? 0} service${x.services === 1 ? "" : "s"}`
             : "No report yet"}</div>
+          {x.problem && <div style={{ fontSize: 13, color: "var(--bad)" }}>{x.problem.charAt(0).toUpperCase() + x.problem.slice(1)}</div>}
         </Link>
       ))}
       {adding && <AddServer onClose={() => setAdding(false)} />}

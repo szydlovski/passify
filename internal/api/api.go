@@ -213,8 +213,11 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 		}
 		var ae *apiError
 		var busy *ops.BusyError
+		var away *fleet.UnreachableError
 		switch {
 		case errors.As(err, &ae):
+		case errors.As(err, &away):
+			ae = errf(503, "server_unreachable", "see Servers for its state", "%s", away.Error())
 		case errors.As(err, &busy):
 			ae = &apiError{Status: 409, Code: "busy", Message: busy.Error(), OpID: busy.Op.ID,
 				Hint: "wait for the running operation, or cancel it"}
@@ -364,13 +367,58 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if len(svcs) > 0 {
-		return errf(409, "not_empty", "delete its services first", "project %s still has %d service(s)", p.Name, len(svcs))
+	q := r.URL.Query()
+	if len(svcs) > 0 && q.Get("services") != "1" {
+		return errf(409, "not_empty", "delete its services first, or delete them with it (services=1; purge=1 also deletes their data)", "project %s still has %d service(s)", p.Name, len(svcs))
 	}
-	if err := s.st.DeleteProject(r.Context(), p.ID); err != nil {
+	if len(svcs) == 0 {
+		if err := s.st.DeleteProject(r.Context(), p.ID); err != nil {
+			return err
+		}
+		for _, env := range p.Environments {
+			s.eng.RemoveEnvNetwork(r.Context(), env.ID)
+		}
+		w.WriteHeader(204)
+		return nil
+	}
+	purge, force := q.Get("purge") == "1", q.Get("force") == "1"
+	if err := s.checkReachable(r.Context(), svcs, force); err != nil {
 		return err
 	}
-	w.WriteHeader(204)
+	who := actor(r)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if err := s.removeProject(ctx, p, purge, force, who); err != nil {
+			s.log.Warn("remove project", "project", p.Name, "err", err)
+		}
+	}()
+	writeJSON(w, 202, map[string]any{"removing": p, "services": len(svcs)})
+	return nil
+}
+
+// removeProject deletes a project with everything in it. A service that
+// can't be deleted stays, and so does the project.
+func (s *Server) removeProject(ctx context.Context, p store.Project, purge, force bool, actor string) error {
+	var errs []error
+	for _, env := range p.Environments {
+		if err := s.removeServices(ctx, env, purge || env.Preview != nil, force, actor); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if err := s.st.DeleteProject(ctx, p.ID); err != nil {
+		return err
+	}
+	for _, env := range p.Environments {
+		s.eng.RemoveEnvNetwork(ctx, env.ID)
+	}
+	if err := s.eng.SyncRoutes(ctx); err != nil {
+		s.log.Warn("route sync after project removal", "err", err)
+	}
+	s.notify("environments")
 	return nil
 }
 
@@ -1313,6 +1361,22 @@ func (s *Server) lifecycle(kind string) func(http.ResponseWriter, *http.Request)
 	}
 }
 
+// checkReachable refuses to delete services whose server doesn't answer,
+// unless force is set: then Passify lets go of them now and cleans up
+// there when the server is back.
+func (s *Server) checkReachable(ctx context.Context, svcs []store.Service, force bool) error {
+	if force {
+		return nil
+	}
+	for _, v := range svcs {
+		if err := s.eng.Unreachable(ctx, v.ID); err != nil {
+			return errf(409, "server_unreachable", "wait for the server, or delete with force=1: the service goes now, and its containers are removed when the server answers again",
+				"%s can't be cleaned up now: %v", target(v), err)
+		}
+	}
+	return nil
+}
+
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 	v, err := s.loadService(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -1321,11 +1385,14 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) error {
 	if err := s.checkServiceLock(r.Context(), v, "to delete it, take it out of the file and apply, then delete it here", true); err != nil {
 		return err
 	}
-	purge := r.URL.Query().Get("purge") == "1"
+	purge, force := r.URL.Query().Get("purge") == "1", r.URL.Query().Get("force") == "1"
+	if err := s.checkReachable(r.Context(), []store.Service{v}, force); err != nil {
+		return err
+	}
 	op, err := s.runner.Start(r.Context(), ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor(r), IdemKey: r.Header.Get("Idempotency-Key"),
 	}, func(ctx context.Context, rep *ops.Reporter) error {
-		if err := s.eng.Remove(ctx, rep, v, v.Spec, purge); err != nil {
+		if err := s.eng.Remove(ctx, rep, v, v.Spec, purge, force); err != nil {
 			return err
 		}
 		if err := s.st.DeleteService(ctx, v.ID); err != nil {

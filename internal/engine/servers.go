@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -122,6 +123,15 @@ func (e *Engine) loadPlacement(ctx context.Context) {
 			e.setPlaced(s.ID, srv.ID)
 		}
 	}
+}
+
+// ServerBack catches up with a server that answers again: cleans up what
+// was deleted or moved away meanwhile, finds its containers and gives it
+// the current addresses and relays.
+func (e *Engine) ServerBack(ctx context.Context, serverID string) {
+	e.CleanLeftovers(ctx, serverID)
+	e.DiscoverServer(ctx, serverID)
+	e.SyncMesh(ctx)
 }
 
 // DiscoverServer learns which containers serve on a remote server, when
@@ -493,6 +503,10 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 		x.relays = append(x.relays, mesh.Relay{Addr: m.Addr, Ports: m.Ports, Container: ctr, Label: m.ServiceID})
 	}
 	egress := e.egressPolicy(ctx, addrs)
+	// Every server at once, and one that is slow to answer isn't waited
+	// for: whoever holds the routes would hold up everyone else.
+	var wg sync.WaitGroup
+	bg := context.WithoutCancel(ctx)
 	for id, x := range per {
 		if x.relays == nil {
 			x.relays = []mesh.Relay{}
@@ -502,11 +516,31 @@ func (e *Engine) syncMesh(ctx context.Context, svcs []store.Service) {
 			// The proxy routes every domain, wherever its service runs.
 			eg.Open = []string{CaddyName}
 		}
-		if err := e.fleet.SetState(ctx, id, x.addrs, x.relays, eg); err != nil {
-			e.log.Debug("mesh state", "server", id, "err", err)
+		if id == "" {
+			if err := e.fleet.SetState(ctx, id, x.addrs, x.relays, eg); err != nil {
+				e.log.Debug("mesh state", "server", id, "err", err)
+			}
+			continue
 		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := e.fleet.SetState(bg, id, x.addrs, x.relays, eg); err != nil {
+				e.log.Debug("mesh state", "server", id, "err", err)
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(stateWait):
 	}
 }
+
+// stateWait is how long syncMesh waits for the servers to take their
+// addresses and relays.
+const stateWait = 5 * time.Second
 
 // egressPolicy says which mesh addresses each service's containers may
 // call: those of the services in its own environment, and the shared

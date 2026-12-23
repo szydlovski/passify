@@ -101,6 +101,7 @@ function DangerZone({ s }: { s: Service }) {
   const [purge, setPurge] = useState(false);
   const nav = useNavigate();
   const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "database" || s.kind === "compose";
+  const away = s.status.state === "unreachable";
   return (
     <div className="card card-pad" style={{ borderColor: "var(--bad-line)" }}>
       <div className="card-title">Delete service</div>
@@ -117,11 +118,13 @@ function DangerZone({ s }: { s: Service }) {
         <ActionButton label={`Delete ${s.name}`} busyLabel="Deleting" kind="delete" variant="danger sm" service={s}
           confirm={{
             title: `Delete ${s.name}${purge ? " and its data" : ""}?`, danger: true,
-            body: purge
+            body: away
+              ? <>Its server can't be reached. The service goes now; its containers{purge ? <> and <b>volumes</b></> : ""} are removed when the server answers again.</>
+              : purge
               ? <>Its containers, routes and <b>volumes</b> are removed. The data in the volumes cannot be recovered.</>
               : <>Its containers and routes are removed. Its volumes are kept, so a service with the same name gets its data back.</>,
           }}
-          run={() => api.deleteService(s.id, purge)}
+          run={() => api.deleteService(s.id, purge, away)}
           onStarted={() => nav(`/p/${s.project}/${s.environment}`)} />
       </div>
     </div>

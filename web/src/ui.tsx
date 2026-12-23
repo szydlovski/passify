@@ -165,6 +165,8 @@ export function statusOf(s: Service): { label: string; tone: "ok" | "warn" | "ba
       return { label: `${s.status.running}/${s.status.total} running`, tone: "warn" };
     case "new":
       return { label: "Not deployed", tone: "idle" };
+    case "unreachable":
+      return { label: "Server unreachable", tone: "bad" };
     default:
       return { label: "Missing", tone: "bad" };
   }

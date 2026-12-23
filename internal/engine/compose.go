@@ -134,6 +134,9 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		if err := stackPortClash(sp); err != nil {
 			return err
 		}
+		if err := x.comingBack(ctx, s.ID); err != nil {
+			return err
+		}
 	}
 	if sp.Git != nil {
 		rep.Step("Fetch source")
@@ -261,18 +264,22 @@ func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env 
 func (e *Engine) retireStack(ctx context.Context, rep *ops.Reporter, s store.Service, serverID, file, dir string) {
 	from, err := e.on(ctx, serverID)
 	if err != nil {
-		rep.Logf("the old server can't be reached (%v); the stack stays there until you remove it", err)
+		e.retired(ctx, rep, s, s.Spec, serverID, err)
 		return
 	}
 	fctx, err := from.withCLI(ctx)
 	if err != nil {
-		rep.Logf("could not clean up the old server: %v", err)
+		e.retired(ctx, rep, s, s.Spec, serverID, err)
 		return
 	}
 	rep.Logf("taking the stack down on %s (its volumes stay there)", serverLabel(from.serverName(ctx)))
 	w := rep.Writer()
 	defer w.Flush()
 	if err := run(fctx, w, dir, cliEnvOf(fctx), "docker", "compose", "-p", composeProject(s), "-f", file, "down", "--remove-orphans"); err != nil {
+		if from.Remote() {
+			e.retired(ctx, rep, s, s.Spec, serverID, err)
+			return
+		}
 		rep.Logf("could not clean up the old server: %v", err)
 	}
 }

@@ -584,7 +584,7 @@ func (s *Server) dropPreview(ctx context.Context, p store.Project, env store.Env
 	if pv.DeploymentID != 0 {
 		_ = s.gh.SetDeploymentStatus(ctx, pv.Repo, pv.DeploymentID, "inactive", "", "", why)
 	}
-	err := s.removeEnvironment(ctx, env, true, who)
+	err := s.removeEnvironment(ctx, env, true, true, who)
 	pv.State = "removed"
 	if err != nil {
 		pv.State, pv.Message = "failed", "removal failed: "+err.Error()

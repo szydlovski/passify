@@ -156,11 +156,11 @@ func (e *Engine) deployStatic(ctx context.Context, rep *ops.Reporter, s store.Se
 	if prev != "" {
 		// It was served from another server: stop the file server there.
 		if from, err := e.on(ctx, prev); err != nil {
-			rep.Logf("the old server can't be reached (%v); its file server stays there until you remove it", err)
+			e.retired(ctx, rep, s, sp, prev, err)
 		} else {
 			rep.Logf("removing the site from %s", serverLabel(from.serverName(ctx)))
 			if err := from.removeOthers(ctx, rep, s.ID, "", 10); err != nil {
-				rep.Logf("could not clean up the old server: %v", err)
+				e.retired(ctx, rep, s, sp, prev, err)
 			}
 		}
 		e.setLive(s.ID, "")
