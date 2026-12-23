@@ -111,12 +111,12 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 		if err := os.WriteFile(cfgFile, []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil)
+		_, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "reaches the server itself") || !strings.Contains(err.Error(), risk) {
 			t.Errorf("%s deployed without host access: %v", cfg, err)
 		}
 		// With host access allowed on the service, the same file goes.
-		if _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil); err != nil {
+		if _, _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil); err != nil {
 			t.Errorf("%s with host access: %v", cfg, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(`{"services":{"a":{"image":"nginx"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil); err != nil {
+	if _, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil); err != nil {
 		t.Errorf("a plain file: %v", err)
 	}
 	if got := calls(); len(got) == 0 || !slices.Contains(got[0], "config") {

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+	"os"
 	"time"
 
 	"passify/internal/mcp"
@@ -22,12 +23,14 @@ type keptCopy struct {
 // cmdDB upgrades a database to a new major version and looks after the old
 // copies of its data that upgrades leave.
 func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
-	const use = "usage: passify db upgrade <database> <version> [--image <ref>] | db old <database> | db back <database> [--copy <id>] [--yes] | db forget <database> <id>"
+	const use = "usage: passify db upgrade <database> <version> [--image <ref>] | db old <database> | db back <database> [--copy <id>] [--yes] | db forget <database> <id> | db move <stack> <service> [name] [--file <path>] [--yes] | db move <stack> <service> --cancel"
 	fs := flag.NewFlagSet("db", flag.ContinueOnError)
 	image := fs.String("image", "", "")
 	which := fs.String("copy", "", "")
 	yes := fs.Bool("yes", false, "")
 	noWait := fs.Bool("no-wait", false, "")
+	cancel := fs.Bool("cancel", false, "")
+	file := fs.String("file", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -37,6 +40,20 @@ func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
 	}
 	svc := "/services/" + url.PathEscape(pos[1])
 	switch {
+	case pos[0] == "move" && (len(pos) == 3 || len(pos) == 4):
+		path := svc + "/databases/" + url.PathEscape(pos[2]) + "/move"
+		if *cancel {
+			var op operation
+			if err := c.JSON(ctx, "DELETE", path, nil, nil, &op); err != nil {
+				return err
+			}
+			return a.follow(ctx, c, op)
+		}
+		body := map[string]any{}
+		if len(pos) == 4 {
+			body["name"] = pos[3]
+		}
+		return a.moveDatabase(ctx, c, path, body, *file, *yes, !*noWait)
 	case pos[0] == "upgrade" && len(pos) == 3:
 		return a.startOp(ctx, c, svc+"/database/upgrade", nil, map[string]any{"version": pos[2], "image": *image}, !*noWait)
 	case pos[0] == "forget" && len(pos) == 3:
@@ -85,4 +102,56 @@ func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
 		return fmt.Errorf("this goes back to %s from %s; everything written since is missing from it (that newer data is kept for 7 days). Run it again with --yes", to.Label, to.Since.Local().Format("2006-01-02 15:04"))
 	}
 	return a.startOp(ctx, c, svc+"/kept/"+url.PathEscape(to.ID)+"/restore", nil, nil, !*noWait)
+}
+
+// moveDatabase shows what moving a compose database out of its stack does,
+// and does it with yes.
+func (a *app) moveDatabase(ctx context.Context, c *mcp.Client, path string, body map[string]any, file string, yes, wait bool) error {
+	var p struct {
+		Service     string   `json:"service"`
+		Name        string   `json:"name"`
+		Engine      string   `json:"engine"`
+		Version     string   `json:"version"`
+		Host        string   `json:"host"`
+		Inline      bool     `json:"inline"`
+		EditProblem string   `json:"editProblem"`
+		Variables   []string `json:"variables"`
+		Edit        struct {
+			File    string   `json:"file"`
+			Changes []string `json:"changes"`
+			Check   []string `json:"check"`
+		} `json:"edit"`
+	}
+	body["plan"] = true
+	if err := c.JSON(ctx, "POST", path, nil, body, &p); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "%s (%s %s) becomes the database service %s\n", p.Service, p.Engine, p.Version, p.Name)
+	for _, l := range p.Edit.Changes {
+		fmt.Fprintln(a.out, "  "+l)
+	}
+	for _, v := range p.Variables {
+		fmt.Fprintf(a.out, "  variable %s points to %s\n", v, p.Host)
+	}
+	for _, l := range p.Edit.Check {
+		fmt.Fprintf(a.out, "  check by hand: %s mentions %s\n", l, p.Service)
+	}
+	if p.EditProblem != "" {
+		fmt.Fprintf(a.out, "  change the compose file yourself (%s); the new host is %s\n", p.EditProblem, p.Host)
+	}
+	if file != "" && p.EditProblem == "" {
+		if err := os.WriteFile(file, []byte(p.Edit.File), 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.out, "The changed compose file is in", file)
+	}
+	if !yes {
+		if !p.Inline || p.EditProblem != "" {
+			return fmt.Errorf("nothing was changed. The stack stays stopped from the copy until a compose file without %s is deployed; run it again with --yes when the change is ready", p.Service)
+		}
+		return errors.New("nothing was changed. The stack is stopped while the data is copied; run it again with --yes")
+	}
+	delete(body, "plan")
+	body["name"] = p.Name
+	return a.startOp(ctx, c, path, nil, body, wait)
 }

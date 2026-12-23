@@ -706,6 +706,9 @@ func (e *Engine) Stop(ctx context.Context, rep *ops.Reporter, s store.Service, s
 
 func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
+		if err := e.convertPending(ctx, s.ID, nil); err != nil {
+			return err
+		}
 		return e.composeCmd(ctx, rep, s, "start")
 	}
 	if sp.IsShared() {
@@ -751,6 +754,9 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 
 func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
 	if sp.Kind == spec.KindCompose {
+		if err := e.convertPending(ctx, s.ID, nil); err != nil {
+			return err
+		}
 		return e.composeCmd(ctx, rep, s, "restart")
 	}
 	if sp.IsShared() {
@@ -786,6 +792,11 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // service's server can't be reached, it fails unless force is set: then
 // the service is let go now and cleaned up there when the server is back.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
+	if sp.Kind == spec.KindDatabase {
+		if err := e.convertPending(ctx, s.ID, nil); err != nil {
+			return err
+		}
+	}
 	if purge {
 		if err := e.purgeUpgrade(ctx, s); err != nil {
 			return err
@@ -842,6 +853,11 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		e.mu.Unlock()
 	}
 	rep.Step("Remove containers")
+	if sp.Kind == spec.KindCompose {
+		if err := e.abandonConvert(ctx, s.ID); err != nil {
+			return err
+		}
+	}
 	e.setLive(s.ID, "")
 	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
 		return err
@@ -955,7 +971,7 @@ func (e *Engine) Statuses(ctx context.Context) (map[string]Status, error) {
 		}
 		if c.Labels[LabelKind] != string(spec.KindCompose) {
 			st.Container = name
-			if i := strings.Index(c.Status, "("); i >= 0 {
+			if i := strings.Index(c.Status, "("); i >= 0 && c.State == container.StateRunning {
 				st.Health = strings.Trim(c.Status[i:], "()")
 			}
 		}

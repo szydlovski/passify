@@ -48,7 +48,7 @@ func (s *Server) upgradeDatabase(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// WatchUpgrades puts database upgrades right that a stop of Passify, or of
+// WatchUpgrades puts database upgrades and moves right that a stop of Passify, or of
 // the link to a server, interrupted, and deletes old copies whose time is
 // over. Runs until ctx ends.
 func (s *Server) WatchUpgrades(ctx context.Context) {
@@ -67,7 +67,17 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 			r.wait = min(max(2*r.wait, time.Minute), time.Hour)
 			r.at = time.Now().Add(r.wait)
 			next[id] = r
-			s.resumeUpgrade(ctx, id)
+			s.resume(ctx, id, "finish upgrade", s.eng.ResumeUpgrade)
+		}
+		for _, id := range s.eng.UnfinishedConverts(ctx) {
+			r := next[id]
+			if s.runner.Busy(id) != "" || s.eng.ConvertUnreachable(ctx, id) || time.Now().Before(r.at) {
+				continue
+			}
+			r.wait = min(max(2*r.wait, time.Minute), time.Hour)
+			r.at = time.Now().Add(r.wait)
+			next[id] = r
+			s.resume(ctx, id, "finish moving a database", s.eng.ResumeConvert)
 		}
 		if time.Since(expire) > time.Hour {
 			expire = time.Now()
@@ -81,7 +91,7 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 	}
 }
 
-func (s *Server) resumeUpgrade(ctx context.Context, id string) {
+func (s *Server) resume(ctx context.Context, id, kind string, job func(context.Context, *ops.Reporter, string) error) {
 	v, err := s.st.Service(ctx, id)
 	name := id
 	if err == nil {
@@ -89,9 +99,9 @@ func (s *Server) resumeUpgrade(ctx context.Context, id string) {
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: "finish upgrade", Actor: "Passify", Revision: v.Revision},
-		func(ctx context.Context, rep *ops.Reporter) error { return s.eng.ResumeUpgrade(ctx, rep, id) }); err != nil {
-		s.log.Warn("finish an interrupted database upgrade", "service", name, "err", err)
+	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: kind, Actor: "Passify", Revision: v.Revision},
+		func(ctx context.Context, rep *ops.Reporter) error { return job(ctx, rep, id) }); err != nil {
+		s.log.Warn(kind, "service", name, "err", err)
 	}
 }
 

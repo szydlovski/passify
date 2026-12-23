@@ -27,6 +27,12 @@ export interface MountInfo {
 export interface Registry { host: string; username: string; createdAt: string }
 export interface ComposeDB { service: string; engine: Engine; version: string; databases: string[]; volumes?: string[]; adopted: boolean; problem?: string }
 
+// MovePlan: what moving a database out of a compose stack does.
+export interface MovePlan {
+  service: string; name: string; engine: Engine; version: string; databases: string[]; host: string; inline: boolean;
+  edit: { file: string; changes: string[]; check?: string[] }; editProblem?: string; variables?: string[];
+}
+
 export interface MetricSample {
   t: number; cpu: number; load: number; memUsed: number; memTotal: number;
   diskRead: number; diskWrite: number; netRx: number; netTx: number;
@@ -50,7 +56,10 @@ export const dataApi = {
   registries: () => call<Registry[]>("GET", "/registries"),
   setRegistry: (host: string, body: { username: string; password: string }) => call<Registry[]>("PUT", `/registries/${encodeURIComponent(host)}`, body),
   removeRegistry: (host: string) => call<void>("DELETE", `/registries/${encodeURIComponent(host)}`),
-  composeDatabases: (id: string) => call<{ databases: ComposeDB[] }>("GET", `/services/${id}/databases`),
+  moveDatabase: (id: string, db: string, name: string) => call<Operation>("POST", `/services/${id}/databases/${encodeURIComponent(db)}/move`, { name }),
+  planMoveDatabase: (id: string, db: string, name?: string) => call<MovePlan>("POST", `/services/${id}/databases/${encodeURIComponent(db)}/move`, { name, plan: true }),
+  cancelMoveDatabase: (id: string, db: string) => call<Operation>("DELETE", `/services/${id}/databases/${encodeURIComponent(db)}/move`),
+  composeDatabases: (id: string) => call<{ databases: ComposeDB[]; moving?: { service: string; name: string; waiting: boolean } | null }>("GET", `/services/${id}/databases`),
   adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
   upgradeDatabase: (id: string, body: { version: string; image?: string }) => call<Operation>("POST", `/services/${id}/database/upgrade`, body),
   kept: (id: string) => call<Kept[]>("GET", `/services/${id}/kept`),

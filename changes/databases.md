@@ -1,4 +1,4 @@
-# Database upgrades
+# Databases
 
 **New**
 
@@ -11,6 +11,12 @@
 - If anything fails, or Passify is stopped halfway, the old version starts
   again on its own data.
 - The old data stays for 7 days. Go back to it or delete it under Databases.
+- Move a Postgres, MySQL or MariaDB out of a compose stack into a database
+  service of its own, with its data: **Move out…** on the stack's Compose
+  page, `passify db move`, or `services.databases.move` over MCP. Passify
+  shows the changed compose file first. A file kept in Passify is changed and
+  deployed for you; a file in Git is yours to change, and the stack stays
+  stopped until you deploy it or cancel.
 
 **Changed**
 
@@ -29,7 +35,6 @@
   newer data is kept for 7 days in turn.
 - Redis and MongoDB upgrade their files themselves, so their version is still
   changed in the settings.
-
 - Once the new version has been started on the network, its data is never
   deleted by a failure: the old version comes back and the new copy is listed
   under Old data as an unfinished upgrade.
@@ -38,11 +43,15 @@
   version lacks, an image whose version differs from the one given, and
   MariaDB tables with row history when the old release can't export it.
 - Materialized views are refreshed by the copy.
+- Moving a compose database keeps its user names and passwords, so only the
+  host changes. The old volume is never deleted.
+- A compose database without a named volume, a MySQL without its root password
+  in the environment, and MongoDB can't be moved this way. Restore a backup
+  into a new database instead.
 
 **Not tested**
 
 - A disk that fills up during the copy. The unfinished copy is deleted before
   the old version starts again, but this was only checked by reading the code.
-
 - Databases of many gigabytes. The copy is one stream per database, about as
   fast as a dump and a restore.

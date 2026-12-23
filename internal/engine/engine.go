@@ -312,16 +312,27 @@ func (e *Engine) waitCaddy(ctx context.Context) error {
 }
 
 // discoverLive rebuilds the live map from Docker: for each service the
-// newest running container wins.
+// newest running container wins. A stopped service has none, so the container
+// of its deployed revision counts too: without it the service couldn't be
+// started again after Passify itself restarts.
 func (e *Engine) discoverLive(ctx context.Context) error {
 	res, err := e.docker.ContainerList(ctx, client.ContainerListOptions{
-		Filters: make(client.Filters).Add("label", LabelService),
+		All: true, Filters: make(client.Filters).Add("label", LabelService),
 	})
 	if err != nil {
 		return err
 	}
+	svcs, err := e.st.Services(ctx, store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	deployed := map[string]int{}
+	for _, s := range svcs {
+		deployed[s.ID] = s.DeployedRevision
+	}
 	type cand struct {
 		name    string
+		up      bool
 		rev     int
 		created int64
 	}
@@ -331,8 +342,9 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		if e.Placement(c.Labels[LabelService]) != e.server {
 			continue // the service runs on another server now
 		}
+		up := c.State == container.StateRunning || c.State == container.StateRestarting || c.State == container.StatePaused
 		if c.Labels[LabelKind] == string(spec.KindCompose) {
-			if c.Labels[composeServiceLabel] != "" {
+			if up && c.Labels[composeServiceLabel] != "" {
 				id := c.Labels[LabelService]
 				if stacks[id] == nil {
 					stacks[id] = map[string]string{}
@@ -343,8 +355,16 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 		}
 		id := c.Labels[LabelService]
 		rev, _ := strconv.Atoi(c.Labels[LabelRevision])
-		cur := cand{strings.TrimPrefix(c.Names[0], "/"), rev, c.Created}
-		if b, ok := best[id]; !ok || cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
+		// A container that never ran is what an interrupted deploy leaves.
+		if !up && (c.State != container.StateExited || rev != deployed[id]) {
+			continue
+		}
+		cur := cand{strings.TrimPrefix(c.Names[0], "/"), up, rev, c.Created}
+		if b, ok := best[id]; !ok || cur.up && !b.up {
+			best[id] = cur
+		} else if cur.up != b.up {
+			continue
+		} else if cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {
 			best[id] = cur
 		}
 	}

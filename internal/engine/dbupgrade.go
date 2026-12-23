@@ -148,7 +148,7 @@ func (e *Engine) upgradePending(ctx context.Context, serviceID string) error {
 	if ctx.Value(otherDataKey{}) == nil && e.UpgradePending(ctx, serviceID) {
 		return errors.New("an upgrade of this database was interrupted and is being put right; try again in a moment")
 	}
-	return nil
+	return e.convertPending(ctx, serviceID, nil)
 }
 
 // sameData fails before a database starts on data that isn't meant for it:

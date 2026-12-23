@@ -73,6 +73,13 @@ Everyday:
   db old <database>          old copies of its data and until when they stay
   db back <database>         run on the newest old copy again (--copy <id>)
   db forget <database> <id>  delete an old copy now
+  db move <stack> <service> [name]
+                             move a compose stack's database, with its data,
+                             into a database service of its own; shows what
+                             changes first (--yes runs it, --file <path> writes
+                             the changed compose file)
+  db move <stack> <service> --cancel
+                             start a stack that waits for its file as before
   jobs <service>             cron jobs: schedule, next and last run
   jobs run <service> <job>   run a cron job now and follow it
   logs <service>             recent logs (-n 200, -f to follow)
