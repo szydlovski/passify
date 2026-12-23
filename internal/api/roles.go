@@ -252,7 +252,7 @@ func viewerHide(parent string, v any) any {
 		}
 		for k, val := range t {
 			switch {
-			case parent == "compose" && k == "inline", k == "webhookUrl":
+			case parent == "compose" && k == "inline", k == "webhookUrl", k == "discordUrl":
 				if s, ok := val.(string); ok && s != "" {
 					t[k] = mcp.Hidden
 				}

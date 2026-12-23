@@ -16,7 +16,7 @@ export interface Platform {
   hosts: { host: string; serviceId: string; shadowed?: boolean }[];
 }
 
-export interface Route { host: string; paths?: string[]; upstream: string; tls: boolean; serviceId: string; stopped?: boolean }
+export interface Route { host: string; paths?: string[]; upstream: string; tls: boolean; serviceId: string; stopped?: boolean; redirect?: { url: string; permanent?: boolean }; guard?: { mode?: string; allow?: string[]; open?: string[] } }
 export interface Certificate { host: string; issuer: string; notBefore: string; notAfter: string; staging?: boolean; dns?: boolean; state?: "issuing" | "error"; message?: string }
 export interface DNSConnection { id: string; provider: string; name: string; zones: string[]; error?: string; createdAt: string }
 
@@ -48,7 +48,17 @@ export type TrafficReport = {
   pathsSince: number; enabled: boolean;
 };
 
+export interface AccessView { passwordSet: boolean; warnings?: string[] }
+
+export interface UptimeReport {
+  target: string; state: "up" | "down" | "unknown"; checks: number; percent: number | null; averageMs: number; lastAt?: string; lastError?: string;
+  buckets: { at: string; checks: number; failed: number; ms: number }[]; incidents: { from: string; to?: string; error: string }[];
+}
+
 export const edgeApi = {
+  access: (id: string) => call<AccessView>("GET", `/services/${encodeURIComponent(id)}/access`),
+  setAccess: (id: string, password: string) => call<AccessView>("PUT", `/services/${encodeURIComponent(id)}/access`, { password }),
+  uptime: (id: string, range: string) => call<{ range: string; targets: UptimeReport[] }>("GET", `/services/${encodeURIComponent(id)}/uptime?range=${range}`),
   tunnel: () => call<Tunnel>("GET", "/dns/tunnel"),
   enableTunnel: (connectionId: string) => call<Tunnel>("POST", "/dns/tunnel", { connectionId }),
   disableTunnel: () => call<Tunnel>("DELETE", "/dns/tunnel"),

@@ -17,6 +17,13 @@ export function fromDraft(d: Draft): Spec {
   const domains = d.domains.filter((x) => x.platform || x.host.trim()).map(({ pathsText, platform, ...x }) => {
     const paths = pathsText.split(",").map((p) => p.trim()).filter(Boolean);
     const o: Domain = { ...x, host: platform ? "" : x.host.trim().toLowerCase(), port: Number(x.port) || 80 };
+    if (o.redirect) {
+      o.port = 0;
+      delete o.target; delete o.access; delete o.allow; delete o.open; delete o.uptime;
+      if (!o.redirect.permanent) o.redirect = { to: o.redirect.to };
+    }
+    if (o.uptime) o.uptime = { ...(o.uptime.path ? { path: o.uptime.path } : {}), ...(o.uptime.status ? { status: o.uptime.status } : {}) };
+    for (const k of ["access", "allow", "open", "headers", "strictHttps", "uptime", "https", "proxied"] as const) if (o[k] === undefined) delete o[k];
     if (platform) { delete o.proxied; delete o.https; }
     if (paths.length) o.paths = paths; else delete o.paths;
     return o;

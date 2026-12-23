@@ -43,7 +43,7 @@ export function ServerPage() {
         </dl>
       </div>
       {(s.remote || (servers.data?.length ?? 0) > 1) && <MeshCard s={s} />}
-      <ServerHistory id={s.id} />
+      <ServerHistory id={s.id} sharedHost={s.sharedHost} />
       {!s.remote && (
         <div className="muted" style={{ fontSize: 13 }}><Link to="/update">Update Passify</Link> · version and other servers: <Link to="/settings/servers">Settings → Servers & updates</Link>.</div>
       )}

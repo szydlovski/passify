@@ -113,6 +113,8 @@ type shared struct {
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
+	renderMu sync.Mutex // one Routes at a time
+
 	proxies proxyIPs
 
 	fwd *tcpfwd.Forwarder // publishes TCP ports; nil: none
@@ -494,6 +496,10 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 
 func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	e = e.main
+	// One at a time: the hook keeps what protects each host, and a slow call
+	// must not put back what a newer one has replaced.
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
 	svcs, err := e.st.AllDeployed(ctx)
 	if err != nil {
 		return nil, err
@@ -506,6 +512,14 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 		for _, d := range routedDomains(s) {
 			host := domainHost(d, s, platform)
 			if host == "" {
+				continue
+			}
+			generated := d.Platform()
+			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
+			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
+			tls := (d.TLS() || generated) && !edge
+			if !d.Serves() {
+				routes = append(routes, domainOptions(proxy.Route{Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID}, s, d))
 				continue
 			}
 			var up string
@@ -538,20 +552,18 @@ func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 			} else {
 				continue
 			}
-			generated := d.Platform()
-			// Behind the tunnel Cloudflare serves HTTPS; Caddy answers plain HTTP.
-			edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, host)
-			tls := (d.TLS() || generated) && !edge
-			routes = append(routes, proxy.Route{
+			routes = append(routes, domainOptions(proxy.Route{
 				Host: host, Paths: d.Paths, TLS: tls, Edge: edge, ServiceID: s.ID, Stopped: stopped, Generated: generated,
 				Upstream: fmt.Sprintf("%s:%d", up, port), Static: site,
-			})
+			}, s, d))
 		}
 	}
 	routes = dropShadowed(routes)
 	routes = e.platformRoutes(ctx, svcs, routes, platform)
 	if e.routeHook != nil {
 		routes = e.routeHook(ctx, routes)
+	} else {
+		routes = e.shutPreviews(ctx, svcs, routes)
 	}
 	if r, ok := e.panelRoute(ctx); ok {
 		routes = append(routes, r)
