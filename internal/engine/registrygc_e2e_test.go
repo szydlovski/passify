@@ -5,15 +5,32 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"passify/internal/mesh"
 	"passify/internal/ops"
 	"passify/internal/spec"
 )
+
+// watchPulls calls pull before Docker is asked for an image.
+type watchPulls struct {
+	http.Transport
+	pull func()
+}
+
+func (w *watchPulls) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/images/create") {
+		w.pull()
+	}
+	return w.Transport.RoundTrip(r)
+}
 
 // Six versions go to another server; the cleanup keeps the running one and
 // two to roll back to in the registry, frees the rest, and leaves a
@@ -146,6 +163,35 @@ func TestE2ERegistryCleanup(t *testing.T) {
 	if op, _ = st.Op(ctx, op.ID); op.State != "succeeded" {
 		t.Fatalf("the deploy after the cleanup: %s", op.Error)
 	}
+
+	// And a cleanup waits for an image that is on its way, until the server
+	// has it.
+	docker("rmi", "-f", registryRef(r6))
+	pulls := 0
+	fleet.dc, err = client.New(client.FromEnv, client.WithHTTPClient(&http.Client{Transport: &watchPulls{
+		Transport: http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", "/var/run/docker.sock")
+		}},
+		pull: func() {
+			pulls++
+			if e.shipMu.TryLock() {
+				e.shipMu.Unlock()
+				t.Error("a cleanup could begin while a server pulls its image")
+			}
+		},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy(6)
+	if pulls == 0 {
+		t.Error("the server pulled nothing")
+	}
+	if !e.shipMu.TryLock() {
+		t.Fatal("cleanups still wait although the image has arrived")
+	}
+	e.shipMu.Unlock()
+	fleet.dc = e.docker
 
 	// The image a server runs stays in the registry while that server is
 	// away, also when nothing here has it any more.

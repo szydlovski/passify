@@ -24,16 +24,8 @@ const CleanUpKind = "clean up"
 // (a crash, a reboot) or lost its server, or whose CleanUp failed, and that
 // can be put right now.
 func (e *Engine) CutOff(ctx context.Context) []string {
-	list, err := e.st.InterruptedOps(ctx, CleanUpKind)
-	if err != nil {
-		e.log.Warn("read interrupted operations", "err", err)
-		return nil
-	}
 	var out []string
-	for _, o := range list {
-		if o.Kind == "delete" || o.Kind == "restore" {
-			continue // nothing to go back to: the owner tries again
-		}
+	for _, o := range e.noteCutOff(ctx) {
 		if _, err := e.at(ctx, o.ServiceID); err != nil {
 			continue // its server is away: later
 		}
@@ -49,6 +41,27 @@ func (e *Engine) CutOff(ctx context.Context) []string {
 		}
 	}
 	return out
+}
+
+// noteCutOff returns the operations that were cut off, and has their services
+// wait for a CleanUp until one succeeds. An operation is only found while it
+// is its service's last one, and a newer one may fail without having touched
+// anything.
+func (e *Engine) noteCutOff(ctx context.Context) []store.Operation {
+	list, err := e.st.InterruptedOps(ctx, CleanUpKind)
+	if err != nil {
+		e.log.Warn("read interrupted operations", "err", err)
+		return nil
+	}
+	list = slices.DeleteFunc(list, func(o store.Operation) bool {
+		return o.Kind == "delete" || o.Kind == "restore" // nothing to go back to: the owner tries again
+	})
+	for _, o := range list {
+		if e.upgradePending(ctx, o.ServiceID) == nil { // else that puts it right
+			e.cleanUpLater(ctx, o.ServiceID)
+		}
+	}
+	return list
 }
 
 // CleanUp ends what an operation that was cut off left behind: containers
