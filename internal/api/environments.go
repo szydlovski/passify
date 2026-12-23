@@ -248,7 +248,8 @@ func (s *Server) waitOp(ctx context.Context, id string) (store.Operation, error)
 }
 
 // deployAll deploys services in dependency order, databases first, and
-// waits for every deploy. It returns each service's failure, if any.
+// waits for every deploy, except those whose server is away. It returns each
+// service's failure, if any.
 func (s *Server) deployAll(ctx context.Context, svcs []store.Service, actor string, between func(context.Context) error) map[string]string {
 	failed := map[string]string{}
 	var dbs, rest []store.Service
@@ -280,6 +281,10 @@ func (s *Server) deployAll(ctx context.Context, svcs []store.Service, actor stri
 			case op, ok := <-ch:
 				if !ok {
 					failed[name] = "could not be deployed after the operation it waited for"
+					continue
+				}
+				if op.ID == "" { // the others don't wait for its server
+					failed[name] = "its server doesn't answer: it is deployed once it does"
 					continue
 				}
 				started = append(started, op)
