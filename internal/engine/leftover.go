@@ -277,6 +277,24 @@ func (e *Engine) Unreachable(ctx context.Context, serviceID string) error {
 	return err
 }
 
+// DeployMustWait tells whether the server a service is to run on doesn't
+// answer now. It asks the server: after a start of Passify nothing is known
+// of it yet.
+func (e *Engine) DeployMustWait(ctx context.Context, s store.Service) bool {
+	id, err := e.ServerID(ctx, s.Spec.Server)
+	if err != nil || id == "" {
+		return false // the deploy says what is wrong
+	}
+	x, err := e.on(ctx, id)
+	if err != nil {
+		return !e.serverGone(ctx, id)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, err = x.docker.Ping(ctx, client.PingOptions{})
+	return err != nil
+}
+
 func (e *Engine) serverGone(ctx context.Context, serverID string) bool {
 	_, err := e.st.RemoteServer(ctx, serverID)
 	return errors.Is(err, store.ErrNotFound)
@@ -399,8 +417,8 @@ func (x *Engine) dropTried(ctx context.Context, rep *ops.Reporter, s store.Servi
 
 const unsettledKey = "engine.unsettled"
 
-// unsettled lists the services that wait for a CleanUp although no operation
-// of theirs was interrupted.
+// unsettled lists the services that wait for a CleanUp, also when the
+// operation that left something behind is no longer their last one.
 func (e *Engine) unsettled(ctx context.Context) []string {
 	var ids []string
 	if b, err := e.st.Setting(ctx, unsettledKey); err == nil {
@@ -421,7 +439,7 @@ func (e *Engine) editUnsettled(ctx context.Context, serviceID string, on bool) {
 		ids = append(ids, serviceID)
 	}
 	b, _ := json.Marshal(ids)
-	if err := e.st.SetSetting(ctx, unsettledKey, b); err != nil {
+	if err := e.st.KeepSetting(ctx, unsettledKey, b); err != nil {
 		e.log.Warn("note a service to clean up", "service", serviceID, "err", err)
 	}
 }

@@ -193,6 +193,7 @@ func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Ro
 // and pushes routes (unless they are held). Safe to run on every boot.
 func (e *Engine) Boot(ctx context.Context) error {
 	e.loadPlacement(ctx)
+	e.noteCutOff(ctx) // before anything new is recorded
 	e.stopping.mu.Lock()
 	e.loadStops(ctx)
 	e.stopping.mu.Unlock()
