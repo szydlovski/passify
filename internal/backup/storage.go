@@ -215,13 +215,34 @@ func (m *Manager) SaveLocation(ctx context.Context, l Location) (Location, error
 	if err := l.prepare(old); err != nil {
 		return l, err
 	}
+	was := ""
+	if old != nil {
+		was = old.where()
+	}
 	if at >= 0 {
 		ls[at] = l
 	} else {
 		l.ID = newLocationID()
 		ls = append(ls, l)
 	}
-	return l, m.saveLocations(ctx, ls)
+	if err := m.saveLocations(ctx, ls); err != nil {
+		return l, err
+	}
+	if was != "" && was != l.where() {
+		m.moved(context.WithoutCancel(ctx), l)
+	}
+	return l, nil
+}
+
+// where names the place itself, without how to get in.
+func (l Location) where() string {
+	switch l.Kind() {
+	case TypeFolder:
+		return "folder " + l.Folder.Path
+	case TypeSFTP:
+		return fmt.Sprintf("sftp %s %s", l.SFTP.addr(), l.SFTP.Path)
+	}
+	return fmt.Sprintf("s3 %s %s %s", l.Endpoint, l.Bucket, l.Prefix)
 }
 
 // UsedBy names the backup systems that keep files in a location.

@@ -247,6 +247,8 @@ type Manager struct {
 	checkWait  time.Duration // how long a drill waits for a busy location
 
 	storeMu   sync.Mutex // storage location changes
+	fetchRoom uint64     // what must stay free when a copy is downloaded first
+	appsMu    sync.Mutex // changes of the app backup settings; after storeMu
 	migrateMu sync.Mutex
 	migrated  bool
 }
@@ -264,7 +266,7 @@ func New(st *store.Store, eng Engine, dataDir string, log *slog.Logger) (*Manage
 	}
 	m := &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}, unread: map[Kind]bool{},
 		retrying: map[string]bool{}, late: map[string]time.Time{}, locks: map[string]chan struct{}{},
-		pause: 5 * time.Second, checkWait: 10 * time.Minute}
+		pause: 5 * time.Second, fetchRoom: 1 << 30, checkWait: 10 * time.Minute}
 	m.clearTmp()
 	if err := m.loadHistory(context.Background()); err != nil {
 		// Backups must go on even when the old history can't be read.
@@ -391,6 +393,8 @@ var errNowhere = errors.New("keep app backups on this server, in a storage locat
 
 // SetAppDestination saves where app backups go, keeping the policies.
 func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConfig, error) {
+	m.appsMu.Lock()
+	defer m.appsMu.Unlock()
 	c, err := m.AppConfig(ctx)
 	if err != nil {
 		return c, err
@@ -462,6 +466,12 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 	if err := m.checkTargets(ctx, p.Targets); err != nil {
 		return c, err
 	}
+	// Only now: asking a service's server what it has can take a while.
+	m.appsMu.Lock()
+	defer m.appsMu.Unlock()
+	if c, err = m.AppConfig(ctx); err != nil {
+		return c, err
+	}
 	if !c.Local && p.Targets != nil && len(p.Targets) == 0 {
 		return c, errNowhere
 	}
@@ -495,6 +505,8 @@ func (c *AppConfig) retire(p Policy) {
 // DropGone removes the policies of services that were deleted: their backups
 // would fail every night, and their storage locations count as used.
 func (m *Manager) DropGone(ctx context.Context) (AppConfig, error) {
+	m.appsMu.Lock()
+	defer m.appsMu.Unlock()
 	c, err := m.AppConfig(ctx)
 	if err != nil {
 		return c, err
@@ -837,7 +849,7 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 				case s.Desired == "stopped" || s.Spec == nil:
 					it.Error = "service is stopped or not deployed; not backed up"
 				case problem != nil:
-					it.Error = problem.Error() + "; not backed up"
+					it.Error = problem.Error() + "; nothing was saved" // unlike a stopped service, nobody meant this
 				case d == nil:
 					it.Error = "service is not deployed; not backed up"
 				}

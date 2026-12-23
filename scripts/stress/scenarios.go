@@ -506,7 +506,8 @@ func runLoop(l *lab, r *result) error {
 	// The product has no debug endpoint, but SIGQUIT makes any Go program
 	// list its goroutines as it ends: once after all this work, and once
 	// again after a fresh start.
-	time.Sleep(15 * time.Second) // connections of the readers close
+	l.HTTP.CloseIdleConnections() // the readers', which stay open otherwise
+	time.Sleep(15 * time.Second)
 	worked, err := l.goroutines()
 	if err != nil {
 		return err

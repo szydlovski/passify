@@ -38,6 +38,17 @@
 - A file that a place refuses no longer holds up the files after it.
 - Copies of a service with keep rules of its own keep them when the service or
   its backup job is removed.
+- An adopted database of a compose stack that can't be found fails the backup and
+  sends the alert, unless the stack is stopped.
+- A restore also checks files made by 1.6.4, and copies it has no room to keep:
+  those are downloaded twice.
+- After a storage location is pointed at another bucket, folder or server, only
+  the copies found there count. Copies of a disk that was away all count again
+  after the next restore drill.
+- `restore-data -force` replaces files only once the whole archive is checked. It
+  needs room for both.
+- Backup settings saved at the same time no longer overwrite each other.
+- Files removed while Passify backs itself up no longer fail that backup.
 - The assistants' backups tool no longer fails while a backup runs.
 
 **To do by hand:** if a service on another server uses an external volume, press

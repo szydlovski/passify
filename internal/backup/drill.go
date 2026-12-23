@@ -438,7 +438,7 @@ func (m *Manager) drillDB(ctx context.Context, it Item) (*spec.DB, error) {
 func (m *Manager) openFor(ctx context.Context, t drillTarget) (io.ReadCloser, Source, error) {
 	from := ""
 	if t.item.Local {
-		err := checkFile(filepath.Join(m.runDir(t.kind, t.run.ID), t.item.Name), t.item.SHA256)
+		err := m.checkFile(filepath.Join(m.runDir(t.kind, t.run.ID), t.item.Name), t.item.SHA256)
 		switch {
 		case err == nil:
 			from = fromLocal

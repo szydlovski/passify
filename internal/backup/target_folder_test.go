@@ -289,3 +289,15 @@ func TestFolderOnDeadShare(t *testing.T) {
 	tg.stall = 20 * time.Second
 	eventually(t, "the share to work again", func() bool { return tg.Put(ctx, testFile, src) == nil })
 }
+
+// A file that isn't as long as the server said is no copy.
+func TestFolderCopyWrongSize(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "copy")
+	_, err := putFile(helperRequest{Root: filepath.Dir(p), Source: "/proc/version"}, p, io.Discard) // says it is empty, and isn't
+	if err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("taken: %v", err)
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Error("the bad copy stays")
+	}
+}
