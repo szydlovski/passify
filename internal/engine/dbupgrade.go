@@ -35,6 +35,11 @@ import (
 // version serves, any failure starts the old container again. What is
 // going on is written down first, so a Passify that was killed on the way
 // puts things right when it is back.
+//
+// From the moment the new version may be on the network, apps may have
+// written to it. Its volume is never deleted from then on (going back keeps
+// it as a copy), and the old container isn't started before it is written
+// down that the way is back: the two sides never take turns.
 
 // LabelUpgrade marks the containers a database upgrade starts for itself.
 const LabelUpgrade = "dev.passify.upgrade"
@@ -45,12 +50,17 @@ type dbUpgrade struct {
 	Server    string `json:"server,omitempty"` // id
 	Old       string `json:"old"`              // the container that served before
 	Volume    string `json:"volume"`           // the new Docker volume
-	// Revision is the service's before the upgrade, NewRevision the one
-	// with the new version, once it is saved.
+	// Revision is the service's before the upgrade. NewRevision is the one
+	// with the new version: set once everything is copied and checked,
+	// just before it is deployed.
 	Revision    int `json:"revision"`
 	NewRevision int `json:"newRevision,omitempty"`
-	// Copied: the new volume holds everything, checked.
-	Copied bool `json:"copied,omitempty"`
+	// Back: the new version didn't make it; only going back is left.
+	Back bool `json:"back,omitempty"`
+	// Kept: no upgrade but a return to this old copy, which Volume is.
+	Kept string `json:"kept,omitempty"`
+	// Drop: volumes to delete with the service, which was purged.
+	Drop []string `json:"drop,omitempty"`
 }
 
 const upgradesKey = "engine.upgrades"
@@ -89,11 +99,20 @@ func (e *Engine) UnfinishedUpgrades(ctx context.Context) []string {
 
 // UpgradeUnreachable: the server an upgrade runs on doesn't answer now.
 func (e *Engine) UpgradeUnreachable(ctx context.Context, serviceID string) bool {
-	_, err := e.on(ctx, e.upgrades(ctx)[serviceID].Server)
-	return err != nil
+	srv := e.upgrades(ctx)[serviceID].Server
+	_, err := e.on(ctx, srv)
+	return err != nil && !e.serverGone(ctx, srv)
 }
 
+// otherDataKey marks deploys that change a database's data on purpose. The
+// caller puts the old container back when one fails.
 type otherDataKey struct{}
+
+// UpgradePending: an upgrade of the service is under way or interrupted.
+func (e *Engine) UpgradePending(ctx context.Context, serviceID string) bool {
+	_, ok := e.upgrades(ctx)[serviceID]
+	return ok
+}
 
 // ErrOtherVersion: a deploy would start a database on data of another
 // major version.
@@ -126,7 +145,7 @@ func OtherVersion(old, new *spec.Service) error {
 // upgradePending fails while an interrupted upgrade isn't put right: its
 // containers may still run on the database's volume.
 func (e *Engine) upgradePending(ctx context.Context, serviceID string) error {
-	if _, ok := e.upgrades(ctx)[serviceID]; ok && ctx.Value(otherDataKey{}) == nil {
+	if ctx.Value(otherDataKey{}) == nil && e.UpgradePending(ctx, serviceID) {
 		return errors.New("an upgrade of this database was interrupted and is being put right; try again in a moment")
 	}
 	return nil
@@ -152,7 +171,13 @@ func (x *Engine) sameData(ctx context.Context, s store.Service, sp *spec.Service
 	if err := OtherVersion(was, sp); err != nil {
 		return err
 	}
-	if was.Database.DataVolume() != sp.Database.DataVolume() {
+	i, j := was.DataVolume(), sp.DataVolume()
+	if i < 0 || j < 0 {
+		return nil
+	}
+	from, to := dockerVolume(s.ID, was.Volumes[i]), dockerVolume(s.ID, sp.Volumes[j])
+	old := slices.ContainsFunc(x.main.KeptCopies(ctx, s.ID), func(k Kept) bool { return slices.Contains(k.Volumes, to) })
+	if from != to && (old || was.Database.Volume != "" || sp.Database.Volume != "") {
 		return errors.New("these settings are from before the database was upgraded and name its old data; go back to the old version under Databases instead")
 	}
 	return nil
@@ -212,6 +237,10 @@ func (e *Engine) CheckUpgrade(ctx context.Context, s store.Service, version, ima
 	case spec.CompareSeries(from, to) > 0:
 		return nil, fmt.Errorf("%s is older than %s: a database can only go up", to, from)
 	}
+	if v := (&spec.DB{Engine: d.Engine, Version: version}).Series(); image != "" && v != next.Database.Series() {
+		// The folder the data goes to follows from the version.
+		return nil, fmt.Errorf("the image %s is version %s, not %s: give both the same", image, next.Database.Series(), version)
+	}
 	i := sp.DataVolume()
 	if i < 0 {
 		return nil, errors.New("can't tell which of its volumes holds the data")
@@ -250,6 +279,9 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 	old := e.Live(s.ID)
 	if old == "" {
 		return errNoLive
+	}
+	if err := e.upgradePending(ctx, s.ID); err != nil {
+		return err
 	}
 	was, err := e.resolved(ctx, s.EnvID, s.Spec)
 	if err != nil {
@@ -294,15 +326,7 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 		if err == nil {
 			return
 		}
-		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		if now, serr := e.st.Service(bg, s.ID); serr == nil && u.NewRevision > 0 && now.DeployedRevision >= u.NewRevision {
-			_ = x.finishUpgrade(bg, u) // it serves: never go back
-			return
-		}
-		if uerr := x.undoUpgrade(bg, rep, u, stopped); uerr != nil {
-			rep.Logf("could not put the old version back yet (%v); Passify tries again when the server answers", uerr)
-		}
+		x.afterFailure(ctx, rep, u, stopped)
 	}()
 	if err := x.checkSpace(ctx, rep, old, u.Volume, will); err != nil {
 		return err
@@ -312,6 +336,12 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 		return fmt.Errorf("start %s: %w", to.Image(), err)
 	}
 	src, dst := dbEnd{x, old, from}, dbEnd{x, fresh, to}
+	if err := dataInVolume(ctx, src, was); err != nil {
+		return err
+	}
+	if err := dataInVolume(ctx, dst, will); err != nil {
+		return err
+	}
 	if err := missingInTarget(ctx, rep, src, dst); err != nil {
 		return err
 	}
@@ -350,10 +380,6 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 			return err
 		}
 	}
-	u.Copied = true
-	if err := e.saveUpgrade(ctx, u); err != nil {
-		return err
-	}
 	saved, err := e.st.UpdateSpec(ctx, s.ID, s.Revision, actor, next)
 	if err != nil {
 		return err
@@ -375,6 +401,45 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 	rep.Step("Finish")
 	if err := refreshStatistics(bg, dbEnd{x, e.Live(s.ID), to}); err != nil {
 		rep.Logf("could not update the statistics, queries may be slow for a while: %v", err)
+	}
+	return nil
+}
+
+// afterFailure ends an upgrade, or a return to an old copy, that didn't
+// get through: closed when the new side serves after all, undone otherwise.
+func (x *Engine) afterFailure(ctx context.Context, rep *ops.Reporter, u dbUpgrade, start bool) {
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	if now, err := x.st.Service(bg, u.ServiceID); err == nil && u.NewRevision > 0 && now.DeployedRevision >= u.NewRevision {
+		if err := x.finishUpgrade(bg, u); err != nil {
+			x.log.Warn("database upgrade: keep the old volume", "service", u.ServiceID, "err", err)
+		}
+		return
+	}
+	if err := x.undoUpgrade(bg, rep, u, start); err != nil {
+		rep.Logf("could not put the old version back yet (%v); Passify tries again", err)
+	}
+}
+
+// dataInVolume makes sure a server keeps its data in the service's data
+// volume: a copy that went elsewhere would be gone with the container.
+func dataInVolume(ctx context.Context, s dbEnd, sp *spec.Service) error {
+	var ls []string
+	var err error
+	if s.d.Engine == spec.EnginePostgres {
+		ls, err = s.lines(ctx, pgEnv(s.d, "template1"), "SHOW data_directory;", pgQuery)
+	} else {
+		ls, err = s.lines(ctx, mysqlEnv(s.d), "SELECT @@datadir;", mysqlQuery)
+	}
+	if err != nil {
+		return err
+	}
+	dir, want := "", sp.Volumes[sp.DataVolume()].Target
+	if len(ls) > 0 {
+		dir = strings.TrimSuffix(ls[0], "/")
+	}
+	if dir != want && !strings.HasPrefix(dir, strings.TrimSuffix(want, "/")+"/") {
+		return fmt.Errorf("%s keeps its data in %s, but the volume is at %s", s.d.Image(), dir, want)
 	}
 	return nil
 }
@@ -403,7 +468,8 @@ func (x *Engine) checkSpace(ctx context.Context, rep *ops.Reporter, ctr, vol str
 	}
 	free, _ := strconv.ParseInt(f[3], 10, 64)
 	free <<= 10
-	need := size + size/5 + 200<<20
+	// The write-ahead log of the restore comes on top.
+	need := size + size/5 + min(size, 1<<30) + 200<<20
 	rep.Logf("the data takes %s; %s of disk space are free", humanBytes(size), humanBytes(free))
 	if free < need {
 		return fmt.Errorf("not enough disk space: the copy needs about %s, %s are free", humanBytes(need), humanBytes(free))
@@ -448,6 +514,17 @@ func (x *Engine) startAlone(ctx context.Context, s store.Service, sp *spec.Servi
 		}
 		if cfg.Cmd[0] == "postgres" {
 			cfg.Cmd = append(slices.Clone(cfg.Cmd), "-c", "default_transaction_read_only=on")
+		}
+	}
+	if e := sp.Database.Engine; e == spec.EngineMySQL || e == spec.EngineMariaDB {
+		// Its scheduled jobs would change the data while it is copied; the
+		// binary log would double what a restore writes.
+		args := []string{"--event-scheduler=OFF"}
+		if !readOnly {
+			args = append(args, "--skip-log-bin")
+		}
+		if len(cfg.Cmd) == 0 || strings.HasPrefix(cfg.Cmd[0], "-") || cfg.Cmd[0] == "mysqld" || cfg.Cmd[0] == "mariadbd" {
+			cfg.Cmd = append(slices.Clone(cfg.Cmd), args...)
 		}
 	}
 	hc.NetworkMode = "none"
@@ -537,10 +614,23 @@ func (x *Engine) removeUpgradeContainers(ctx context.Context, serviceID string) 
 func (x *Engine) undoUpgrade(ctx context.Context, rep *ops.Reporter, u dbUpgrade, start bool) error {
 	e := x.main
 	rep.Logf("going back to the old version")
+	if u.NewRevision > 0 && !u.Back {
+		u.Back = true
+		if err := e.saveUpgrade(ctx, u); err != nil {
+			return err
+		}
+	}
 	if err := x.removeUpgradeContainers(ctx, u.ServiceID); err != nil {
 		return err
 	}
-	// The settings first: nothing may start the new version again.
+	if u.NewRevision == 0 && u.Kept == "" {
+		// Nothing ever used it. It may be what fills the disk, so it goes
+		// before anything else is started or saved.
+		if _, err := x.docker.VolumeRemove(ctx, u.Volume, client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			rep.Logf("could not delete the unfinished copy %s: %v", u.Volume, err)
+		}
+	}
+	// The settings next: nothing may start the new version again.
 	s, err := e.st.Service(ctx, u.ServiceID)
 	if err != nil {
 		return err
@@ -552,20 +642,30 @@ func (x *Engine) undoUpgrade(ctx context.Context, rep *ops.Reporter, u dbUpgrade
 	if s.Spec.Database.DataVolume() != was.Database.DataVolume() {
 		back := cloneSpec(s.Spec)
 		setVersion(back, was)
-		if s, err = e.st.UpdateSpec(ctx, s.ID, s.Revision, "Passify (upgrade undone)", back); err != nil {
+		if s, err = e.st.UpdateSpec(ctx, s.ID, s.Revision, "Passify (undone)", back); err != nil {
 			return err
 		}
-		if spec.Diff(was, back).Effect == "none" { // else other changes wait for a deploy
-			if err := e.st.MarkDeployed(ctx, s.ID, s.Revision, s.LiveImage); err != nil {
-				return err
-			}
+	}
+	if s.Revision != s.DeployedRevision && spec.Diff(was, s.Spec).Effect == "none" { // else other changes wait for a deploy
+		if err := e.st.MarkDeployed(ctx, s.ID, s.Revision, s.LiveImage); err != nil {
+			return err
 		}
 	}
-	// A new version that was being deployed when Passify stopped.
+	// A new version that was being deployed.
 	if err := x.removeOthers(ctx, rep, u.ServiceID, u.Old, 60); err != nil {
 		return err
 	}
-	if start {
+	if u.NewRevision > 0 && u.Kept == "" {
+		// Apps may have reached it for a moment.
+		tried, err := e.st.Spec(ctx, u.ServiceID, u.NewRevision)
+		if err != nil {
+			return err
+		}
+		if err := e.keepVersion(ctx, s, tried, x.server, u.NewRevision, " (unfinished upgrade)"); err != nil {
+			return err
+		}
+	}
+	if start && u.Old != "" {
 		if _, err := x.docker.ContainerStart(ctx, u.Old, client.ContainerStartOptions{}); err != nil {
 			return fmt.Errorf("start %s: %w", u.Old, err)
 		}
@@ -575,13 +675,11 @@ func (x *Engine) undoUpgrade(ctx context.Context, rep *ops.Reporter, u dbUpgrade
 		rep.Logf("the old version is running again")
 	}
 	x.setLive(u.ServiceID, u.Old)
-	if _, err := x.docker.VolumeRemove(ctx, u.Volume, client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
-		rep.Logf("could not delete the unfinished copy %s: %v", u.Volume, err)
-	}
 	return e.forgetUpgrade(ctx, u.ServiceID)
 }
 
-// finishUpgrade keeps the old volume for a while and closes the books.
+// finishUpgrade keeps the data the service left for a while and closes the
+// books.
 func (x *Engine) finishUpgrade(ctx context.Context, u dbUpgrade) error {
 	e := x.main
 	was, err := e.st.Spec(ctx, u.ServiceID, u.Revision)
@@ -592,65 +690,103 @@ func (x *Engine) finishUpgrade(ctx context.Context, u dbUpgrade) error {
 	if err != nil {
 		return err
 	}
-	if err := e.keepVersion(ctx, s, was, x.server, u.Revision); err != nil {
+	if err := e.keepVersion(ctx, s, was, x.server, u.Revision, ""); err != nil {
 		return err
+	}
+	if u.Kept != "" {
+		if err := e.forgetKept(ctx, u.Kept); err != nil {
+			return err
+		}
 	}
 	return e.forgetUpgrade(ctx, u.ServiceID)
 }
 
-// keepVersion writes down the data of the version a database left.
-func (e *Engine) keepVersion(ctx context.Context, s store.Service, was *spec.Service, server string, rev int) error {
+// keepVersion writes down the data of a version a database left.
+func (e *Engine) keepVersion(ctx context.Context, s store.Service, was *spec.Service, server string, rev int, note string) error {
 	v := was.Volumes[was.DataVolume()]
 	return e.keep(ctx, Kept{ServiceID: s.ID, Service: s.Project + "." + s.Environment + "." + s.Name, Kind: "upgrade",
-		Label: was.Database.EngineName() + " " + was.Database.Version, Server: server, Volumes: []string{dockerVolume(s.ID, v)},
+		Label: was.Database.EngineName() + " " + was.Database.Version + note, Server: server, Volumes: []string{dockerVolume(s.ID, v)},
 		External: v.External != "", Revision: rev})
 }
 
-// ResumeUpgrade puts an interrupted upgrade right: finished when the new
-// version had started or everything was copied, undone otherwise.
+// ResumeUpgrade puts an interrupted upgrade right: finished when everything
+// was copied, undone otherwise.
 func (e *Engine) ResumeUpgrade(ctx context.Context, rep *ops.Reporter, serviceID string) error {
 	e = e.main
 	u, ok := e.upgrades(ctx)[serviceID]
 	if !ok {
 		return nil
 	}
+	x, err := e.on(ctx, u.Server)
+	if err != nil {
+		if e.serverGone(ctx, u.Server) {
+			return e.forgetUpgrade(ctx, serviceID)
+		}
+		return err
+	}
 	s, err := e.st.Service(ctx, serviceID)
 	if errors.Is(err, store.ErrNotFound) {
-		return e.forgetUpgrade(ctx, serviceID)
+		return x.abandonUpgrade(ctx, serviceID)
 	} else if err != nil {
 		return err
 	}
-	x, err := e.on(ctx, u.Server)
-	if err != nil {
-		return err
-	}
 	rep.Logf("Passify stopped in the middle of upgrading this database")
-	if u.NewRevision > 0 && s.DeployedRevision >= u.NewRevision {
+	switch {
+	case u.Back || u.NewRevision == 0:
+	case s.DeployedRevision >= u.NewRevision:
 		rep.Logf("the new version had started already")
 		return x.finishUpgrade(ctx, u)
-	}
-	if u.Copied && u.NewRevision > 0 && s.Revision == u.NewRevision {
+	default:
 		// The new version may have served for a moment before Passify
-		// stopped: what it took in would be lost by going back.
+		// stopped, and the old one hasn't since: on with the new one.
 		rep.Logf("everything was copied: starting the new version")
-		if err := x.removeUpgradeContainers(ctx, s.ID); err != nil {
-			return err
-		}
-		if err := x.removeOthers(ctx, rep, s.ID, u.Old, 60); err != nil {
-			return err
-		}
-		x.setLive(s.ID, u.Old)
-		err := e.Deploy(context.WithValue(ctx, otherDataKey{}, true), rep, s, s.Spec, s.Revision)
+		err := x.redeployUpgrade(ctx, rep, s, u)
 		if err == nil {
-			return x.finishUpgrade(ctx, u)
+			return x.finishUpgrade(context.WithoutCancel(ctx), u)
 		}
 		rep.Logf("the new version didn't start: %v", err)
 	}
-	return x.undoUpgrade(ctx, rep, u, true)
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	return x.undoUpgrade(bg, rep, u, true)
+}
+
+func (x *Engine) redeployUpgrade(ctx context.Context, rep *ops.Reporter, s store.Service, u dbUpgrade) error {
+	next, err := x.st.Spec(ctx, s.ID, u.NewRevision)
+	if err != nil {
+		return err
+	}
+	if err := x.removeUpgradeContainers(ctx, s.ID); err != nil {
+		return err
+	}
+	if err := x.removeOthers(ctx, rep, s.ID, u.Old, 60); err != nil {
+		return err
+	}
+	x.setLive(s.ID, u.Old)
+	return x.main.Deploy(context.WithValue(ctx, otherDataKey{}, true), rep, s, next, u.NewRevision)
+}
+
+// purgeUpgrade notes the volumes of an unfinished upgrade for deletion with
+// the service.
+func (e *Engine) purgeUpgrade(ctx context.Context, s store.Service) error {
+	u, ok := e.upgrades(ctx)[s.ID]
+	if !ok {
+		return nil
+	}
+	for _, rev := range []int{u.Revision, u.NewRevision} {
+		sp, err := e.st.Spec(ctx, s.ID, rev)
+		if err != nil {
+			continue
+		}
+		if i := sp.DataVolume(); i >= 0 && sp.Volumes[i].Name != "" {
+			u.Drop = append(u.Drop, dockerVolume(s.ID, sp.Volumes[i]))
+		}
+	}
+	return e.saveUpgrade(ctx, u)
 }
 
 // abandonUpgrade removes what an unfinished upgrade left, when the service
-// is deleted.
+// is deleted and its containers are gone.
 func (x *Engine) abandonUpgrade(ctx context.Context, serviceID string) error {
 	u, ok := x.upgrades(ctx)[serviceID]
 	if !ok {
@@ -659,16 +795,26 @@ func (x *Engine) abandonUpgrade(ctx context.Context, serviceID string) error {
 	if err := x.removeUpgradeContainers(ctx, serviceID); err != nil {
 		return err
 	}
-	if !u.Copied {
-		_, _ = x.docker.VolumeRemove(ctx, u.Volume, client.VolumeRemoveOptions{})
+	drop := u.Drop
+	if u.NewRevision == 0 && u.Kept == "" {
+		drop = append(drop, u.Volume)
+	}
+	for _, v := range drop {
+		if _, err := x.docker.VolumeRemove(ctx, v, client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("volume %s: %w", v, err)
+		}
 	}
 	return x.forgetUpgrade(ctx, serviceID)
 }
 
 // SwitchBack runs a database on an old copy of its data again. The data it
-// leaves is kept in turn.
-func (e *Engine) SwitchBack(ctx context.Context, rep *ops.Reporter, s store.Service, k Kept, actor string) error {
+// leaves is kept in turn. It is written down like an upgrade, so one that
+// was interrupted is put right the same way.
+func (e *Engine) SwitchBack(ctx context.Context, rep *ops.Reporter, s store.Service, k Kept, actor string) (err error) {
 	e = e.main
+	if err := e.upgradePending(ctx, s.ID); err != nil {
+		return err
+	}
 	if s.Revision != s.DeployedRevision {
 		return errors.New("it has changes that aren't deployed yet: deploy or undo them first")
 	}
@@ -689,26 +835,32 @@ func (e *Engine) SwitchBack(ctx context.Context, rep *ops.Reporter, s store.Serv
 			return fmt.Errorf("the old data: %w", err)
 		}
 	}
-	left := s.Spec
-	next := cloneSpec(left)
+	u := dbUpgrade{ServiceID: s.ID, Server: x.server, Old: e.Live(s.ID), Volume: k.Volumes[0], Revision: s.DeployedRevision, Kept: k.ID}
+	if err := e.saveUpgrade(ctx, u); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			x.afterFailure(ctx, rep, u, true)
+		}
+	}()
+	next := cloneSpec(s.Spec)
 	setVersion(next, was)
 	saved, err := e.st.UpdateSpec(ctx, s.ID, s.Revision, actor, next)
 	if err != nil {
 		return err
 	}
+	u.NewRevision = saved.Revision
+	if err := e.saveUpgrade(ctx, u); err != nil {
+		return err
+	}
 	if err := e.Deploy(context.WithValue(ctx, otherDataKey{}, true), rep, saved, next, saved.Revision); err != nil {
-		bg := context.WithoutCancel(ctx)
-		back := cloneSpec(next)
-		setVersion(back, left)
-		if v, uerr := e.st.UpdateSpec(bg, s.ID, saved.Revision, "Passify (undone)", back); uerr == nil {
-			_ = e.st.MarkDeployed(bg, s.ID, v.Revision, s.LiveImage)
-		}
 		return err
 	}
-	if err := e.keepVersion(ctx, s, left, x.server, s.DeployedRevision); err != nil {
-		return err
+	if err := x.finishUpgrade(context.WithoutCancel(ctx), u); err != nil {
+		e.log.Warn("back to an old copy: keep the data it left", "service", s.ID, "err", err)
 	}
-	return e.forgetKept(ctx, k.ID)
+	return nil
 }
 
 // refreshStatistics lets the query planner know the copied data.

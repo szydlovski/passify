@@ -331,6 +331,15 @@ func copyPG(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 			to, pgEnv(to.d, "template1"), `exec pg_restore -U "$PFY_U" -d "$PFY_D" --create --exit-on-error --no-password`, &limitedBuffer{b: &out, max: 1 << 16}); err != nil {
 			return fmt.Errorf("copy database %s: %w", db, err)
 		}
+		// Up to Postgres 14 everyone may create tables in the schema public;
+		// a dump doesn't mention it, and newer servers don't allow it.
+		open, err := from.lines(ctx, pgEnv(from.d, db), `SELECT 1 FROM pg_namespace WHERE nspname = 'public' AND has_schema_privilege('public', oid, 'CREATE');`, pgQuery)
+		if err == nil && len(open) > 0 {
+			_, err = to.lines(ctx, pgEnv(to.d, db), `GRANT CREATE ON SCHEMA public TO PUBLIC;`, pgQuery)
+		}
+		if err != nil {
+			return fmt.Errorf("rights in database %s: %w", db, err)
+		}
 		rep.Logf("copied database %s", db)
 	}
 	return nil
@@ -345,16 +354,17 @@ CREATE TEMP VIEW own AS
   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
     AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
 SELECT 'extension ' || extname || E'\tyes' FROM pg_extension;
-SELECT CASE relkind WHEN 'p' THEN 'partitioned tables' WHEN 'v' THEN 'views' WHEN 'i' THEN 'indexes' WHEN 'I' THEN 'partitioned indexes'
+SELECT CASE relkind WHEN 'p' THEN 'partitioned tables' WHEN 'v' THEN 'views' WHEN 'm' THEN 'materialized views' WHEN 'i' THEN 'indexes' WHEN 'I' THEN 'partitioned indexes'
          WHEN 'S' THEN 'sequences' WHEN 'c' THEN 'types' WHEN 'f' THEN 'foreign tables' ELSE 'relations ' || relkind::text END || E'\t' || count(*)
-  FROM own WHERE relkind NOT IN ('r', 'm', 't') GROUP BY relkind;
+  FROM own LEFT JOIN pg_index i ON i.indexrelid = own.oid WHERE relkind NOT IN ('r', 't') AND i.indisvalid IS NOT false GROUP BY relkind;
 SELECT E'functions\t' || count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
     AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e');
 SELECT E'triggers\t' || count(*) FROM pg_trigger t JOIN own ON own.oid = t.tgrelid WHERE NOT t.tgisinternal;
+SELECT E'anyone may create in public\t' || has_schema_privilege('public', oid, 'CREATE') FROM pg_namespace WHERE nspname = 'public';
 SELECT E'large objects\t' || count(*) FROM pg_largeobject_metadata;
 SELECT format('SELECT %L || count(*) FROM %I.%I', 'table ' || nspname || '.' || relname || E'\t', nspname, relname)
-  FROM own WHERE relkind IN ('r', 'm') \gexec
+  FROM own WHERE relkind = 'r' \gexec
 SELECT format('SELECT %L || last_value || '' '' || is_called FROM %I.%I', 'sequence ' || nspname || '.' || relname || E'\t', nspname, relname)
   FROM own WHERE relkind = 'S' \gexec
 `
@@ -413,7 +423,7 @@ func mysqlDatabases(ctx context.Context, s dbEnd) ([]string, error) {
 // how they log in. Those the image brings are left out.
 func mysqlAccounts(ctx context.Context, s dbEnd) (accounts, plugins []string, err error) {
 	ls, err := s.lines(ctx, mysqlEnv(s.d), `SELECT CONCAT(QUOTE(User), '@', QUOTE(Host), '\t', plugin) FROM mysql.user
-WHERE User NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sys', 'healthcheck', 'root', '');`, mysqlQuery)
+WHERE Host <> '' AND User NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sys', 'healthcheck', 'root', '');`, mysqlQuery)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -422,6 +432,60 @@ WHERE User NOT IN ('mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sy
 		accounts, plugins = append(accounts, a), append(plugins, p)
 	}
 	return accounts, plugins, nil
+}
+
+// defaultRole is the part of CREATE USER that needs the roles to be granted
+// already.
+var defaultRole = regexp.MustCompile("(?i) DEFAULT ROLE ((?:`(?:[^`]|``)*`@`(?:[^`]|``)*`,?)+)")
+
+// mariaRoles are MariaDB's roles, which aren't accounts there.
+func mariaRoles(ctx context.Context, s dbEnd) ([]string, error) {
+	if s.d.Engine != spec.EngineMariaDB {
+		return nil, nil
+	}
+	return s.lines(ctx, mysqlEnv(s.d), `SELECT User FROM mysql.user WHERE is_role = 'Y' AND User <> 'PUBLIC' ORDER BY 1;`, mysqlQuery)
+}
+
+// dynamicPrivileges are the privileges a MySQL server knows by a name that
+// plugins and releases add and remove.
+func dynamicPrivileges(ctx context.Context, s dbEnd) (map[string]bool, error) {
+	if s.d.Engine != spec.EngineMySQL {
+		return nil, nil
+	}
+	ls, err := s.lines(ctx, mysqlEnv(s.d), "SHOW PRIVILEGES;", mysqlQuery)
+	out := map[string]bool{}
+	for _, l := range ls {
+		name, _, _ := strings.Cut(l, "\t")
+		out[strings.ToUpper(name)] = true
+	}
+	return out, err
+}
+
+var (
+	dynamicPrivilege = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)+$`)
+	globalGrant      = regexp.MustCompile(`^GRANT ([A-Z_, ]+) ON \*\.\* TO (.*)$`)
+)
+
+// knownGrant leaves out of a GRANT what the new version has no name for
+// any more, "" when nothing is left.
+func knownGrant(l string, have map[string]bool) string {
+	m := globalGrant.FindStringSubmatch(l)
+	if m == nil || have == nil {
+		return l
+	}
+	var ps []string
+	for _, p := range strings.Split(m[1], ",") {
+		p = strings.TrimSpace(p)
+		if p == "SET_USER_ID" && !have[p] { // 8.4 split it in two
+			ps = append(ps, "SET_ANY_DEFINER", "ALLOW_NONEXISTENT_DEFINER")
+		} else if !dynamicPrivilege.MatchString(p) || have[p] {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 {
+		return ""
+	}
+	return "GRANT " + strings.Join(ps, ", ") + " ON *.* TO " + m[2]
 }
 
 func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
@@ -433,13 +497,21 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	if err != nil {
 		return err
 	}
+	roles, err := mariaRoles(ctx, from)
+	if err != nil {
+		return err
+	}
+	have, err := dynamicPrivileges(ctx, to)
+	if err != nil {
+		return err
+	}
 	// Accounts come first (views and routines name their owner), what
 	// they may do last. A server only shows password hashes it can print.
 	hex := ""
 	if from.d.Engine == spec.EngineMySQL {
 		hex = "/*!80017 SET SESSION print_identified_with_as_hex = ON */;\n"
 	}
-	var make, grants strings.Builder
+	var make, grants, defaults strings.Builder
 	extra, _, err := mysqlAccounts(ctx, to) // made when the new server started
 	if err != nil {
 		return err
@@ -447,24 +519,49 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	for _, a := range extra {
 		make.WriteString("DROP USER IF EXISTS " + a + ";\n")
 	}
+	rights := func(a string) error {
+		ls, err := from.lines(ctx, mysqlEnv(from.d), "SHOW GRANTS FOR "+a+";", mysqlQuery)
+		if err != nil {
+			return fmt.Errorf("read the rights of %s: %w", a, err)
+		}
+		for _, l := range ls {
+			if strings.HasPrefix(l, "SET DEFAULT ROLE") {
+				defaults.WriteString(l + ";\n")
+			} else if l = knownGrant(l, have); l != "" {
+				grants.WriteString(l + ";\n")
+			}
+		}
+		return nil
+	}
+	for _, r := range roles {
+		make.WriteString("CREATE ROLE " + backquoted(r) + ";\n")
+		if err := rights(backquoted(r)); err != nil {
+			return err
+		}
+	}
 	for _, a := range accounts {
 		ls, err := from.lines(ctx, mysqlEnv(from.d), hex+"SHOW CREATE USER "+a+";", mysqlQuery)
 		if err != nil {
 			return fmt.Errorf("read account %s: %w", a, err)
 		}
-		make.WriteString("DROP USER IF EXISTS " + a + ";\n" + strings.Join(ls, "\n") + ";\n")
-		if ls, err = from.lines(ctx, mysqlEnv(from.d), "SHOW GRANTS FOR "+a+";", mysqlQuery); err != nil {
-			return fmt.Errorf("read the rights of %s: %w", a, err)
+		create := strings.Join(ls, "\n")
+		if m := defaultRole.FindStringSubmatch(create); m != nil {
+			create = strings.Replace(create, m[0], "", 1)
+			defaults.WriteString("ALTER USER " + a + m[0] + ";\n")
 		}
-		for _, l := range ls {
-			grants.WriteString(l + ";\n")
+		make.WriteString("DROP USER IF EXISTS " + a + ";\n" + create + ";\n")
+		if err := rights(a); err != nil {
+			return err
 		}
 	}
 	if make.Len() > 0 {
 		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(make.String()), io.Discard, "exec "+mysqlClient); err != nil {
-			return fmt.Errorf("copy the accounts: %w", err)
+			// The rest of a syntax error quotes the statement, with its
+			// password hash.
+			msg, _, _ := strings.Cut(err.Error(), " near ")
+			return fmt.Errorf("copy the accounts: %s", msg)
 		}
-		rep.Logf("copied %d account(s)", len(accounts))
+		rep.Logf("copied %d account(s)", len(accounts)+len(roles))
 	}
 	// Databases the new server made when it started, and only those.
 	made, err := mysqlDatabases(ctx, to)
@@ -476,24 +573,43 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 			return fmt.Errorf("prepare %s: %w", db, err)
 		}
 	}
-	const dump = `set -- --databases "$PFY_D"
-bin="$(command -v mariadb-dump || command -v mysqldump)"
+	// All in one go: the views come after every table, so they may read
+	// other databases. One name per line in PFY_DBS.
+	const dump = `bin="$(command -v mariadb-dump || command -v mysqldump)"
+IFS='
+'
+set -f
+set -- $PFY_DBS
+set -- --databases "$@"
 "$bin" --help 2>/dev/null | grep -q -- --set-gtid-purged && set -- --set-gtid-purged=OFF "$@"
+[ -n "$PFY_HISTORY" ] && set -- --dump-history "$@"
 exec "$bin" -uroot -h 127.0.0.1 --default-character-set=utf8mb4 --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces "$@"`
-	for _, db := range dbs {
-		env := mysqlEnv(from.d)
-		env["PFY_D"] = db
-		if err := pipe(ctx, from, env, dump, to, mysqlEnv(to.d), "exec "+mysqlClient, io.Discard); err != nil {
-			return fmt.Errorf("copy database %s: %w", db, err)
+	if len(dbs) > 0 {
+		versioned, err := versionedTables(ctx, from)
+		if err != nil {
+			return err
 		}
-		rep.Logf("copied database %s", db)
+		env := mysqlEnv(from.d)
+		env["PFY_DBS"] = strings.Join(dbs, "\n")
+		if len(versioned) > 0 {
+			env["PFY_HISTORY"] = "1"
+		}
+		if err := pipe(ctx, from, env, dump, to, mysqlEnv(to.d), "exec "+mysqlClient, io.Discard); err != nil {
+			return fmt.Errorf("copy the databases: %w", err)
+		}
+		rep.Logf("copied %s", strings.Join(dbs, ", "))
 	}
-	if grants.Len() > 0 {
-		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(grants.String()+"FLUSH PRIVILEGES;\n"), io.Discard, "exec "+mysqlClient); err != nil {
+	if grants.Len()+defaults.Len() > 0 {
+		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(grants.String()+"FLUSH PRIVILEGES;\n"+defaults.String()), io.Discard, "exec "+mysqlClient); err != nil {
 			return fmt.Errorf("copy the accounts' rights: %w", err)
 		}
 	}
 	return nil
+}
+
+// versionedTables are MariaDB's tables that keep the history of their rows.
+func versionedTables(ctx context.Context, s dbEnd) ([]string, error) {
+	return s.lines(ctx, mysqlEnv(s.d), `SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_TYPE = 'SYSTEM VERSIONED' ORDER BY 1;`, mysqlQuery)
 }
 
 func backquoted(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
@@ -506,6 +622,13 @@ func mysqlInventory(ctx context.Context, s dbEnd) (dbInventory, error) {
 	}
 	for _, a := range accounts {
 		inv["\taccount "+a] = "yes"
+	}
+	roles, err := mariaRoles(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range roles {
+		inv["\trole "+r] = "yes"
 	}
 	dbs, err := mysqlDatabases(ctx, s)
 	if err != nil {
@@ -521,14 +644,19 @@ SELECT CONCAT('index columns\t', COUNT(*)) FROM information_schema.STATISTICS WH
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", db, err)
 		}
-		tables, err := s.lines(ctx, mysqlEnv(s.d), `SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = `+lit+` AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1;`, mysqlQuery)
+		tables, err := s.lines(ctx, mysqlEnv(s.d), `SELECT CONCAT(IF(TABLE_TYPE = 'SYSTEM VERSIONED', 'h', '-'), TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = `+lit+` AND TABLE_TYPE <> 'VIEW' ORDER BY 1;`, mysqlQuery)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", db, err)
 		}
 		if len(tables) > 0 {
 			var q strings.Builder
 			for _, t := range tables {
-				fmt.Fprintf(&q, "SELECT CONCAT(%s, COUNT(*)) FROM %s.%s;\n", sqlString("table "+t+"\t"), backquoted(db), backquoted(t))
+				all := ""
+				if t[0] == 'h' {
+					all = " FOR SYSTEM_TIME ALL"
+				}
+				t = t[1:]
+				fmt.Fprintf(&q, "SELECT CONCAT(%s, COUNT(*)) FROM %s.%s%s;\n", sqlString("table "+t+"\t"), backquoted(db), backquoted(t), all)
 			}
 			counts, err := s.lines(ctx, mysqlEnv(s.d), q.String(), mysqlQuery)
 			if err != nil {
@@ -562,6 +690,13 @@ func pgMissing(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	}
 	if len(spaces) > 0 {
 		return fmt.Errorf("it keeps data outside its own folder (tablespace %s), which can't be copied", strings.Join(spaces, ", "))
+	}
+	closed, err := from.lines(ctx, pgEnv(from.d, "template1"), `SELECT datname FROM pg_database WHERE (NOT datallowconn OR datistemplate) AND datname NOT IN ('template0', 'template1');`, pgQuery)
+	if err != nil {
+		return err
+	}
+	if len(closed) > 0 {
+		return fmt.Errorf("template databases and those that take no connections can't be copied; drop or open them first: %s", strings.Join(closed, ", "))
 	}
 	slots, err := from.lines(ctx, pgEnv(from.d, "template1"), `SELECT slot_name FROM pg_replication_slots;`, pgQuery)
 	if err != nil {
@@ -608,6 +743,15 @@ func mysqlMissing(ctx context.Context, from, to dbEnd) error {
 	ls, err := to.lines(ctx, mysqlEnv(to.d), `SELECT PLUGIN_NAME FROM information_schema.PLUGINS WHERE PLUGIN_STATUS = 'ACTIVE' AND PLUGIN_TYPE = 'AUTHENTICATION';`, mysqlQuery)
 	if err != nil {
 		return err
+	}
+	versioned, err := versionedTables(ctx, from)
+	if err != nil {
+		return err
+	}
+	if len(versioned) > 0 {
+		if err := from.exec(ctx, nil, nil, io.Discard, `"$(command -v mariadb-dump || command -v mysqldump)" --help | grep -q -- --dump-history`); err != nil {
+			return fmt.Errorf("the history of these tables can't be copied by this version; upgrade within %s to a newer release first: %s", from.d.Image(), strings.Join(versioned, ", "))
+		}
 	}
 	var bad []string
 	for i, a := range accounts {

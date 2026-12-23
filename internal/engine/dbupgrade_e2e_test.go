@@ -205,7 +205,13 @@ CREATE FUNCTION shout(t text) RETURNS text LANGUAGE sql AS 'SELECT upper(t)';
 CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
 CREATE TRIGGER touched BEFORE UPDATE ON people FOR EACH ROW EXECUTE FUNCTION touch();
 ALTER TABLE people OWNER TO reporter; GRANT SELECT ON people TO crm;
+CREATE MATERIALIZED VIEW stale AS SELECT id FROM people WHERE id < 100;
+INSERT INTO people (id, name) VALUES (0, 'zero'); DELETE FROM people WHERE id = 1;
+CREATE MATERIALIZED VIEW empty AS SELECT id FROM people WITH NO DATA;
 SELECT lo_from_bytea(0, 'a large object');`)
+	// An index that failed halfway: a dump leaves it out.
+	_ = exec.Command("docker", "exec", b.e.Live(s.ID), "psql", "-U", d.User, "-d", d.Database, "-c",
+		"CREATE UNIQUE INDEX CONCURRENTLY broken ON people ((id / 2))").Run()
 	b.sql(s, "crm", "crm-pw", "crm", `CREATE TABLE deals (v numeric); INSERT INTO deals VALUES (12.5), (7)`)
 }
 
@@ -280,6 +286,23 @@ func TestE2EUpgradePostgres(t *testing.T) {
 	b.checkPG(s, "16")
 	b.clean(s, 1)
 
+	// Cancelled when the new version is just starting: it may have taken
+	// something in, so its data is kept and the old version is back.
+	if op, err = b.runner.Start(ctx, ops.Request{ServiceID: s.ID, Kind: "test"}, b.upgrade(s, "17-alpine", "")); err != nil {
+		t.Fatal(err)
+	}
+	b.untilSwitching(s)
+	b.runner.Cancel(op.ID)
+	b.runner.Wait()
+	s = b.service(s.ID)
+	b.checkPG(s, "16")
+	b.clean(s, 2)
+	if kept := b.e.KeptCopies(ctx, s.ID); len(kept) != 1 || kept[0].Label != "Postgres 17-alpine (unfinished upgrade)" {
+		t.Fatalf("kept %+v", kept)
+	} else if err := b.e.DropKept(ctx, s.ID, kept[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
 	b.must(s.ID, b.upgrade(s, "17-alpine", ""))
 	s = b.service(s.ID)
 	b.checkPG(s, "17")
@@ -316,6 +339,18 @@ func TestE2EUpgradePostgres(t *testing.T) {
 	b.e.ExpireKept(ctx, time.Now().Add(KeepFor+time.Hour))
 	b.clean(s, 1)
 	b.checkPG(s, "17")
+}
+
+// untilSwitching waits until the new version is about to be deployed.
+func (b *upgradeBench) untilSwitching(s store.Service) {
+	b.Helper()
+	for range 3000 {
+		if b.e.upgrades(context.Background())[s.ID].NewRevision > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.Fatal("never got to the new version")
 }
 
 // untilCopying waits until the old version runs again without its network.
@@ -394,6 +429,17 @@ func TestE2EUpgradeMySQL(t *testing.T) {
 				" CREATE PROCEDURE hello() SELECT 'hello';"+
 				" CREATE USER reporter@'%' IDENTIFIED BY 'rep-pw'; GRANT SELECT ON app.* TO reporter@'%';")
 			b.sql(s, "crm", "crm-pw", "crm", "CREATE TABLE deals (v INT); INSERT INTO deals VALUES (4)")
+			// A view over another database, roles, a job, and what only one
+			// of the two engines has.
+			b.sql(s, "root", "root-pw", "app", "CREATE VIEW deals AS SELECT v FROM crm.deals;"+
+				" SET GLOBAL event_scheduler = ON; CREATE EVENT job ON SCHEDULE EVERY 1 SECOND DO INSERT INTO crm.deals VALUES (0);")
+			if c.engine == spec.EngineMySQL {
+				b.sql(s, "root", "root-pw", "app", "CREATE ROLE readers; GRANT SELECT ON crm.* TO readers; CREATE USER lee@'%' IDENTIFIED BY 'lee-pw';"+
+					" GRANT readers TO lee@'%'; SET DEFAULT ROLE readers TO lee@'%'; CREATE USER boss@'%' IDENTIFIED BY 'x'; GRANT ALL ON *.* TO boss@'%' WITH GRANT OPTION")
+			} else {
+				b.sql(s, "root", "root-pw", "app", "CREATE ROLE readers; GRANT SELECT ON crm.* TO readers; CREATE USER lee@'%' IDENTIFIED BY 'lee-pw';"+
+					" GRANT readers TO lee@'%'; SET DEFAULT ROLE readers FOR lee@'%'; CREATE SEQUENCE numbers")
+			}
 			before := b.started(s)
 			if c.engine == spec.EngineMySQL {
 				// 8.4 no longer takes this way to log in: said before anything stops.
@@ -419,8 +465,14 @@ func TestE2EUpgradeMySQL(t *testing.T) {
 					t.Errorf("server settings: %s", got)
 				}
 			}
-			if got := b.sql(s, "crm", "crm-pw", "crm", "SELECT v FROM deals"); got != "4" {
+			if got := b.sql(s, "crm", "crm-pw", "crm", "SELECT MAX(v) FROM deals"); got != "4" {
 				t.Errorf("deals: %s", got)
+			}
+			if got := b.sql(s, "lee", "lee-pw", "crm", "SELECT MAX(v) FROM deals"); got != "4" {
+				t.Errorf("through a role: %s", got)
+			}
+			if got := b.sql(s, "root", "root-pw", "app", "SELECT MAX(v) FROM deals"); got != "4" {
+				t.Errorf("a view over another database: %s", got)
 			}
 			b.clean(s, 2)
 		})
@@ -439,6 +491,10 @@ func TestE2EUpgradeKilled(t *testing.T) {
 		}
 		svcs, _ := b.e.st.Services(context.Background(), store.ServiceFilter{})
 		s := b.service(svcs[0].ID)
+		if kept := b.e.KeptCopies(context.Background(), s.ID); len(kept) > 0 {
+			b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.SwitchBack(ctx, rep, s, kept[0], "test") })
+			return
+		}
 		b.must(s.ID, b.upgrade(s, "17-alpine", ""))
 		return
 	}
@@ -482,15 +538,7 @@ func TestE2EUpgradeKilled(t *testing.T) {
 	b.checkPG(s, "16")
 	b.clean(s, 1)
 
-	kill(func() {
-		for range 1200 {
-			if b.e.upgrades(ctx)[s.ID].NewRevision > 0 {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		t.Fatal("never got to the new version")
-	})
+	kill(func() { b.untilSwitching(s) })
 	log := resume()
 	s = b.service(s.ID)
 	if !strings.Contains(log, "everything was copied") && !strings.Contains(log, "had started already") {
@@ -498,6 +546,16 @@ func TestE2EUpgradeKilled(t *testing.T) {
 	}
 	b.checkPG(s, "17")
 	b.clean(s, 2)
+
+	// Killed on the way back to the old copy: Passify gets there.
+	kill(func() { b.untilSwitching(s) })
+	resume()
+	s = b.service(s.ID)
+	b.checkPG(s, "16")
+	b.clean(s, 2)
+	if kept := b.e.KeptCopies(ctx, s.ID); len(kept) != 1 || kept[0].Label != "Postgres 17-alpine" {
+		t.Errorf("kept %+v", kept)
+	}
 }
 
 func TestCheckUpgrade(t *testing.T) {
@@ -524,6 +582,7 @@ func TestCheckUpgrade(t *testing.T) {
 		{svc(pg("17", ""), nil), "latest", "", "can't tell"},
 		{svc(pg("2.17", "timescale/timescaledb:2.17.2-pg16"), nil), "17", "", "name the image"},
 		{svc(pg("16", "timescale/timescaledb:2.17.2-pg16"), nil), "17", "timescale/timescaledb:2.17.2-pg17", ""},
+		{svc(pg("16", "pgvector/pgvector:pg16"), nil), "18", "pgvector/pgvector:pg17", "give both the same"},
 		{svc(&spec.DB{Engine: "redis", Version: "7", Password: "x"}, nil), "8", "", "itself"},
 		{svc(&spec.DB{Engine: "mysql", Version: "8.0", Password: "x"}, nil), "8.4", "", ""},
 		{svc(&spec.DB{Engine: "mariadb", Version: "11.4", Password: "x"}, nil), "11", "", "share"},

@@ -807,6 +807,9 @@ func (s *Server) dataSwitch(ctx context.Context, v *store.Service, new *spec.Ser
 	if new == nil || new.Database == nil || v.Spec == nil || v.Spec.Database == nil {
 		return nil
 	}
+	if s.eng.UpgradePending(ctx, v.ID) {
+		return errf(409, "upgrading", "try again when it is done", "this database is being upgraded")
+	}
 	new.Database.Volume = v.Spec.Database.Volume
 	if v.DeployedRevision == 0 {
 		return nil // no data yet
@@ -814,6 +817,9 @@ func (s *Server) dataSwitch(ctx context.Context, v *store.Service, new *spec.Ser
 	was, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
 	if err != nil {
 		return err
+	}
+	if was.Database != nil {
+		new.Database.Volume = was.Database.Volume // where the data is
 	}
 	new.Upgrade()
 	if err := engine.OtherVersion(was, new); err != nil {
@@ -1308,6 +1314,11 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := s.dataSwitch(r.Context(), &v, old); err != nil {
 		return err
+	}
+	if old.Kind == spec.KindDatabase { // its data volume may have another name now
+		if err := validSpec(old, v.Name); err != nil {
+			return err
+		}
 	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {

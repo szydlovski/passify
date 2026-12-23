@@ -30,7 +30,19 @@
 - Redis and MongoDB upgrade their files themselves, so their version is still
   changed in the settings.
 
+- Once the new version has been started on the network, its data is never
+  deleted by a failure: the old version comes back and the new copy is listed
+  under Old data as an unfinished upgrade.
+- Refused before anything stops: template databases and those that take no
+  connections, extra tablespaces, extensions or login methods the new
+  version lacks, an image whose version differs from the one given, and
+  MariaDB tables with row history when the old release can't export it.
+- Materialized views are refreshed by the copy.
+
 **Not tested**
+
+- A disk that fills up during the copy. The unfinished copy is deleted before
+  the old version starts again, but this was only checked by reading the code.
 
 - Databases of many gigabytes. The copy is one stream per database, about as
   fast as a dump and a restore.

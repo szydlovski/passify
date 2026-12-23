@@ -343,7 +343,8 @@ func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Servic
 	if failed != "" {
 		_, _ = e.docker.ContainerRemove(bg, failed, client.ContainerRemoveOptions{Force: true})
 	}
-	if old != "" {
+	if old != "" && ctx.Value(otherDataKey{}) == nil { // else the upgrade puts it back
+
 		if sp.Stateful() {
 			if _, err := e.docker.ContainerStart(bg, old, client.ContainerStartOptions{}); err != nil {
 				rep.Logf("could not restart the previous container %s: %v", old, err)
@@ -784,6 +785,11 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // service's server can't be reached, it fails unless force is set: then
 // the service is let go now and cleaned up there when the server is back.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
+	if purge {
+		if err := e.purgeUpgrade(ctx, s); err != nil {
+			return err
+		}
+	}
 	if err := e.remove(ctx, rep, s, sp, purge, force); err != nil || !purge {
 		return err
 	}
@@ -835,14 +841,14 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		e.mu.Unlock()
 	}
 	rep.Step("Remove containers")
+	e.setLive(s.ID, "")
+	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
+		return err
+	}
 	if sp.Kind == spec.KindDatabase {
 		if err := e.abandonUpgrade(ctx, s.ID); err != nil {
 			return err
 		}
-	}
-	e.setLive(s.ID, "")
-	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
-		return err
 	}
 	if !e.Remote() {
 		e.removeFiles(s.ID)

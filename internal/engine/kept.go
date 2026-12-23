@@ -68,7 +68,13 @@ func (e *Engine) editKept(ctx context.Context, fn func([]Kept) []Kept) error {
 func (e *Engine) keep(ctx context.Context, k Kept) error {
 	k.ID, k.Since = store.NewID("kept"), time.Now().UTC()
 	k.Until = k.Since.Add(KeepFor)
-	return e.editKept(ctx, func(all []Kept) []Kept { return append(all, k) })
+	return e.editKept(ctx, func(all []Kept) []Kept {
+		// Once per copy, also when an interrupted step runs again.
+		all = slices.DeleteFunc(all, func(o Kept) bool {
+			return o.ServiceID == k.ServiceID && o.Server == k.Server && slices.Equal(o.Volumes, k.Volumes)
+		})
+		return append(all, k)
+	})
 }
 
 func (e *Engine) forgetKept(ctx context.Context, id string) error {
