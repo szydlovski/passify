@@ -3,7 +3,7 @@ title: Updates
 description: Update Passify from the panel, or let it update itself safely.
 ---
 
-**Settings → Servers & updates** shows when a newer release is out and installs it: download, checksum, a `--version` check, swap, restart. A version that doesn't start is put back by `passify-rollback.service`. While it restarts, the panel shows an **Updating** screen and reloads by itself.
+**Settings → Servers & updates** shows when a newer release is out and installs it: download, checksum, a `--version` check, swap, restart. If the new version doesn't start, the previous one comes back by itself: within about half a minute when it fails at once, otherwise after its third failed start. While it restarts, the panel shows an **Updating** screen and reloads by itself.
 
 ## What a new version changes
 
@@ -43,4 +43,19 @@ Running the installer again upgrades in place:
 curl -fsSL https://github.com/szydlovski/passify/releases/latest/download/install.sh | sudo bash
 ```
 
-The old binary stays as `/opt/passify/passifyd.prev`.
+The old binary stays as `/opt/passify/passifyd.prev`, and comes back by itself when the new one doesn't start.
+
+## Going back to an older version
+
+:::caution
+Before 2.0.0, Passify knows no protected domains: going back to 1.6.4 opens every domain with a password, a sign-in or an address list to everyone.
+:::
+
+An older version ignores settings it doesn't know. Passify refuses to install one until you confirm, and names the domains and services it concerns. In the panel, choose **Install from file…** and confirm; or:
+
+```sh
+passify update 1.6.4 --older     # from a terminal
+… | sudo bash -s -- --version 1.6.4 --older     # with the installer, on the server
+```
+
+Don't save a service, a backup or a storage setting on the older version: that drops the settings it doesn't know for good.

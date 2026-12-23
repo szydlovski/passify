@@ -41,6 +41,7 @@ const gateDays = 7 * 24 * time.Hour
 
 type gate struct {
 	base     string // where its pages live: previewPath, or accessPath/<service>
+	host     string // the host it stands in front of, set by on
 	service  string // set for a protected domain
 	cookie   string // the cookie's name
 	scope    string // what a cookie must be signed for
@@ -59,6 +60,12 @@ type gateCode struct {
 	scope string
 	host  string
 	exp   time.Time
+}
+
+// on is the gate in front of one host. What it signs counts only there.
+func (g gate) on(host string) gate {
+	g.host, g.scope = host, g.scope+"@"+host
+	return g
 }
 
 func (g gate) url(host string) string {
@@ -93,7 +100,7 @@ func reverseProxy(up string) map[string]any {
 // gateRoute sends a host's gatePath to passifyd.
 func gateRoute(r proxy.Route, up string) proxy.Route {
 	return proxy.Route{Host: r.Host, Paths: []string{gatePath}, TLS: r.TLS, Generated: r.Generated,
-		ServiceID: PreviewRouteID, Upstream: up, Handle: reverseProxy(up)}
+		ServiceID: PreviewRouteID, First: true, Upstream: up, Handle: reverseProxy(up)}
 }
 
 func hostOnly(h string) string {
@@ -106,7 +113,7 @@ func hostOnly(h string) string {
 // passes is the whole decision for one request; the string is why not:
 // "address" or "signin".
 func (s *Server) passes(r *http.Request, g gate, uri string) (bool, string) {
-	if openPath(g.open, uri) || g.service != "" && s.validGateCookie(r, probeCookie, probeScope(g.service)) {
+	if openPath(g.open, uri) || g.service != "" && s.validGateCookie(r, probeCookie, probeScope(g.service, g.host)) {
 		return true, ""
 	}
 	if !s.allowed(r, g) {
@@ -253,7 +260,7 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 // one-time code for the preview or protected domain; anyone else signs in
 // first.
 func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
-	host := strings.ToLower(r.URL.Query().Get("host"))
+	host := hostOnly(r.URL.Query().Get("host"))
 	ret := r.URL.Query().Get("return")
 	if !localPath(ret) {
 		ret = "/"
@@ -269,7 +276,7 @@ func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
 		if !ok {
 			return errf(404, "not_found", "", "%s is not a preview", host)
 		}
-		g = s.previewGate(ph)
+		g = s.previewGate(ph).on(host)
 	}
 	if _, ok := s.identify(r, false); !ok {
 		http.Redirect(w, r, "/preview-signin?"+r.URL.RawQuery, http.StatusFound)

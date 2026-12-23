@@ -568,17 +568,18 @@ export type ConfirmOptions = {
   danger?: boolean;
   run?: () => Promise<unknown>;
 };
-type Pending = ConfirmOptions & { resolve: (ok: boolean) => void };
+let asked = 0; // a question right after another is a dialog of its own
+type Pending = ConfirmOptions & { id: number; resolve: (ok: boolean) => void };
 const ConfirmCtx = createContext<(o: ConfirmOptions) => Promise<boolean>>(async () => false);
 export const useConfirm = () => useContext(ConfirmCtx);
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
-  const ask = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => setPending({ ...o, resolve })), []);
+  const ask = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => setPending({ ...o, id: ++asked, resolve })), []);
   return (
     <ConfirmCtx.Provider value={ask}>
       {children}
-      {pending && <ConfirmDialog p={pending} onDone={(ok) => { pending.resolve(ok); setPending(null); }} />}
+      {pending && <ConfirmDialog key={pending.id} p={pending} onDone={(ok) => { pending.resolve(ok); setPending(null); }} />}
     </ConfirmCtx.Provider>
   );
 }

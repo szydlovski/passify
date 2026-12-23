@@ -63,7 +63,7 @@ func TestInstallWhileForking(t *testing.T) {
 	}
 	bin := fakeBin("/dev/null")
 	for i := range 100 {
-		if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", time.Second); err != nil {
+		if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", time.Second, false); err != nil {
 			t.Fatalf("update %d: %v", i, err)
 		}
 		s.installed = ""
@@ -93,7 +93,7 @@ func TestTwoUpdatesAtOnce(t *testing.T) {
 	slow := &gated{first: bytes.NewReader(full), wait: make(chan struct{})}
 	done := make(chan error)
 	go func() {
-		_, err := s.installBinary(context.Background(), exe, slow, "upload", "", "slow", time.Second)
+		_, err := s.installBinary(context.Background(), exe, slow, "upload", "", "slow", time.Second, false)
 		done <- err
 	}()
 	for range 100 {
@@ -102,7 +102,7 @@ func TestTwoUpdatesAtOnce(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(full), "upload", "", "fast", time.Second); err != nil {
+	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(full), "upload", "", "fast", time.Second, false); err != nil {
 		t.Errorf("the fast one: %v", err)
 	}
 	close(slow.wait)
@@ -131,7 +131,7 @@ func TestRefusedUpdateChangesNothing(t *testing.T) {
 		"doesn't run":    {bytes.Repeat([]byte("x"), 2<<20), "", "invalid"},
 	} {
 		s, exe := installServer(t)
-		if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(c.body), "upload", c.sum, "t", time.Second); !isCode(err, c.code) {
+		if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(c.body), "upload", c.sum, "t", time.Second, false); !isCode(err, c.code) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if got, _ := os.ReadFile(exe); string(got) != "old" {
@@ -146,7 +146,7 @@ func TestRefusedUpdateChangesNothing(t *testing.T) {
 func TestUnrecordedUpdateIsNotInstalled(t *testing.T) {
 	s, exe := installServer(t)
 	s.st.Close()
-	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(fakeBin("/dev/null")), "upload", "", "t", time.Second); err == nil {
+	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(fakeBin("/dev/null")), "upload", "", "t", time.Second, false); err == nil {
 		t.Error("no error")
 	}
 	if got, _ := os.ReadFile(exe); string(got) != "old" {
@@ -167,7 +167,7 @@ func TestUpdateWaitsForOperations(t *testing.T) {
 	if _, err := s.runner.Start(t.Context(), ops.Request{ServiceID: "svc_a", Kind: "deploy"}, func(context.Context, *ops.Reporter) error { <-end; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", 100*time.Millisecond); !isCode(err, "busy") {
+	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", 100*time.Millisecond, false); !isCode(err, "busy") {
 		t.Errorf("beside a deploy: %v", err)
 	}
 	if got, _ := os.ReadFile(exe); string(got) != "old" {
@@ -178,7 +178,7 @@ func TestUpdateWaitsForOperations(t *testing.T) {
 		t.Errorf("a deploy after an update that wasn't installed: %v (%s)", err, op.State)
 	}
 	time.AfterFunc(200*time.Millisecond, func() { close(end) })
-	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", 10*time.Second); err != nil {
+	if _, err := s.installBinary(t.Context(), exe, bytes.NewReader(bin), "upload", "", "t", 10*time.Second, false); err != nil {
 		t.Errorf("after the deploy: %v", err)
 	}
 	if _, err := s.runner.Start(t.Context(), ops.Request{ServiceID: "svc_a", Kind: "deploy"}, func(context.Context, *ops.Reporter) error { return nil }); !errors.Is(err, ops.ErrClosed) {

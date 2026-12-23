@@ -361,6 +361,9 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 	if err := x.stop(ctx, rep, old, was.Grace()); err != nil {
 		return err
 	}
+	if err := x.stopLabelled(ctx, rep, s.ID, old, was.Grace(), LabelService); err != nil {
+		return err
+	}
 
 	rep.Step("Copy")
 	alone, err := x.startAlone(ctx, s, was, oldImage, "old", true)
@@ -679,7 +682,7 @@ func (x *Engine) undoUpgrade(ctx context.Context, rep *ops.Reporter, u dbUpgrade
 		}
 	}
 	if start && u.Old != "" {
-		if err := x.startSettled(ctx, u.Old, was.Grace()); err != nil {
+		if err := x.startOnly(ctx, rep, u.ServiceID, u.Old, was.Grace()); err != nil {
 			return fmt.Errorf("start %s: %w", u.Old, err)
 		}
 		if err := x.waitDatabase(ctx, u.Old, 4*time.Minute); err != nil {

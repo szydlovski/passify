@@ -262,6 +262,9 @@ func (s *Server) renameServer(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"id": id, "name": name, "services": 0})
 		return nil
 	}
+	if s.eng.Moving(r.Context(), id) {
+		return errf(409, "busy", "rename it when the move is done", "a service is being moved from or to %s with its data", srv.Name)
+	}
 	n, err := s.st.RenameServer(r.Context(), id, name)
 	if errors.Is(err, store.ErrConflict) {
 		return errf(409, "conflict", "pick another name", "a server is already called %s", name)

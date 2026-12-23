@@ -267,6 +267,27 @@ func (e *Engine) ensureMeshAddr(ctx context.Context, serviceID string, ports []i
 	return "", errors.New("no free service addresses on this server (253 used)")
 }
 
+// addrBack undoes the address a failed deploy gave a service on this view's
+// server: the one it had before, or none when it doesn't run here.
+func (x *Engine) addrBack(ctx context.Context, serviceID string, had store.MeshAddr) {
+	if x.meshAddrs(ctx)[serviceID].Addr == had.Addr {
+		return
+	}
+	var err error
+	switch {
+	case had.Addr != "":
+		err = x.st.SetMeshAddr(ctx, had)
+	case x.Placement(serviceID) != x.server:
+		err = x.st.DeleteMeshAddr(ctx, serviceID)
+	default:
+		return
+	}
+	if err != nil {
+		x.log.Warn("put a service's address back", "service", serviceID, "err", err)
+	}
+	x.main.SyncMesh(ctx)
+}
+
 // meshAddrs maps service id → address.
 func (e *Engine) meshAddrs(ctx context.Context) map[string]store.MeshAddr {
 	out := map[string]store.MeshAddr{}
@@ -322,12 +343,12 @@ func (e *Engine) extraHosts(ctx context.Context, s store.Service) []string {
 			continue
 		}
 		if !ok {
-			// Not deployed anywhere yet: reserve its address where it will run.
+			// Reserve its address where it runs, or will run.
 			full, err := e.st.Service(ctx, o.ID)
 			if err != nil || full.Spec == nil {
 				continue
 			}
-			srv, err := e.ServerID(ctx, full.Spec.Server)
+			srv, err := e.runsOn(ctx, full)
 			if err != nil || srv == e.server {
 				continue
 			}
@@ -368,7 +389,7 @@ func (e *Engine) reserveStackAddr(ctx context.Context, id string) (store.MeshAdd
 	if err != nil || full.Spec == nil || full.DeployedRevision == 0 {
 		return store.MeshAddr{}, false
 	}
-	srv, err := e.ServerID(ctx, full.Spec.Server)
+	srv, err := e.runsOn(ctx, full)
 	if err != nil {
 		return store.MeshAddr{}, false
 	}
@@ -385,6 +406,15 @@ func (e *Engine) reserveStackAddr(ctx context.Context, id string) (store.MeshAdd
 		return store.MeshAddr{}, false
 	}
 	return store.MeshAddr{ServiceID: id, Server: srv, Addr: a, Ports: ports}, true
+}
+
+// runsOn is the server a service runs on, or will when it was never
+// deployed. Its settings may name one that it hasn't reached.
+func (e *Engine) runsOn(ctx context.Context, s store.Service) (string, error) {
+	if s.DeployedRevision > 0 {
+		return e.Placement(s.ID), nil
+	}
+	return e.ServerID(ctx, s.Spec.Server)
 }
 
 // sharedMeshID is the mesh id of the shared server a service lives on, ""

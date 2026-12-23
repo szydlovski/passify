@@ -41,6 +41,8 @@ passify domains add acme.production.web www.acme.com --redirect acme.com
 
 The service's generated address gets the strictest protection of its domains, so it isn't a way around. To leave it open on purpose, add an entry without a host and with `"access": "public"`. A rollback never changes who gets in. TCP ports you publish are not covered.
 
+A sign-in counts for one host. Under a protected wildcard domain, visitors sign in on each host once. A host that another service lists by name, on any path, is not part of the wildcard: list it by name too if it needs protection.
+
 Every entry with the same host in a service needs the same protection; use `open` for the parts that are public. A path that could be read in two ways (`..`, encoded slashes, `;`) never counts as open.
 
 Passify decides each request. While it is restarting or can't be reached, a protected domain answers 503 instead of opening up. Previews work the same way.

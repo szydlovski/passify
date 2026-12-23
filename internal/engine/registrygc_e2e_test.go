@@ -27,7 +27,8 @@ func TestE2ERegistryCleanup(t *testing.T) {
 	}
 	image(t, RegistryImage)
 	image(t, volumeHelperImage)
-	e.SetFleet(&oneDockerFleet{dc: e.docker, relays: map[string][]mesh.Relay{}})
+	fleet := &flakyFleet{oneDockerFleet: oneDockerFleet{dc: e.docker, relays: map[string][]mesh.Relay{}}}
+	e.SetFleet(fleet)
 	st := e.st
 	p, err := st.CreateProject(ctx, "shipping")
 	if err != nil {
@@ -123,5 +124,39 @@ func TestE2ERegistryCleanup(t *testing.T) {
 	deploy(6)
 	if exec.Command("docker", "container", "inspect", registryCleanName).Run() == nil {
 		t.Error("the unfinished cleanup still runs next to the registry")
+	}
+
+	// While a cleanup has the registry, a deploy waits before it sends its
+	// image there.
+	r6 := repo + ":r6"
+	docker("rmi", "-f", registryRef(r6))
+	e.shipMu.Lock()
+	op, err := runner.Start(ctx, ops.Request{ServiceID: s.ID, Kind: "deploy"}, func(ctx context.Context, rep *ops.Reporter) error {
+		return e.Deploy(WithReuse(ctx, r6), rep, s, sp, 1)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	if lines, _ := st.Logs(ctx, op.ID, 0); len(lines) == 0 || lines[len(lines)-1].Line != "waiting for the image cleanup" {
+		t.Errorf("a deploy during the cleanup: %+v", lines)
+	}
+	e.shipMu.Unlock()
+	runner.Wait()
+	if op, _ = st.Op(ctx, op.ID); op.State != "succeeded" {
+		t.Fatalf("the deploy after the cleanup: %s", op.Error)
+	}
+
+	// The image a server runs stays in the registry while that server is
+	// away, also when nothing here has it any more.
+	docker("rmi", "-f", r6, registryRef(r6))
+	fleet.down.Store(true)
+	if rep, err := e.PruneImages(ctx, 2); err != nil {
+		t.Fatal(err)
+	} else if len(rep.Errors) > 0 {
+		t.Errorf("cleanup: %+v", rep)
+	}
+	if !registryHas(ctx, registryRef(r6)) {
+		t.Error("the image that runs on a server out of reach is gone from the registry")
 	}
 }

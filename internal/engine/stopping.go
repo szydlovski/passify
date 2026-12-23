@@ -2,10 +2,15 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+
+	"passify/internal/ops"
 )
 
 // Docker finishes a stop whose caller went away (Passify ended, or the
@@ -62,4 +67,48 @@ func (x *Engine) startSettled(ctx context.Context, name string, grace int) error
 	}
 	_, err := x.docker.ContainerStart(ctx, name, client.ContainerStartOptions{})
 	return err
+}
+
+// onlyOne makes sure that no other container of a service runs on this
+// view's server, so that keep can be started on its data. It asks Docker and
+// not the records: an operation that lost the link to the server can leave a
+// container that nothing here knows of. Cron jobs and other one-off commands
+// run beside their service on purpose.
+func (x *Engine) onlyOne(ctx context.Context, rep *ops.Reporter, serviceID, keep string, grace int) error {
+	return x.stopLabelled(ctx, rep, serviceID, keep, grace, LabelService, LabelUpgrade, LabelMove)
+}
+
+// stopLabelled stops the running containers that carry one of the labels for a
+// service, except keep.
+func (x *Engine) stopLabelled(ctx context.Context, rep *ops.Reporter, serviceID, keep string, grace int, labels ...string) error {
+	for _, label := range labels {
+		res, err := x.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", label+"="+serviceID)})
+		if err != nil {
+			return fmt.Errorf("look for other containers of this service: %w", err)
+		}
+		for _, c := range res.Items {
+			name := containerName(c)
+			switch c.State {
+			case container.StateCreated, container.StateExited, container.StateDead:
+				continue
+			}
+			if name == keep {
+				continue
+			}
+			rep.Logf("%s, left by an earlier operation, still runs", name)
+			if err := x.stop(ctx, rep, name, grace); err != nil && !cerrdefs.IsNotFound(err) {
+				return fmt.Errorf("another container of this service may still use its data: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// startOnly starts a service's container, which may still be on its way
+// down, once no other one runs.
+func (x *Engine) startOnly(ctx context.Context, rep *ops.Reporter, serviceID, name string, grace int) error {
+	if err := x.onlyOne(ctx, rep, serviceID, name, grace); err != nil {
+		return err
+	}
+	return x.startSettled(ctx, name, grace)
 }

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"passify/internal/ops"
@@ -76,7 +78,18 @@ func (e *Engine) editLeftovers(ctx context.Context, fn func([]Leftover) []Leftov
 // be reached now.
 func (e *Engine) leaveBehind(ctx context.Context, l Leftover) error {
 	return e.editLeftovers(ctx, func(all []Leftover) []Leftover {
-		all = slices.DeleteFunc(all, func(o Leftover) bool { return o.Server == l.Server && o.ServiceID == l.ServiceID })
+		all = slices.DeleteFunc(all, func(o Leftover) bool {
+			if o.Server != l.Server || o.ServiceID != l.ServiceID {
+				return false
+			}
+			for _, v := range o.Volumes { // still to be deleted
+				if !slices.Contains(l.Volumes, v) {
+					l.Volumes = append(l.Volumes, v)
+				}
+			}
+			l.PurgeProject = l.PurgeProject || o.PurgeProject
+			return true
+		})
 		return append(all, l)
 	})
 }
@@ -331,7 +344,12 @@ func (e *Engine) forgetPlaced(ctx context.Context, serviceID string) {
 // retired notes that a service moved away from a server that couldn't
 // clean up after it.
 func (e *Engine) retired(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, serverID string, cause error) {
-	if serverID == "" || e.serverGone(ctx, serverID) {
+	if serverID == "" {
+		rep.Logf("could not clean up the old server: %v", cause)
+		e.main.cleanUpLater(ctx, s.ID)
+		return
+	}
+	if e.serverGone(ctx, serverID) {
 		rep.Logf("could not clean up the old server: %v", cause)
 		return
 	}
@@ -340,4 +358,74 @@ func (e *Engine) retired(ctx context.Context, rep *ops.Reporter, s store.Service
 		return
 	}
 	rep.Logf("could not clean up the old server (%v); the old containers are removed when it answers again", cause)
+}
+
+// settleLater has what a failed deploy may have left on this view's server
+// put right when the server answers again: removed where the service doesn't
+// run, and otherwise all but the container that serves.
+func (x *Engine) settleLater(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) {
+	if x.Remote() && x.Placement(s.ID) != x.server {
+		if err := x.leaveBehind(ctx, leftover(s, sp, x.server, false)); err != nil {
+			rep.Logf("could not note the new containers for later: %v", err)
+			return
+		}
+		rep.Logf("what this left on the server is removed when it answers again")
+		return
+	}
+	x.cleanUpLater(ctx, s.ID)
+	rep.Logf("the containers there are put in order when Docker answers again")
+}
+
+// dropTried takes down what a failed deploy started on this view's server,
+// when the service doesn't run there: nobody would see it.
+func (x *Engine) dropTried(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) {
+	ctx = context.WithoutCancel(ctx)
+	rep.Logf("removing what was started on %s", serverLabel(x.serverName(ctx)))
+	if cs, err := x.containers(ctx, s.ID); err == nil {
+		for _, c := range cs { // their output goes with them
+			if c.State == container.StateExited || c.State == container.StateRestarting || strings.Contains(c.Status, "unhealthy") {
+				x.tailLogs(ctx, rep, containerName(c), 40)
+			}
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, cleanTimeout)
+	defer cancel()
+	if err := x.cleanContainers(cctx, leftover(s, sp, x.server, false)); err != nil {
+		rep.Logf("%v", err)
+		x.settleLater(ctx, rep, s, sp)
+	}
+	dockerChanged()
+}
+
+const unsettledKey = "engine.unsettled"
+
+// unsettled lists the services that wait for a CleanUp although no operation
+// of theirs was interrupted.
+func (e *Engine) unsettled(ctx context.Context) []string {
+	var ids []string
+	if b, err := e.st.Setting(ctx, unsettledKey); err == nil {
+		_ = json.Unmarshal(b, &ids)
+	}
+	return ids
+}
+
+func (e *Engine) editUnsettled(ctx context.Context, serviceID string, on bool) {
+	e.leftoverMu.Lock()
+	defer e.leftoverMu.Unlock()
+	was := e.unsettled(ctx)
+	if slices.Contains(was, serviceID) == on {
+		return
+	}
+	ids := slices.DeleteFunc(slices.Clone(was), func(id string) bool { return id == serviceID })
+	if on {
+		ids = append(ids, serviceID)
+	}
+	b, _ := json.Marshal(ids)
+	if err := e.st.SetSetting(ctx, unsettledKey, b); err != nil {
+		e.log.Warn("note a service to clean up", "service", serviceID, "err", err)
+	}
+}
+
+func (e *Engine) cleanUpLater(ctx context.Context, serviceID string) {
+	e.editUnsettled(ctx, serviceID, true)
 }

@@ -56,7 +56,7 @@ jobs:
       - name: Proxy config against a real Caddy
         run: |
           GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@latest
-          CADDY_BIN="$RUNNER_TEMP/bin/caddy" go test -count=1 -run 'Caddy' -v ./internal/proxy/
+          CADDY_BIN="$RUNNER_TEMP/bin/caddy" go test -count=1 -run 'Caddy' -v ./internal/proxy/ ./internal/api/
 
       - name: Wildcard certificates against Pebble (test ACME server)
         run: |

@@ -126,6 +126,16 @@ func (e *Engine) MovePending(ctx context.Context, serviceID string) error {
 	return e.movePending(ctx, serviceID)
 }
 
+// Moving tells whether a move with data from or to a server is on its way.
+func (e *Engine) Moving(ctx context.Context, serverID string) bool {
+	for _, m := range e.moves(ctx) {
+		if m.From == serverID || m.To == serverID {
+			return true
+		}
+	}
+	return false
+}
+
 // MovingFrom lists the services whose cut-off move waits for a server.
 func (e *Engine) MovingFrom(ctx context.Context, serverID string) []string {
 	var out []string
@@ -511,7 +521,9 @@ func (e *Engine) MoveWithData(ctx context.Context, rep *ops.Reporter, s store.Se
 	if sp.Kind == spec.KindCompose {
 		err = x.stopStack(ctx, rep, s, &m)
 	} else {
-		err = x.stop(ctx, rep, m.Old, sp.Grace())
+		if err = x.stop(ctx, rep, m.Old, sp.Grace()); err == nil {
+			err = x.onlyOne(ctx, rep, s.ID, m.Old, sp.Grace())
+		}
 	}
 	if err != nil {
 		return err
@@ -542,7 +554,7 @@ func (e *Engine) MoveWithData(ctx context.Context, rep *ops.Reporter, s store.Se
 		return err
 	}
 	next := cloneSpec(full)
-	next.Server = to
+	next.Server = y.serverName(ctx) // it may have been renamed since
 	saved, err := e.st.UpdateSpec(ctx, s.ID, s.Revision, actor, next)
 	if err != nil {
 		return err
@@ -1118,7 +1130,7 @@ func (x *Engine) startAgain(ctx context.Context, rep *ops.Reporter, s store.Serv
 		}
 		return nil
 	}
-	err := x.startSettled(ctx, m.Old, was.Grace())
+	err := x.startOnly(ctx, rep, m.ServiceID, m.Old, was.Grace())
 	if cerrdefs.IsNotFound(err) {
 		return redeploy()
 	}
