@@ -24,10 +24,10 @@ func TestRenderPathPriority(t *testing.T) {
 		t.Fatalf("missing path matchers: %s", s)
 	}
 	servers := doc["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
-	if len(servers["http"].(map[string]any)["routes"].([]any)) != 2 { // route + 404 fallback
+	if len(servers["http"].(map[string]any)["routes"].([]any)) != 3 { // route, redirect of the other host, 404 fallback
 		t.Fatal("plain route must be on the http server")
 	}
-	if len(servers["https"].(map[string]any)["routes"].([]any)) != 3 {
+	if len(servers["https"].(map[string]any)["routes"].([]any)) != 4 { // one per path, 404 fallback
 		t.Fatal("tls routes must be on the https server")
 	}
 	if strings.Contains(s, "routed here") || !strings.Contains(s, `{"handler":"static_response","status_code":404}`) {

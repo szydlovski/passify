@@ -143,12 +143,21 @@ func (r *caddyRig) load(routes []proxy.Route) {
 	}
 }
 
-// get asks over HTTPS and returns "status location body".
+// get asks over HTTPS, plain over HTTP; both return "status location body".
 func (r *caddyRig) get(host, uri string, headers ...string) string {
 	r.t.Helper()
 	c, err := tls.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", r.tls), &tls.Config{ServerName: strings.TrimSuffix(host, "."), InsecureSkipVerify: true})
 	if err != nil {
 		return "no TLS: " + err.Error()
+	}
+	return r.ask(c, host, uri, headers)
+}
+
+func (r *caddyRig) plain(host, uri string, headers ...string) string {
+	r.t.Helper()
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", r.http))
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	return r.ask(c, host, uri, headers)
 }

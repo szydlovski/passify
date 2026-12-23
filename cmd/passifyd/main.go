@@ -191,6 +191,16 @@ func run(log *slog.Logger) error {
 		dnsm.SetCloudflareBase(u)
 	}
 	listen := env("PASSIFY_LISTEN", "127.0.0.1:7171")
+	trusted, err := parseCIDRs(os.Getenv("PASSIFY_TRUSTED_PROXIES"))
+	if err != nil {
+		return fmt.Errorf("PASSIFY_TRUSTED_PROXIES: %w", err)
+	}
+
+	front := make([]string, len(trusted))
+	for i, p := range trusted {
+		front[i] = p.String()
+	}
+	caddy.SetFrontProxies(front)
 	eng, err := engine.New(engine.Config{
 		Listen:       listen,
 		DataDir:      dataDir,
@@ -254,11 +264,6 @@ func run(log *slog.Logger) error {
 			eng.SetProxyListen(addr)
 		}
 	}
-	trusted, err := parseCIDRs(os.Getenv("PASSIFY_TRUSTED_PROXIES"))
-	if err != nil {
-		return fmt.Errorf("PASSIFY_TRUSTED_PROXIES: %w", err)
-	}
-
 	warnPassword(dataDir, log)
 	hub := ops.NewHub()
 	runner := ops.NewRunner(st, hub, log)

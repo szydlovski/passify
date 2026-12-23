@@ -43,7 +43,7 @@ type Route struct {
 	// Static serves a static site's files instead of proxying.
 	Static *StaticSite `json:"static,omitempty"`
 	// First goes before every other route of its host, whatever their paths:
-	// Passify's own pages, which no service may answer in its place.
+	// Passify's own pages and the panel, which no service may answer for.
 	First bool `json:"-"`
 	// AccessLog logs requests to this host (previews: idle detection).
 	AccessLog bool `json:"-"`
@@ -53,6 +53,9 @@ type Route struct {
 	Guard *Guard `json:"guard,omitempty"`
 	// Headers are set on every response but Passify's own pages.
 	Headers map[string]string `json:"headers,omitempty"`
+	// HideCookies keeps the cookies Passify itself sets on this host from
+	// the service.
+	HideCookies bool `json:"-"`
 	// Uptime is what Passify's uptime check asks this route for.
 	Uptime *Uptime `json:"-"`
 }
@@ -100,6 +103,7 @@ type Caddy struct {
 
 	mu      sync.Mutex
 	trusted []string // CIDRs whose X-Forwarded-For Caddy keeps (cloudflared)
+	front   []string // the same, over HTTPS too: proxies the owner put in front
 	certs   []PEMCert
 }
 
@@ -117,6 +121,14 @@ func (c *Caddy) SetCertificates(certs []PEMCert) {
 func (c *Caddy) SetTrustedProxies(cidrs []string) {
 	c.mu.Lock()
 	c.trusted = append([]string(nil), cidrs...)
+	c.mu.Unlock()
+}
+
+// SetFrontProxies names the proxies someone runs in front of this one
+// (PASSIFY_TRUSTED_PROXIES), whose X-Forwarded-* Caddy passes on.
+func (c *Caddy) SetFrontProxies(cidrs []string) {
+	c.mu.Lock()
+	c.front = append([]string(nil), cidrs...)
 	c.mu.Unlock()
 }
 
@@ -162,7 +174,7 @@ func (c *Caddy) adminConfig() map[string]any {
 
 // Render builds the Caddy config document for routes.
 func (c *Caddy) Render(routes []Route) map[string]any {
-	rs := append([]Route(nil), routes...)
+	rs := onePathEach(routes)
 	// The first match wins: a host by name before a wildcard that covers it
 	// too (it may be protected or a redirect), and within a host the most
 	// specific path prefix.
@@ -181,7 +193,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	})
 	var tlsRoutes, plainRoutes []any
 	redirected := map[string]bool{}
-	for _, r := range rs {
+	for i, r := range rs {
 		if r.Edge && !redirected[r.Host] {
 			// Behind the tunnel Caddy only sees plain HTTP, so it can't add
 			// its usual HTTP→HTTPS redirect. cloudflared passes on how the
@@ -192,11 +204,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 					"host":   []string{r.Host},
 					"header": map[string]any{"Cf-Visitor": []string{`*"scheme":"http"*`}},
 				}},
-				"handle": []any{map[string]any{
-					"handler":     "static_response",
-					"status_code": 308,
-					"headers":     map[string]any{"Location": []string{"https://{http.request.host}{http.request.uri}"}},
-				}},
+				"handle":   []any{toHTTPS()},
 				"terminal": true,
 			})
 		}
@@ -204,7 +212,8 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		if ps := pathMatchers(r.Paths); len(ps) > 0 {
 			m["path"] = ps
 		}
-		handler := map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]any{"dial": r.Upstream}}}
+		handler := map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]any{"dial": r.Upstream}},
+			"stream_close_delay": streamCloseDelay}
 		set := map[string]any{}
 		if r.Edge {
 			set["X-Forwarded-Proto"] = []string{"https"}
@@ -231,6 +240,9 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		for _, b := range r.Before {
 			handlers = append(handlers, b)
 		}
+		if r.HideCookies {
+			handlers = append(handlers, hideCookies())
+		}
 		// After the check: a Cache-Control meant for the app must not make
 		// browsers keep Passify's own redirect to the sign-in page.
 		if len(r.Headers) > 0 && (r.Guard == nil || len(r.Before) > 0) {
@@ -243,6 +255,15 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		} else {
 			plainRoutes = append(plainRoutes, route)
 		}
+		// After what the host serves over plain HTTP, and before any wildcard
+		// that would answer for it. Caddy's own redirects come last, and only
+		// exist while it gets some certificate itself.
+		if i == len(rs)-1 || rs[i+1].Host != r.Host {
+			if overTLS(rs, i) {
+				plainRoutes = append(plainRoutes, map[string]any{
+					"match": []any{map[string]any{"host": []string{r.Host}}}, "handle": []any{toHTTPS()}, "terminal": true})
+			}
+		}
 	}
 	// Without a fallback Caddy answers unmatched requests with an empty 200,
 	// which looks like success. The 404 is bare (no body, no Server header)
@@ -254,19 +275,20 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 	plain := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPPort)}, "routes": append(plainRoutes, fallback)}
 	c.mu.Lock()
 	certs := append([]PEMCert(nil), c.certs...)
-	if len(c.trusted) > 0 {
+	front := append([]string(nil), c.front...)
+	if ranges := append(append([]string(nil), c.trusted...), front...); len(ranges) > 0 {
 		// Tunnel traffic arrives from cloudflared over plain HTTP: keep the
 		// visitor's address it forwards, so upstreams see who connected.
-		plain["trusted_proxies"] = map[string]any{"source": "static", "ranges": append([]string(nil), c.trusted...)}
+		plain["trusted_proxies"] = map[string]any{"source": "static", "ranges": ranges}
 	}
 	c.mu.Unlock()
 	var automate []string
-	servers := map[string]any{
-		// Caddy adds HTTP→HTTPS redirects for TLS hosts to this server itself.
-		"http": plain,
-	}
+	servers := map[string]any{"http": plain}
 	if len(tlsRoutes) > 0 {
 		https := map[string]any{"listen": []string{fmt.Sprintf(":%d", c.cfg.HTTPSPort)}, "routes": append(tlsRoutes, fallback)}
+		if len(front) > 0 {
+			https["trusted_proxies"] = map[string]any{"source": "static", "ranges": front}
+		}
 		// Hosts a loaded certificate covers need no certificate of their own.
 		var skip []string
 		seen := map[string]bool{}
@@ -283,9 +305,11 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			}
 		}
 		automate = underWildcard(rs, seen)
+		auto := map[string]any{"disable_redirects": true} // they are in plainRoutes
 		if len(skip) > 0 {
-			https["automatic_https"] = map[string]any{"skip_certificates": skip}
+			auto["skip_certificates"] = skip
 		}
+		https["automatic_https"] = auto
 		servers["https"] = https
 	}
 	// Access logs only for hosts that ask (previews), so idle previews can
@@ -362,14 +386,53 @@ func underWildcard(rs []Route, loaded map[string]bool) []string {
 	return out
 }
 
-func specificity(r Route) int {
-	best := 0
-	for _, p := range r.Paths {
-		if p != "/" && len(p) > best {
-			best = len(p)
+// streamCloseDelay is how long an open websocket outlives a new config.
+// Caddy would close every one at once, whichever service the change is for.
+// Those of a container that is replaced end with it.
+const streamCloseDelay = "1h"
+
+func toHTTPS() map[string]any {
+	return map[string]any{
+		"handler":     "static_response",
+		"status_code": 308,
+		"headers":     map[string]any{"Location": []string{"https://{http.request.host}{http.request.uri}"}},
+	}
+}
+
+// overTLS reports whether the host whose last route is rs[i] serves
+// anything over HTTPS.
+func overTLS(rs []Route, i int) bool {
+	for j := i; j >= 0 && rs[j].Host == rs[i].Host; j-- {
+		if rs[j].TLS {
+			return true
 		}
 	}
-	return best
+	return false
+}
+
+// onePathEach splits routes with several paths, so that each path is
+// ordered by its own length.
+func onePathEach(routes []Route) []Route {
+	out := make([]Route, 0, len(routes))
+	for _, r := range routes {
+		if len(r.Paths) < 2 {
+			out = append(out, r)
+			continue
+		}
+		for _, p := range r.Paths {
+			r.Paths = []string{p}
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// specificity is the length of a route's path, as pathMatchers reads it.
+func specificity(r Route) int {
+	if m := pathMatchers(r.Paths); len(m) > 0 {
+		return len(m[0])
+	}
+	return 0
 }
 
 // pathMatchers turns prefixes into Caddy matchers: "/api" matches "/api"
