@@ -4,44 +4,45 @@ One section per version, newest first. Passify shows these notes before and
 after an update, and a release can't be published without its section. Pieces
 of work that aren't released yet are in `changes/`.
 
-## 2.0.0 (draft)
+## 2.0.0 (2026-12-26)
 
-Nothing to do after the update: your settings, services and history are taken over. The first deploy of an app without a Dockerfile builds everything once more.
+Nothing to do after the update: settings, services and history are taken over. The first deploy of an app without a Dockerfile builds everything once more.
 
 ### New
 
-- **Backups in several places.** Copy them to S3 buckets, a NAS or server over SFTP, or a mounted folder, each with its own rule for how long to keep them. One place failing doesn't stop the others. Add places under Settings → Backups.
-- **Database upgrades.** Move Postgres, MySQL or MariaDB to a new major version with its data. The database is unavailable while its data is copied. Passify checks the copy before it switches, starts the old version again if anything fails, and keeps the old data for 7 days.
-- **Databases out of compose stacks.** Move a Postgres, MySQL or MariaDB into a service of its own, with its data. If the compose file is in Git, you change it there; Passify shows how.
-- **Shared buckets.** Many buckets on one storage server, each with its own key. The panel suggests this for new ones.
-- **Protected domains.** Ask for a password or a Passify sign-in, allow only some addresses, and keep paths such as webhooks open.
+- **Backups in several places.** Copy them to S3 buckets, a NAS or server over SFTP, or a mounted folder, each with its own rule for how long to keep them. Bucket files can be backed up too. Add places under Settings → Backups.
+- **Move a service to another server with its data.** Everything is copied and compared first. If anything fails, it starts again where it was.
+- **Database upgrades.** Take Postgres, MySQL or MariaDB to a new major version with its data. The database is down during the copy, and the old data stays for 7 days.
+- **Databases out of compose stacks.** Turn a Postgres, MySQL or MariaDB into a service of its own, with its data. A compose file in Git is yours to change; Passify shows how.
+- **Shared buckets.** Many buckets on one storage server, each with its own key.
+- **Protected domains.** Ask for a password or a Passify sign-in, allow only some addresses, keep paths such as webhooks open.
 - **Redirects and headers.** Add www and redirect it in one click, set response headers, turn on strict HTTPS.
 - **Uptime checks.** Turn them on for a domain: every minute, with an alert after three failures and 30 days of history.
-- **More alerts.** Servers that go offline and certificates about to run out, also on Discord and Telegram.
-- **Release notes.** You see what every new version changes before you update and once after. In a terminal: `passify update --check`.
-- Delete a whole project with its services, under the project's Settings.
+- **More alerts.** Offline servers and certificates about to run out, also on Discord and Telegram.
+- **Release notes.** See what a version changes before you update, and once after. In a terminal: `passify update --check`.
+- Delete a whole project with its services, under its Settings.
 
 ### Better
 
-- **No more blank pages.** Every page shows its outline at once, and what's loaded stays when the server is slow. One unreachable server no longer holds up the others' pages.
-- **Quicker on slow connections.** The first visit over a weak phone connection takes about a third of the time.
-- **Faster rebuilds.** Changing a variable no longer installs an app's packages again. If the packages themselves need a new variable, choose Rebuild from scratch.
-- **Better on a phone.** Solid bars, bigger buttons, and dialogs that stay above the keyboard.
-- A failed deploy whose old version still runs is shown calmly, with the container's last lines. You can dismiss it.
-- Services on a server that can't be reached can be deleted. What's left there is removed when it answers again.
-- A compose stack whose migration finished well shows Running, not partly running.
-- A backup that a restart cut short is marked as failed instead of running for good.
+- **No more blank pages.** Every page shows its outline at once, and one unreachable server no longer holds up the rest. On a weak connection the first visit takes a third of the time.
+- **Safe to interrupt.** After a crash or power cut, Passify goes back to the version that worked and finishes or cleans up what was cut off.
+- **Steadier sites.** A stack no longer loses its connections when another service is deployed, and a stopped proxy comes back within seconds.
+- **Faster rebuilds.** Changing a variable no longer installs an app's packages again. If the packages need a new variable, choose Rebuild from scratch.
+- **Better on a phone.** Solid bars, bigger buttons, dialogs that stay above the keyboard.
+- Idle databases use less CPU, from their next deploy.
+- A failed deploy whose old version still runs is shown calmly, with the container's last lines.
+- Services on a server that can't be reached can be deleted.
+- A stack whose migration finished well shows Running.
+- Deploying and copying work when you open the panel by the server's address, without HTTPS.
 
 ### Works differently
 
-- The major version of a Postgres, MySQL or MariaDB can't be changed in its settings any more; use Upgrade, which keeps the data.
+- The major version of a Postgres, MySQL or MariaDB can't be changed in its settings any more; use Upgrade.
 - A domain listed by name always wins over a wildcard that covers it.
-- `passify.json` refuses fields it doesn't know inside `domains`, so a typo can't leave a domain open.
-- Backup copies on this server are counted for each database or volume, not for each run, so more of them can stay.
+- `passify.json` refuses unknown fields inside `domains`, so a typo can't leave a domain open.
+- Backups kept on this server are counted for each database or volume, not for each run.
 - A server can't be removed while something still runs on it.
-- One alert a day for a backup place that takes no copies, instead of one for every backup.
-
-If you go back to 1.6.4, don't save storage settings there: it would drop the SFTP and folder places.
+- If you go back to 1.6.4, don't save storage settings there: it would drop the SFTP and folder places.
 
 ### If you want them
 
