@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -806,7 +807,7 @@ func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error 
 		Deployed bool   `json:"deployed"`
 		engine.BucketUse
 	}
-	list, names := []bucket{}, []string{}
+	list, owned := []bucket{}, map[string]bool{}
 	for _, v := range svcs {
 		if v.Kind != spec.KindBucket {
 			continue
@@ -817,22 +818,63 @@ func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error 
 		}
 		b := full.Spec.Bucket
 		list = append(list, bucket{ID: v.ID, Service: target(v), Bucket: b.Name, Quota: b.Quota, Deployed: v.DeployedRevision > 0})
-		if v.DeployedRevision > 0 {
-			names = append(names, b.Name)
-		}
+		owned[b.Name] = true
 	}
 	out := struct {
 		Running bool     `json:"running"`
 		Size    int64    `json:"sizeBytes"`
 		Buckets []bucket `json:"services"`
-	}{Buckets: list}
+		// Kept are the buckets of services deleted without their files.
+		Kept []bucket `json:"kept"`
+	}{Buckets: list, Kept: []bucket{}}
 	var use map[string]engine.BucketUse
-	out.Running, use = s.eng.SharedStorage(r.Context(), names)
+	out.Running, use = s.eng.SharedStorage(r.Context())
 	for i := range list {
 		list[i].BucketUse = use[list[i].Bucket]
-		out.Size += list[i].Bytes
 	}
+	for name, u := range use {
+		out.Size += u.Bytes
+		if !owned[name] {
+			out.Kept = append(out.Kept, bucket{Bucket: name, BucketUse: u})
+		}
+	}
+	slices.SortFunc(out.Kept, func(a, b bucket) int { return strings.Compare(a.Bucket, b.Bucket) })
 	writeJSON(w, 200, out)
+	return nil
+}
+
+// deleteKeptBucket deletes the files a deleted service left on the shared
+// storage server.
+func (s *Server) deleteKeptBucket(w http.ResponseWriter, r *http.Request) error {
+	name := r.PathValue("bucket")
+	svcs, err := s.st.Services(r.Context(), store.ServiceFilter{})
+	if err != nil {
+		return err
+	}
+	for _, v := range svcs {
+		if v.Kind != spec.KindBucket {
+			continue
+		}
+		full, err := s.st.Service(r.Context(), v.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err // it might be this one's
+		}
+		if full.Spec.IsSharedBucket() && full.Spec.Bucket.Name == name {
+			return errf(409, "in_use", "delete the service with its data instead", "%s belongs to %s", name, target(v))
+		}
+	}
+	n, err := s.eng.DropBucket(r.Context(), name)
+	if errors.Is(err, engine.ErrNoBucket) {
+		return errf(404, "not_found", "see system.shared_storage", "%v", err)
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("deleted a kept bucket", "by", actor(r), "bucket", name, "files", n)
+	writeJSON(w, 200, map[string]any{"bucket": name, "files": n})
 	return nil
 }
 
@@ -843,7 +885,7 @@ func sharedSwitch(old, new *spec.Service) error {
 		return nil
 	}
 	if old.Kind == spec.KindBucket && new.Kind == spec.KindBucket && old.IsSharedBucket() != new.IsSharedBucket() {
-		return errf(422, "invalid_spec", "create a new bucket service, then copy the files over or restore a backup of this one into it",
+		return errf(422, "invalid_spec", "create a new bucket service, then restore a backup of this one into it",
 			"a bucket can't switch between shared and dedicated after it is created")
 	}
 	if old.Database == nil || new.Database == nil || old.Database.Shared == new.Database.Shared {

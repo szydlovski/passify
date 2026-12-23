@@ -55,6 +55,7 @@ export type SharedPostgres = {
 export type SharedStorage = {
   running: boolean; sizeBytes: number;
   services: { id: string; service: string; bucket: string; quota?: number; deployed: boolean; objects: number; bytes: number }[];
+  kept: { bucket: string; objects: number; bytes: number }[];
 };
 
 export const dataApi = {
@@ -73,6 +74,7 @@ export const dataApi = {
   pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   sharedPostgres: () => call<SharedPostgres>("GET", "/system/shared-postgres"),
   sharedStorage: () => call<SharedStorage>("GET", "/system/shared-storage"),
+  deleteKeptBucket: (name: string) => call<void>("DELETE", `/system/shared-storage/${encodeURIComponent(name)}`, undefined, false, 15 * 60_000),
   // Measuring walks every file, which takes minutes on a big volume.
   volumes: (id: string, size = false) => size
     ? call<MountInfo[]>("GET", `/services/${id}/volumes?size=1`, undefined, false, 15 * 60_000)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -136,35 +137,37 @@ func TestE2ESharedBucket(t *testing.T) {
 		t.Error("a key made a bucket of its own")
 	}
 
-	// Public files are served at the bucket's own domain only.
-	web := func(host string) (int, string) {
-		req, _ := http.NewRequest(http.MethodGet, "http://"+storageIP(t, SharedStorageName)+":3902/", nil)
-		req.Host = host
-		res, err := http.DefaultClient.Do(req)
+	// Public files are served to the proxy alone, by the bucket's own name.
+	addr := e.storageAddr(ctx).String()
+	web := func(at, host string) (int, string) {
+		out, err := exec.Command("docker", "run", "--rm", "--network", at, volumeHelperImage, "wget", "-T", "3", "-qO-", "--header", "Host: "+host, "http://"+addr+":3902/").CombinedOutput()
 		if err != nil {
-			t.Fatal(err)
+			return 0, string(out)
 		}
-		defer res.Body.Close()
-		b, _ := io.ReadAll(res.Body)
-		return res.StatusCode, string(b)
+		return 200, string(out)
 	}
-	if code, body := web(a.Spec.Domains[0].Host); code != 200 || body != "hello index.html" {
+	if code, body := web(sharedStorageNetwork, bucketWebHost(a.Spec.Bucket)); code != 200 || body != "hello index.html" {
 		t.Errorf("website: %d %s", code, body)
 	}
-	if code, _ := web(b.Spec.Domains[0].Host); code != 404 {
-		t.Errorf("staging's website shows something: %d", code)
+	if code, body := web(envNetwork(staging.ID), bucketWebHost(a.Spec.Bucket)); code == 200 {
+		t.Errorf("another environment gets around the proxy: %s", body)
 	}
-	// The domain moves to the other bucket.
-	moved := cloneSpec(b.Spec)
-	moved.Domains[0].Host = a.Spec.Domains[0].Host
-	if err := put(bc, "index.html", "staging"); err != nil {
-		t.Fatal(err)
+	if c, err := net.DialTimeout("tcp", net.JoinHostPort(envIP(t, staging.ID), "3902"), time.Second); err == nil {
+		c.Close()
+		t.Error("public files are served in the environments")
 	}
-	if err := e.bucketWebsite(ctx, nil, b, SharedStorageName, moved); err != nil {
-		t.Fatal(err)
+	routes, err := e.Routes(ctx)
+	if err != nil || len(routes) != 2 {
+		t.Fatalf("routes %+v %v", routes, err)
 	}
-	if code, body := web(a.Spec.Domains[0].Host); code != 200 || body != "staging" {
-		t.Errorf("moved domain: %d %s", code, body)
+	for _, r := range routes {
+		want := a
+		if r.ServiceID == b.ID {
+			want = b
+		}
+		if r.Upstream != addr+":3902" || r.UpstreamHost != bucketWebHost(want.Spec.Bucket) {
+			t.Errorf("route %+v", r)
+		}
 	}
 
 	// A size limit holds.
@@ -179,7 +182,7 @@ func TestE2ESharedBucket(t *testing.T) {
 	op(a, func(ctx context.Context, rep *ops.Reporter) error { return e.Stop(ctx, rep, a, a.Spec) })
 	_, err = get(ac, "index.html")
 	denied("a stopped bucket's", err)
-	if _, err := get(bc, "index.html"); err != nil {
+	if err := put(bc, "x", "y"); err != nil {
 		t.Errorf("the other bucket: %v", err)
 	}
 	sts, _ := e.Statuses(ctx)
@@ -190,8 +193,25 @@ func TestE2ESharedBucket(t *testing.T) {
 	if got, err := get(ac, "index.html"); err != nil || got != "hello index.html" {
 		t.Errorf("after a start: %q %v", got, err)
 	}
-	if running, use := e.SharedStorage(ctx, []string{ac.Bucket}); !running || use[ac.Bucket].Objects != 4 {
+	if running, use := e.SharedStorage(ctx); !running || use[ac.Bucket].Objects != 4 {
 		t.Errorf("use %v %+v", running, use)
+	}
+
+	// A bucket being deleted isn't opened again by someone else's deploy.
+	if err := e.closeBucket(ctx, a, a.Spec.Bucket); err != nil {
+		t.Fatal(err)
+	}
+	e.syncSharedWebsites(ctx)
+	if code, body := web(sharedStorageNetwork, bucketWebHost(a.Spec.Bucket)); code == 200 {
+		t.Errorf("a closed bucket is public again: %s", body)
+	}
+
+	// Killed while it was made, the server has no configuration: the next
+	// deploy puts it in.
+	recreateWithoutConfig(t, e)
+	op(b, func(ctx context.Context, rep *ops.Reporter) error { return e.Deploy(ctx, rep, b, b.Spec, 1) })
+	if got, err := get(bc, "index.html"); err == nil {
+		t.Errorf("staging has an index: %s", got)
 	}
 
 	// Deleted without purge the files stay, closed; with purge they go.
@@ -212,18 +232,53 @@ func TestE2ESharedBucket(t *testing.T) {
 	if err != nil || names[bc.Bucket] || !names[ac.Bucket] {
 		t.Errorf("buckets %v %v", names, err)
 	}
+	if n, err := e.DropBucket(ctx, ac.Bucket); err != nil || n != 4 {
+		t.Errorf("delete the kept files: %d %v", n, err)
+	}
+	if _, err := e.DropBucket(ctx, ac.Bucket); !errors.Is(err, ErrNoBucket) {
+		t.Errorf("again: %v", err)
+	}
 	out, err := e.garage(ctx, SharedStorageName, "key", "list")
 	if err != nil || strings.Contains(out, "GK") {
 		t.Errorf("keys are left: %s %v", out, err)
 	}
-	time.Sleep(time.Second)
-	if left, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=passify-pipe-").Output(); len(bytes.TrimSpace(left)) > 0 {
+	var left []byte
+	for range 20 {
+		if left, _ = exec.Command("docker", "ps", "-aq", "--filter", "name=passify-pipe-").Output(); len(bytes.TrimSpace(left)) == 0 {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if len(bytes.TrimSpace(left)) > 0 {
 		t.Errorf("helper containers are left: %s", left)
 	}
 	e.RemoveEnvNetwork(ctx, staging.ID)
 	if exec.Command("docker", "network", "inspect", envNetwork(staging.ID)).Run() == nil {
 		t.Error("the shared server kept staging's network alive")
 	}
+}
+
+// recreateWithoutConfig leaves the storage server as a passifyd killed in
+// the middle of making it would.
+func recreateWithoutConfig(t *testing.T, e *Engine) {
+	t.Helper()
+	image := (&spec.Bucket{Version: spec.GarageVersion}).Image()
+	for _, args := range [][]string{{"rm", "-f", SharedStorageName},
+		{"create", "--name", SharedStorageName, "--network", sharedStorageNetwork, "--ip", e.storageAddr(context.Background()).String(),
+			"-v", sharedStorageVolume + ":" + spec.BucketDataDir, image}} {
+		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", args, out)
+		}
+	}
+}
+
+func envIP(t *testing.T, env string) string {
+	t.Helper()
+	out, err := exec.Command("docker", "inspect", "-f", `{{(index .NetworkSettings.Networks "`+envNetwork(env)+`").IPAddress}}`, SharedStorageName).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 type zeros struct{}

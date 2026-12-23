@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/exec"
 	"strings"
 	"sync"
@@ -50,15 +52,6 @@ func (e *Engine) ensureSharedStorage(ctx context.Context, rep *ops.Reporter) err
 	e = e.main
 	sharedStorageMu.Lock()
 	defer sharedStorageMu.Unlock()
-	if c, err := e.docker.ContainerInspect(ctx, SharedStorageName, client.ContainerInspectOptions{}); err == nil {
-		if !c.Container.State.Running {
-			rep.Logf("starting the shared storage server")
-			if _, err := e.docker.ContainerStart(ctx, SharedStorageName, client.ContainerStartOptions{}); err != nil {
-				return fmt.Errorf("start the shared storage server: %w", err)
-			}
-		}
-		return e.storageReady(ctx, rep, SharedStorageName)
-	}
 	key, err := e.st.Setting(ctx, sharedStorageSecret)
 	if errors.Is(err, store.ErrNotFound) || err == nil && len(key) == 0 {
 		key = []byte(secret.Token(32))
@@ -67,14 +60,37 @@ func (e *Engine) ensureSharedStorage(ctx context.Context, rep *ops.Reporter) err
 	if err != nil {
 		return err
 	}
+	start := func(id string, addr netip.Addr) error {
+		// Every time: making it may have been cut short before the file was in.
+		conf := storageConfig(string(key), spec.BucketRegion, addr.String())
+		if err := copyFile(ctx, e.docker, id, "/etc", "garage.toml", []byte(conf)); err != nil {
+			return fmt.Errorf("set up the shared storage server: %w", err)
+		}
+		if _, err := e.docker.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+			return fmt.Errorf("start the shared storage server: %w", err)
+		}
+		return e.storageReady(ctx, rep, SharedStorageName)
+	}
+	if c, err := e.docker.ContainerInspect(ctx, SharedStorageName, client.ContainerInspectOptions{}); err == nil {
+		if c.Container.State.Running {
+			return e.storageReady(ctx, rep, SharedStorageName)
+		}
+		addr := e.storageAddr(ctx)
+		if !addr.IsValid() {
+			return errors.New("the shared storage server lost its network; remove the container passify-storage (the files are in a volume) and deploy again")
+		}
+		rep.Logf("starting the shared storage server")
+		return start(SharedStorageName, addr)
+	}
 	image := (&spec.Bucket{Version: spec.GarageVersion}).Image()
 	if !e.imageExists(ctx, image) {
 		rep.Logf("downloading the storage server")
 		if err := e.pull(ctx, image, io.Discard); err != nil {
-			return fmt.Errorf("download the storage server: %w", err)
+			return fmt.Errorf("download the storage server: %s", strings.ReplaceAll(err.Error(), image, "it"))
 		}
 	}
-	if err := e.ensureNetwork(ctx, sharedStorageNetwork); err != nil {
+	addr, err := e.storageNetwork(ctx)
+	if err != nil {
 		return err
 	}
 	grace := 30
@@ -87,25 +103,84 @@ func (e *Engine) ensureSharedStorage(ctx context.Context, rep *ops.Reporter) err
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 			LogConfig:     logConfig(),
 		},
-		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{sharedStorageNetwork: {}}},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			sharedStorageNetwork: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: addr}}}},
 	})
 	if err != nil {
 		return fmt.Errorf("create the shared storage server: %w", err)
 	}
-	err = copyFile(ctx, e.docker, res.ID, "/etc", "garage.toml", []byte(storageConfig(string(key), spec.BucketRegion)))
-	if err == nil {
-		_, err = e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{})
-	}
-	if err != nil {
-		// Half made, it would be taken for the real one next time.
-		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
-		return fmt.Errorf("start the shared storage server: %w", err)
-	}
-	if err := e.storageReady(ctx, rep, SharedStorageName); err != nil {
+	if err := start(res.ID, addr); err != nil {
 		return err
 	}
 	rep.Logf("shared storage server ready")
 	return nil
+}
+
+// storageNetwork makes the network only the proxy and the storage server are
+// on, and says which address the server has there. Public files are served
+// on that address alone, so nothing gets around the proxy and what protects
+// a domain there; and the proxy finds the server by it, not by a name that a
+// service could take.
+func (e *Engine) storageNetwork(ctx context.Context) (netip.Addr, error) {
+	in, err := e.docker.NetworkInspect(ctx, sharedStorageNetwork, client.NetworkInspectOptions{})
+	if err == nil {
+		for _, c := range in.Network.IPAM.Config {
+			if c.IPRange.IsValid() {
+				return lastAddr(c.Subnet), nil
+			}
+		}
+		return netip.Addr{}, fmt.Errorf("a Docker network named %s exists already", sharedStorageNetwork)
+	}
+	// Docker gives a fixed address only in a subnet that was asked for, so it
+	// picks a free one first.
+	probe := sharedStorageNetwork + "-probe"
+	_, _ = e.docker.NetworkRemove(ctx, probe, client.NetworkRemoveOptions{})
+	if err := e.ensureNetwork(ctx, probe); err != nil {
+		return netip.Addr{}, err
+	}
+	in, err = e.docker.NetworkInspect(ctx, probe, client.NetworkInspectOptions{})
+	_, _ = e.docker.NetworkRemove(context.WithoutCancel(ctx), probe, client.NetworkRemoveOptions{})
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, c := range in.Network.IPAM.Config {
+		if !c.Subnet.Addr().Is4() || c.Subnet.Bits() > 28 {
+			continue
+		}
+		// The proxy gets an address from the lower half, the server the last one.
+		low := netip.PrefixFrom(c.Subnet.Addr(), c.Subnet.Bits()+1)
+		_, err := e.docker.NetworkCreate(ctx, sharedStorageNetwork, client.NetworkCreateOptions{
+			Driver: "bridge", Labels: map[string]string{LabelManaged: "true"},
+			IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: c.Subnet, IPRange: low}}},
+		})
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("create network %s: %w", sharedStorageNetwork, err)
+		}
+		return lastAddr(c.Subnet), nil
+	}
+	return netip.Addr{}, errors.New("Docker has no free IPv4 network for the shared storage server")
+}
+
+// lastAddr is the last address of an IPv4 network a machine can have.
+func lastAddr(p netip.Prefix) netip.Addr {
+	a := p.Masked().Addr().As4()
+	n := binary.BigEndian.Uint32(a[:]) | (1<<(32-p.Bits()) - 1)
+	binary.BigEndian.PutUint32(a[:], n-1)
+	return netip.AddrFrom4(a)
+}
+
+// storageAddr is the storage server's address on the network it shares with
+// the proxy; not valid when there is no server.
+func (e *Engine) storageAddr(ctx context.Context) netip.Addr {
+	c, err := e.main.docker.ContainerInspect(ctx, SharedStorageName, client.ContainerInspectOptions{})
+	if err != nil || c.Container.NetworkSettings == nil {
+		return netip.Addr{}
+	}
+	n := c.Container.NetworkSettings.Networks[sharedStorageNetwork]
+	if n == nil || n.IPAMConfig == nil {
+		return netip.Addr{}
+	}
+	return n.IPAMConfig.IPv4Address
 }
 
 func (e *Engine) storageRunning(ctx context.Context) bool {
@@ -155,7 +230,9 @@ func (e *Engine) deploySharedBucket(ctx context.Context, rep *ops.Reporter, s st
 
 // closeBucket takes a bucket's key away from it and ends its website.
 func (e *Engine) closeBucket(ctx context.Context, s store.Service, b *spec.Bucket) error {
-	e.main.websites.Delete(s.ID)
+	websiteMu.Lock()
+	defer websiteMu.Unlock()
+	e.websiteState(s.ID, websiteClosed)
 	if _, err := e.garage(ctx, SharedStorageName, "bucket", "website", "--deny", b.Name); err != nil {
 		return err
 	}
@@ -233,25 +310,10 @@ func (e *Engine) removeSharedBucket(ctx context.Context, rep *ops.Reporter, s st
 	if err := e.closeBucket(ctx, s, b); err != nil {
 		return err
 	}
-	// Its domains may go to another bucket, and it can't be deleted with them.
-	info, err := e.bucketInfo(ctx, SharedStorageName, b.Name)
-	if err != nil {
-		return err
-	}
-	for _, h := range info.GlobalAliases {
-		if h != b.Name {
-			if _, err := e.garage(ctx, SharedStorageName, "bucket", "unalias", h); err != nil {
-				return err
-			}
-		}
-	}
 	if purge {
 		rep.Step("Delete files")
-		n, err := e.emptyBucket(ctx, b)
+		n, err := e.purgeBucket(ctx, b.Name)
 		if err != nil {
-			return fmt.Errorf("delete the files of %s: %w", b.Name, err)
-		}
-		if _, err := e.garage(ctx, SharedStorageName, "bucket", "delete", "--yes", b.Name); err != nil {
 			return err
 		}
 		rep.Logf("bucket %s and its %d files deleted", b.Name, n)
@@ -278,6 +340,36 @@ func (e *Engine) bucketNames(ctx context.Context) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// purgeBucket deletes a closed shared bucket and its files.
+func (e *Engine) purgeBucket(ctx context.Context, name string) (int, error) {
+	n, err := e.emptyBucket(ctx, &spec.Bucket{Name: name, Region: spec.BucketRegion})
+	if err != nil {
+		return n, fmt.Errorf("delete the files of %s: %w", name, err)
+	}
+	_, err = e.garage(ctx, SharedStorageName, "bucket", "delete", "--yes", name)
+	return n, err
+}
+
+// ErrNoBucket: no such bucket is left on the shared storage server.
+var ErrNoBucket = errors.New("no such bucket on the shared storage server")
+
+// DropBucket deletes a shared bucket whose service was deleted without its
+// files. The caller makes sure that no service has it.
+func (e *Engine) DropBucket(ctx context.Context, name string) (int, error) {
+	e = e.main
+	if !e.storageRunning(ctx) {
+		return 0, errors.New("the shared storage server isn't running")
+	}
+	all, err := e.bucketNames(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !all[name] {
+		return 0, ErrNoBucket
+	}
+	return e.purgeBucket(ctx, name)
 }
 
 // emptyBucket deletes everything in a bucket nobody else can write to any
@@ -380,12 +472,22 @@ func (e *Engine) dialContainer(ctx context.Context, ctr string, port int) (net.C
 		return nil, err
 	}
 	return &pipeConn{in: in, out: out, close: func() {
+		defer cancel()
 		_ = in.Close()
-		rm := exec.Command("docker", "rm", "-f", name)
-		rm.Env = cmd.Env
-		_ = rm.Run()
-		cancel()
-		_ = cmd.Wait()
+		gone := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(gone) }()
+		// A connection that was never used may still be starting its helper:
+		// giving up on it here would leave the container behind.
+		for range 60 {
+			rm := exec.Command("docker", "rm", "-f", name)
+			rm.Env = cmd.Env
+			_ = rm.Run()
+			select {
+			case <-gone:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 	}}, nil
 }
 
@@ -421,8 +523,8 @@ type BucketUse struct {
 }
 
 // SharedStorage says whether the shared storage server runs, and what each
-// of the named buckets holds.
-func (e *Engine) SharedStorage(ctx context.Context, names []string) (running bool, use map[string]BucketUse) {
+// bucket on it holds.
+func (e *Engine) SharedStorage(ctx context.Context) (running bool, use map[string]BucketUse) {
 	e = e.main
 	use = map[string]BucketUse{}
 	if !e.storageRunning(ctx) {
@@ -430,10 +532,14 @@ func (e *Engine) SharedStorage(ctx context.Context, names []string) (running boo
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	names, err := e.bucketNames(ctx)
+	if err != nil {
+		return true, use
+	}
 	var mu sync.Mutex
 	var g errgroup.Group
 	g.SetLimit(bucketConns)
-	for _, n := range names {
+	for n := range names {
 		g.Go(func() error {
 			if info, err := e.bucketInfo(ctx, SharedStorageName, n); err == nil {
 				mu.Lock()

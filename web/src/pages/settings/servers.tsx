@@ -1,7 +1,8 @@
 import { Link } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api";
 import { bytes } from "../../metrics";
+import { useConfirm, useReadOnly, useToast } from "../../ui";
 
 // SharedPostgresCard: the Postgres server shared databases live on.
 export function SharedPostgresCard() {
@@ -36,6 +37,18 @@ export function SharedPostgresCard() {
 // SharedStorageCard: the storage server shared buckets live on.
 export function SharedStorageCard() {
   const q = useQuery({ queryKey: ["shared-storage"], queryFn: api.sharedStorage });
+  const qc = useQueryClient();
+  const ask = useConfirm();
+  const toast = useToast();
+  const readOnly = useReadOnly();
+  const drop = async (name: string, files: number) => {
+    const ok = await ask({
+      title: `Delete the files of ${name}?`, confirmLabel: "Delete", busyLabel: "Deleting", danger: true,
+      body: <>Its service is gone already. {files === 1 ? "Its one file is" : `All ${files} files are`} deleted for good.</>,
+      run: async () => { await api.deleteKeptBucket(name); await qc.invalidateQueries({ queryKey: ["shared-storage"] }); },
+    });
+    if (ok) toast({ title: `Files of ${name} deleted` });
+  };
   const d = q.data;
   if (!d || (!d.running && d.services.length === 0)) return null;
   return (
@@ -59,6 +72,24 @@ export function SharedStorageCard() {
             ))}
           </tbody>
         </table></div>
+      )}
+      {d.kept.length > 0 && (
+        <details style={{ marginTop: 10 }}>
+          <summary className="muted" style={{ fontSize: 13 }}>Files of deleted services ({bytes(d.kept.reduce((n, x) => n + x.bytes, 0))})</summary>
+          <div className="table-wrap" style={{ marginTop: 6 }}><table className="t">
+            <thead><tr><th>Bucket</th><th>Files</th><th>Size</th><th /></tr></thead>
+            <tbody>
+              {d.kept.map((x) => (
+                <tr key={x.bucket}>
+                  <td className="mono">{x.bucket}</td>
+                  <td className="mono">{x.objects}</td>
+                  <td className="mono">{bytes(x.bytes)}</td>
+                  <td style={{ textAlign: "right" }}>{!readOnly && <button className="btn sm danger" onClick={() => drop(x.bucket, x.objects)}>Delete</button>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        </details>
       )}
     </div>
   );

@@ -183,6 +183,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		}
 		err := x.pull(ctx, image, out)
 		w.Flush()
+		if err != nil && sp.Kind == spec.KindBucket {
+			err = errors.New(strings.ReplaceAll(err.Error(), image, "the storage server"))
+		}
 		if err != nil {
 			if !x.imageExists(ctx, image) || !x.keepLocal(ctx, image, err) {
 				return err

@@ -11,8 +11,6 @@
 
 **Changed**
 
-- A domain taken off a bucket stops serving its public files on the storage
-  server as well. Before, only the proxy stopped sending visitors there.
 - The panel preselects Shared for a new bucket. The API, CLI and MCP still make
   a dedicated one unless asked.
 
@@ -24,4 +22,12 @@
 - The shared storage server runs on the main server. Services on other servers
   reach it over the mesh.
 - Deleting a shared bucket keeps its files on the server, closed, unless you
-  delete the data too.
+  delete the data too. **Settings → Servers** lists such files and can delete
+  them.
+- Public files of a shared bucket are served to the proxy alone, so a password
+  or sign-in on the domain can't be avoided from another service.
+
+**Fixed**
+
+- A failed step while setting up a bucket could write the bucket's secret key
+  into the operation's error. Errors no longer show what they were given.

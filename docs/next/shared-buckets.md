@@ -22,4 +22,4 @@ mesh.
 
 Shared or dedicated is fixed once a bucket is created. Stopping a shared bucket
 closes its key. Deleting it keeps the files, closed, unless you delete the data
-too.
+too. **Settings → Servers** lists files kept this way, and can delete them.

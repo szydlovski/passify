@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"passify/internal/ops"
@@ -21,10 +22,11 @@ import (
 // garageConfig is the server's configuration. The RPC secret is derived
 // from the secret key, so it never has to be stored on its own.
 func garageConfig(b *spec.Bucket) string {
-	return storageConfig(b.SecretKey, b.RegionName())
+	return storageConfig(b.SecretKey, b.RegionName(), "0.0.0.0")
 }
 
-func storageConfig(secretKey, region string) string {
+// webAddr is the address public files are served on: they need no key.
+func storageConfig(secretKey, region, webAddr string) string {
 	sum := sha256.Sum256([]byte("passify garage rpc " + secretKey))
 	return fmt.Sprintf(`metadata_dir = "%[1]s/meta"
 data_dir = "%[1]s/data"
@@ -40,11 +42,14 @@ api_bind_addr = "0.0.0.0:%[4]d"
 root_domain = ".s3.passify.internal"
 
 [s3_web]
-bind_addr = "0.0.0.0:%[5]d"
-root_domain = ".web.passify.internal"
+bind_addr = "%[6]s:%[5]d"
+root_domain = "%[7]s"
 index = "index.html"
-`, spec.BucketDataDir, hex.EncodeToString(sum[:]), region, spec.BucketAPIPort, spec.BucketWebPort)
+`, spec.BucketDataDir, hex.EncodeToString(sum[:]), region, spec.BucketAPIPort, spec.BucketWebPort, webAddr, bucketWebRoot)
 }
+
+// bucketWebRoot follows a bucket's name in the host its files answer to.
+const bucketWebRoot = ".web.passify.internal"
 
 // garage runs the Garage CLI in the server's container.
 func (e *Engine) garage(ctx context.Context, ctr string, args ...string) (string, error) {
@@ -53,7 +58,8 @@ func (e *Engine) garage(ctx context.Context, ctr string, args ...string) (string
 		return out, err
 	}
 	if code != 0 {
-		return out, fmt.Errorf("storage %s: %s", strings.Join(args, " "), lastLine(out))
+		// Only what was tried: the arguments may hold a key.
+		return out, fmt.Errorf("storage %s: %s", strings.Join(args[:min(2, len(args))], " "), lastLine(out))
 	}
 	return out, nil
 }
@@ -142,14 +148,21 @@ func (e *Engine) setupOne(ctx context.Context, rep *ops.Reporter, s store.Servic
 	if _, err := e.garage(ctx, ctr, "bucket", "set-quotas", "--max-size", quota, b.Name); err != nil {
 		rep.Logf("warning: quota: %v", err)
 	}
+	if b.Shared {
+		websiteMu.Lock()
+		defer websiteMu.Unlock()
+		e.main.websites.Delete(s.ID) // the server may be a new one
+		return e.sharedWebsite(ctx, s, sp)
+	}
 	return e.bucketWebsite(ctx, rep, s, ctr, sp)
 }
 
-// bucketWebsite serves the bucket's files at every domain on the web
-// port: Garage picks the bucket by host name, so each host becomes an
-// alias of the bucket, and a host that is gone stops being one.
-func (e *Engine) bucketWebsite(ctx context.Context, rep *ops.Reporter, s store.Service, ctr string, sp *spec.Service) error {
-	b := sp.Bucket
+// websiteMu is held while the shared server's websites change, so an older
+// list of services can't undo what a newer one did.
+var websiteMu sync.Mutex
+
+// websiteHosts are the domains that serve a bucket's files.
+func (e *Engine) websiteHosts(ctx context.Context, s store.Service, sp *spec.Service) []string {
 	platform := e.PlatformDomain(ctx)
 	var hosts []string
 	for _, d := range sp.Served() {
@@ -159,47 +172,55 @@ func (e *Engine) bucketWebsite(ctx context.Context, rep *ops.Reporter, s store.S
 			}
 		}
 	}
-	slices.Sort(hosts)
+	return hosts
+}
+
+// sharedWebsite serves a shared bucket's files while it has a domain for
+// them. The proxy asks for them by the bucket's own name (bucketWebHost):
+// the storage server never learns of domains, so no bucket can take
+// another's.
+func (e *Engine) sharedWebsite(ctx context.Context, s store.Service, sp *spec.Service) error {
+	access := "--deny"
+	if len(e.websiteHosts(ctx, s, sp)) > 0 {
+		access = "--allow"
+	}
+	if e.websiteState(s.ID, "") == access {
+		return nil
+	}
+	if _, err := e.garage(ctx, SharedStorageName, "bucket", "website", access, sp.Bucket.Name); err != nil {
+		return err
+	}
+	e.websiteState(s.ID, access)
+	return nil
+}
+
+// bucketWebHost is the host the shared storage server knows a bucket's
+// public files by.
+func bucketWebHost(b *spec.Bucket) string { return b.Name + bucketWebRoot }
+
+// bucketWebsite serves a dedicated bucket's files at every domain on the
+// web port: the server picks the bucket by host name, so each host becomes
+// an alias of the bucket.
+func (e *Engine) bucketWebsite(ctx context.Context, rep *ops.Reporter, s store.Service, ctr string, sp *spec.Service) error {
+	b, hosts := sp.Bucket, e.websiteHosts(ctx, s, sp)
 	// Asked with every change of routes, and most change nothing here.
-	state := ctr + " " + b.Name + " " + strings.Join(hosts, " ")
+	state := ctr + " " + strings.Join(hosts, " ")
 	if rep == nil && e.websiteState(s.ID, "") == state {
 		return nil
 	}
-	info, err := e.bucketInfo(ctx, ctr, b.Name)
-	if err != nil {
-		return err
-	}
-	for _, h := range info.GlobalAliases {
-		if h != b.Name && !slices.Contains(hosts, h) {
-			if _, err := e.garage(ctx, ctr, "bucket", "unalias", h); err != nil {
-				return err
-			}
+	if len(hosts) == 0 {
+		if _, err := e.garage(ctx, ctr, "bucket", "website", "--deny", b.Name); err == nil {
+			e.websiteState(s.ID, state)
 		}
+		return nil
 	}
-	access := "--deny"
-	if len(hosts) > 0 {
-		access = "--allow"
-	}
-	if _, err := e.garage(ctx, ctr, "bucket", "website", access, b.Name); err != nil {
+	if _, err := e.garage(ctx, ctr, "bucket", "website", "--allow", b.Name); err != nil {
 		return err
 	}
 	failed := false
 	for _, h := range hosts {
-		if slices.Contains(info.GlobalAliases, h) {
+		if _, err := e.garage(ctx, ctr, "bucket", "info", h); err == nil {
 			continue
-		}
-		if !strings.Contains(h, ".") {
-			// It could be the name of another bucket on a shared server.
-			if rep != nil {
-				rep.Logf("warning: %s can't serve public files: it has no dot", h)
-			}
-			continue
-		}
-		// The domain moved here from another bucket of the same server.
-		if other, err := e.bucketInfo(ctx, ctr, h); err == nil && other.ID != info.ID && len(other.GlobalAliases) > 1 {
-			if _, err := e.garage(ctx, ctr, "bucket", "unalias", h); err != nil {
-				return err
-			}
 		}
 		if _, err := e.garage(ctx, ctr, "bucket", "alias", b.Name, h); err != nil {
 			failed = true
@@ -222,10 +243,10 @@ func (e *Engine) bucketWebsite(ctx context.Context, rep *ops.Reporter, s store.S
 // service.
 func (e *Engine) websiteState(id, state string) string {
 	if state != "" {
-		e.websites.Store(id, state)
+		e.main.websites.Store(id, state)
 		return state
 	}
-	v, _ := e.websites.Load(id)
+	v, _ := e.main.websites.Load(id)
 	was, _ := v.(string)
 	return was
 }
@@ -266,28 +287,56 @@ func (e *Engine) garageJSON(ctx context.Context, ctr, call, payload string, out 
 	return errors.New("the storage server gave no answer")
 }
 
-// syncBucketWebsites keeps website hosts in step after a routes-only
-// change of a bucket's domains.
+// syncBucketWebsites keeps websites in step after a routes-only change of a
+// bucket's domains.
 func (e *Engine) syncBucketWebsites(ctx context.Context, svcs []store.Service) {
+	shared := false
 	for _, s := range svcs {
 		if s.Kind != spec.KindBucket || s.Spec == nil || s.Spec.Bucket == nil || s.Desired != "running" {
 			continue
 		}
-		x, live := e.main, SharedStorageName
-		if !s.Spec.IsSharedBucket() {
-			if live = e.Live(s.ID); live == "" {
-				continue
-			}
-			var err error
-			if x, err = e.at(ctx, s.ID); err != nil {
-				continue
-			}
+		if s.Spec.IsSharedBucket() {
+			shared = true
+			continue
+		}
+		live := e.Live(s.ID)
+		if live == "" {
+			continue
+		}
+		x, err := e.at(ctx, s.ID)
+		if err != nil {
+			continue
 		}
 		if err := x.bucketWebsite(ctx, nil, s, live, s.Spec); err != nil {
 			e.log.Warn("bucket website", "service", s.Name, "err", err)
 		}
 	}
+	if shared {
+		e.main.syncSharedWebsites(ctx)
+	}
 }
+
+func (e *Engine) syncSharedWebsites(ctx context.Context) {
+	websiteMu.Lock()
+	defer websiteMu.Unlock()
+	// Read again: the caller's list may be older than another sync's.
+	svcs, err := e.st.AllDeployed(ctx)
+	if err != nil || !e.storageRunning(ctx) {
+		return
+	}
+	for _, s := range svcs {
+		// A closed one is being stopped or deleted; opening it is setupOne's.
+		if s.Spec == nil || !s.Spec.IsSharedBucket() || s.Desired != "running" || e.websiteState(s.ID, "") == websiteClosed {
+			continue
+		}
+		if err := e.sharedWebsite(ctx, s, s.Spec); err != nil {
+			e.log.Warn("bucket website", "service", s.Name, "err", err)
+		}
+	}
+}
+
+// websiteClosed is the state of a bucket that was closed.
+const websiteClosed = "closed"
 
 // bucketRef resolves ${{files.<field>}}.
 func (e *Engine) bucketRef(ctx context.Context, s store.Service, sp *spec.Service, field string) (string, error) {
