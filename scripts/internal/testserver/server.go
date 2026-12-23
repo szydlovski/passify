@@ -23,6 +23,7 @@ type Server struct {
 	script string // fleet.sh
 	Name   string // FLEET
 	Nodes  int
+	Disk   int // MiB each server has for Docker and Passify; 0: no limit
 
 	URL, Token, IP string
 	HTTP           *http.Client
@@ -39,6 +40,9 @@ func New(script, what string, nodes int) *Server {
 func (s *Server) Fleet(args ...string) (string, error) {
 	cmd := exec.Command(s.script, args...)
 	cmd.Env = append(os.Environ(), "FLEET="+s.Name, fmt.Sprintf("FLEET_NODES=%d", s.Nodes))
+	if s.Disk > 0 {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("FLEET_DISK=%d", s.Disk))
+	}
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
