@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
@@ -168,6 +169,15 @@ func (x *Engine) cleanUpContainers(ctx context.Context, rep *ops.Reporter, s sto
 			return true, errors.Join(left, err)
 		}
 	}
+	if s.Desired == "running" {
+		// What was cut off may have been stopping it.
+		if err := x.settleStop(ctx, live, sp.Grace()); err != nil {
+			return true, err
+		}
+		if in, err = x.docker.ContainerInspect(ctx, live, client.ContainerInspectOptions{}); err != nil {
+			return true, err
+		}
+	}
 	switch up := in.Container.State.Running || in.Container.State.Restarting; {
 	case up && s.Desired == "stopped":
 		if err := x.stop(ctx, rep, live, sp.Grace()); err != nil {
@@ -205,6 +215,16 @@ func (x *Engine) cleanUpStack(ctx context.Context, rep *ops.Reporter, s store.Se
 			}
 		}
 		return nil
+	}
+	for _, c := range list {
+		if c.State == container.StateRunning { // or on its way down
+			if err := x.settleStop(ctx, c.ID, 10); err != nil && !cerrdefs.IsNotFound(err) {
+				return err
+			}
+		}
+	}
+	if list, err = x.stackContainers(ctx, s); err != nil {
+		return err
 	}
 	place := func(c container.Summary) string {
 		return c.Labels[composeServiceLabel] + " " + cmp.Or(c.Labels["com.docker.compose.container-number"], "1")
