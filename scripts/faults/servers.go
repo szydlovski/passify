@@ -41,11 +41,12 @@ func lostServer(l *lab) error {
 		{"it hangs", fleet("freeze", "node2"), fleet("thaw", "node2")},
 		{"its agent is killed", l.killAgent, nil},
 	}
+	delays := []time.Duration{0, 1500 * time.Millisecond}
 	if l.lost > 5*time.Minute { // the short ones have had their turn
-		faults = faults[:1]
+		faults, delays = faults[:1], delays[1:]
 	}
 	for _, f := range faults {
-		for _, delay := range []time.Duration{0, 1500 * time.Millisecond} {
+		for _, delay := range delays {
 			when := fmt.Sprintf("%dms into a deploy to node2 %s", delay.Milliseconds(), f.name)
 			now++
 			if err := l.save(far, spec(now)); err != nil {
