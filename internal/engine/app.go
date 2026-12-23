@@ -657,10 +657,20 @@ func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace
 	rep.Logf("stopping %s (up to %ds for a clean exit)", name, grace)
 	start := time.Now()
 	e.stopping.Store(e.stopKey(name), start)
-	if _, err := e.docker.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
+	// Docker carries out a stop it was asked for, also when the operation is
+	// cancelled: wait for it, or it would stop what is started again next.
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() {
+		time.AfterFunc(time.Duration(grace)*time.Second+stopMargin, cancel)
+	})()
+	if _, err := e.docker.ContainerStop(sctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
 		return fmt.Errorf("stop %s: %w", name, err)
 	}
 	e.stopping.Delete(e.stopKey(name))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	took := time.Since(start).Round(100 * time.Millisecond)
 	if in, err := e.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{}); err == nil &&
 		in.Container.State != nil && in.Container.State.ExitCode == 137 && took >= time.Duration(grace)*time.Second {
