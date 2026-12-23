@@ -156,7 +156,7 @@ func TestE2EProtectedDomain(t *testing.T) {
 	if r := uptime.Ask(ctx, probe); !r.OK || r.Status != 302 {
 		t.Errorf("without its cookie the check sees the sign-in redirect: %+v", r)
 	}
-	probe.Cookie = &http.Cookie{Name: "passify_probe", Value: d.srv.ProbeToken(ctx, c.Service.ID)}
+	probe.Cookie = &http.Cookie{Name: "passify_probe", Value: d.srv.ProbeToken(ctx, c.Service.ID, probe.Host)}
 	probe.Status = 200
 	if r := uptime.Ask(ctx, probe); !r.OK {
 		t.Errorf("probe: %+v", r)

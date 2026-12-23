@@ -6,8 +6,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"passify/internal/mesh"
 	"passify/internal/ops"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -372,9 +376,9 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // containers so Passify can find them. The user's file is never modified.
 func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (path string, names []string, err error) {
 	// Read as the deploy will run it: variables filled in from .env.
-	raw, err := output(ctx, dir, env, "docker", "compose", "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
+	raw, err := composeConfig(ctx, dir, file, composeProject(s), env)
 	if err != nil {
-		return "", nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		return "", nil, err
 	}
 	var parsed struct {
 		Services map[string]struct {
@@ -386,7 +390,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		return "", nil, fmt.Errorf("compose config: %w", err)
 	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
-		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file), composeProject(s))
+		risks, err := composeHostAccess(raw, filepath.Dir(file), composeProject(s))
 		if err != nil {
 			return "", nil, err
 		}
@@ -562,11 +566,62 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 // what it asks for that reaches past its own containers. Reading it with
 // variables left unfilled would miss network_mode: ${X:-host} and the like.
 func checkComposeFile(ctx context.Context, dir, file, proj string, env []string) ([]string, error) {
-	raw, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution")
+	raw, err := composeConfig(ctx, dir, file, proj, env)
 	if err != nil {
-		return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		return nil, err
 	}
-	return composeHostAccess([]byte(raw), filepath.Dir(file), proj)
+	return composeHostAccess(raw, filepath.Dir(file), proj)
+}
+
+// composeConfig is a compose file as JSON, the way a deploy runs it.
+func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([]byte, error) {
+	read := func(more ...string) ([]byte, error) {
+		raw, err := output(ctx, dir, env, "docker", append([]string{"compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
+		if err != nil {
+			return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		}
+		return []byte(raw), nil
+	}
+	raw, err := read()
+	if err != nil {
+		return nil, err
+	}
+	// Some versions of Docker Compose list the files a service reads its
+	// variables and labels from only with the variables left unfilled.
+	plain, err := read("--no-interpolate")
+	if err != nil {
+		return nil, err
+	}
+	return addFileLists(raw, plain)
+}
+
+// addFileLists puts the env and label files that only one reading of a
+// compose file lists into another one.
+func addFileLists(raw, from []byte) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	var services map[string]map[string]json.RawMessage
+	var listed struct {
+		Services map[string]map[string]json.RawMessage `json:"services"`
+	}
+	if err := errors.Join(json.Unmarshal(raw, &doc), json.Unmarshal(from, &listed)); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	if err := json.Unmarshal(doc["services"], &services); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	for name, sv := range services {
+		for _, k := range []string{"env_file", "label_file"} {
+			if f := listed.Services[name][k]; f != nil && sv != nil && sv[k] == nil {
+				sv[k] = f
+			}
+		}
+	}
+	b, err := json.Marshal(services)
+	if err != nil {
+		return nil, err
+	}
+	doc["services"] = b
+	return json.Marshal(doc)
 }
 
 // composeEnvKeep are the variables of passifyd's own environment that the
@@ -603,6 +658,9 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 		File     string `json:"file"`
 		External any    `json:"external"`
 	}
+	type hook struct {
+		Privileged bool `json:"privileged"`
+	}
 	var doc struct {
 		Services map[string]struct {
 			Privileged        bool     `json:"privileged"`
@@ -618,6 +676,10 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			CgroupParent      string   `json:"cgroup_parent"`
 			SecurityOpt       []string `json:"security_opt"`
 			UseAPISocket      bool     `json:"use_api_socket"`
+			Provider          any      `json:"provider"`
+			PostStart         []hook   `json:"post_start"`
+			PreStop           []hook   `json:"pre_stop"`
+			LabelFile         []string `json:"label_file"`
 			VolumesFrom       []string `json:"volumes_from"`
 			Volumes           []struct {
 				Type   string `json:"type"`
@@ -631,6 +693,11 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 				Dockerfile         string            `json:"dockerfile"`
 				AdditionalContexts map[string]string `json:"additional_contexts"`
 				Entitlements       []string          `json:"entitlements"`
+				Network            string            `json:"network"`
+				Privileged         bool              `json:"privileged"`
+				SSH                []string          `json:"ssh"`
+				CacheFrom          []string          `json:"cache_from"`
+				CacheTo            []string          `json:"cache_to"`
 			} `json:"build"`
 		} `json:"services"`
 		Volumes map[string]struct {
@@ -640,9 +707,15 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			Name       string         `json:"name"`
 		} `json:"volumes"`
 		Networks map[string]struct {
-			Driver   string `json:"driver"`
-			External any    `json:"external"`
-			Name     string `json:"name"`
+			Driver     string         `json:"driver"`
+			DriverOpts map[string]any `json:"driver_opts"`
+			External   any            `json:"external"`
+			Name       string         `json:"name"`
+			IPAM       struct {
+				Config []struct {
+					Subnet string `json:"subnet"`
+				} `json:"config"`
+			} `json:"ipam"`
 		} `json:"networks"`
 		Secrets map[string]fileRef `json:"secrets"`
 		Configs map[string]fileRef `json:"configs"`
@@ -678,6 +751,15 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 	// "service:x" stays inside the stack; "container:x" joins any
 	// container on the server, another project's included.
 	shared := func(mode string) bool { return mode == "host" || strings.HasPrefix(mode, "container:") }
+	// network_mode can also name any network of the server.
+	joins := func(mode string) bool {
+		if slices.Contains([]string{"", "none", "bridge", "default"}, mode) || strings.HasPrefix(mode, "service:") || shared(mode) {
+			return false
+		}
+		key, ok := strings.CutPrefix(mode, proj+"_")
+		_, declared := doc.Networks[key]
+		return !ok || !declared
+	}
 	var out []string
 	for _, name := range sortedKeys(doc.Services) {
 		sv := doc.Services[name]
@@ -705,6 +787,20 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 				add(m.key + " " + m.v)
 			}
 		}
+		if joins(sv.NetworkMode) {
+			add("network_mode " + sv.NetworkMode)
+		}
+		if sv.Provider != nil {
+			add("provider (a program run on the server)")
+		}
+		if slices.ContainsFunc(append(sv.PostStart, sv.PreStop...), func(h hook) bool { return h.Privileged }) {
+			add("a privileged hook")
+		}
+		for _, f := range sv.LabelFile {
+			if strings.Contains(f, "$") || !inside(f) {
+				add("label_file " + f)
+			}
+		}
 		for _, o := range sv.SecurityOpt {
 			if strings.Contains(o, "unconfined") || strings.Contains(strings.ReplaceAll(o, ":", "="), "label=disable") {
 				add("security_opt " + o)
@@ -721,7 +817,9 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			}
 		}
 		for _, f := range sv.EnvFile {
-			if f.Path != "" && !inside(f.Path) {
+			// One with a variable still in it (see composeConfig) could be
+			// any file.
+			if f.Path != "" && (strings.Contains(f.Path, "$") || !inside(f.Path)) {
 				add("env_file " + f.Path)
 			}
 		}
@@ -737,6 +835,30 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			if len(b.Entitlements) > 0 {
 				add("build entitlements " + strings.Join(b.Entitlements, ","))
 			}
+			if b.Privileged {
+				add("build privileged")
+			}
+			if b.Network != "" && b.Network != "none" && b.Network != "default" {
+				add("build network " + b.Network)
+			}
+			if f := b.Dockerfile; f != "" && localPath(b.Context) {
+				if !filepath.IsAbs(f) {
+					f = filepath.Join(b.Context, f)
+				}
+				if !inside(f) {
+					add("build dockerfile " + b.Dockerfile)
+				}
+			}
+			for _, k := range b.SSH {
+				if strings.Contains(k, "=") {
+					add("build ssh " + k)
+				}
+			}
+			for _, c := range append(b.CacheFrom, b.CacheTo...) {
+				if strings.Contains(c, "type=local") {
+					add("build cache " + c)
+				}
+			}
 		}
 	}
 	for _, k := range sortedKeys(doc.Volumes) {
@@ -750,14 +872,18 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 	}
 	for _, k := range sortedKeys(doc.Networks) {
 		n := doc.Networks[k]
-		if k == "default" && own(k, n.Name) && !external(n.External) {
-			continue
-		}
 		switch {
 		case external(n.External) || !own(k, n.Name):
 			out = append(out, "network "+k+": "+cmp.Or(n.Name, k)+" belongs to someone else")
 		case n.Driver != "" && n.Driver != "bridge":
 			out = append(out, "network "+k+": driver "+n.Driver)
+		case n.DriverOpts["com.docker.network.bridge.name"] != nil:
+			out = append(out, "network "+k+": a bridge by name (can be one of the server's own)")
+		}
+		for _, c := range n.IPAM.Config {
+			if c.Subnet != "" && !freeSubnet(c.Subnet) {
+				out = append(out, "network "+k+": subnet "+c.Subnet+" (not a free private range)")
+			}
 		}
 	}
 	for _, kind := range []struct {
@@ -775,6 +901,37 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// freeSubnet reports whether a stack may use a subnet of its choice: a
+// private one that neither Passify nor the server's own network is in.
+// Docker would send the server's own traffic for it to the stack.
+func freeSubnet(subnet string) bool {
+	p, err := netip.ParsePrefix(subnet)
+	if err != nil {
+		return false
+	}
+	private := false
+	for _, r := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"} {
+		r := netip.MustParsePrefix(r)
+		private = private || r.Bits() <= p.Bits() && r.Contains(p.Addr())
+	}
+	if !private || p.Overlaps(mesh.Prefix) {
+		return false
+	}
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if strings.HasPrefix(i.Name, "br-") || strings.HasPrefix(i.Name, "docker") {
+			continue // Docker's own: the stack's network from last time, or refused by Docker
+		}
+		as, _ := i.Addrs()
+		for _, a := range as {
+			if q, err := netip.ParsePrefix(a.String()); err == nil && p.Overlaps(q) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // resolveLinks follows the symbolic links along an absolute path whose

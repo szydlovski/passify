@@ -3,11 +3,19 @@
 # Each release carries passifyd-linux-<arch> (panel inside) with its .sha256,
 # which running Passify servers check for and install (Server → Passify),
 # and the passify CLI for Linux, macOS and Windows.
+#
+# Run by hand (Actions → release → Run workflow), it is a rehearsal: every
+# step for the version given, but nothing is published.
 name: release
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to rehearse, such as 2.0.0; it needs its section in CHANGELOG.md'
+        required: true
 
 permissions:
   contents: write
@@ -15,21 +23,25 @@ permissions:
 
 jobs:
   release:
-    runs-on: [self-hosted, balto]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Make room
+        run: scripts/ci-room.sh
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          # balto keeps Go's caches on disk; GitHub's cache only adds a
-          # ~2 GB download and (on tags) a 17+ min upload.
-          cache: false
+          cache: false # a release is built from nothing
 
       # The release's text is its section in CHANGELOG.md, which Passify also
       # shows before and after an update. Without one, nothing is built.
       - name: Release notes
-        run: go run ./scripts/release-notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+        run: go run ./scripts/release-notes "$TAG" > "$RUNNER_TEMP/release-notes.md"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -47,10 +59,12 @@ jobs:
       # archive must restore in throwaway containers, exactly as a server's
       # restore drill does, Caddy's admin API must be out of apps' reach
       # and databases off the shared network, or nothing is published.
-      # They get a Docker of their own: balto runs a Passify, next to which
-      # most of them skip, and here a skipped test fails the release.
+      # They get a Docker of their own, and here a skipped test fails the
+      # release.
       - name: Restore drill and isolation (end-to-end)
-        run: scripts/e2e-docker/run.sh
+        run: |
+          scripts/e2e-docker/run.sh
+          docker volume rm passify-e2e-docker passify-e2e-go >/dev/null
 
       - name: Build the panel
         working-directory: web
@@ -60,7 +74,7 @@ jobs:
 
       - name: Build binaries
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${TAG#v}"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           # One version for the server, the MCP server and the CLI.
           X="-X main.version=$VERSION -X passify/internal/mcp.Version=$VERSION"
@@ -82,16 +96,20 @@ jobs:
           for f in dist/*; do (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256"); done
           ./dist/passifyd-linux-amd64 --version
 
-      # Release gate: on clean Ubuntu machines (Incus on balto), the latest
+      - name: Set up Incus
+        run: sudo bash scripts/e2e-fresh/setup-host.sh "$USER"
+
+      # Release gate: on clean Ubuntu machines (Incus), the latest
       # release installs with this install.sh, deploys, updates to this
       # build and keeps running, and a second server joins over WireGuard.
       - name: Fresh machines (install, deploy, update, second server)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64
+        # sg: this shell is from before the user could use Incus.
+        run: sg incus-admin -c "scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64"
 
-      # The self-hosted runner has no gh CLI, so publish through the action.
       - name: Publish
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           name: Passify ${{ env.VERSION }}
@@ -103,6 +121,7 @@ jobs:
       # release published with GITHUB_TOKEN doesn't start other workflows on
       # its own, but a workflow_dispatch does. The release is out either way.
       - name: Rebuild the website
+        if: github.event_name == 'push'
         continue-on-error: true
         run: |
           curl -fsS -X POST \

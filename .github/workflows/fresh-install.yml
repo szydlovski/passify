@@ -3,7 +3,6 @@
 # join a second server over WireGuard and move a service there. Runs on
 # demand (Actions → fresh-install → Run workflow), when the installer or
 # the test changes, and as a gate in release.yml.
-# balto needs scripts/e2e-fresh/setup-host.sh once (Incus).
 name: fresh-install
 
 on:
@@ -29,15 +28,17 @@ permissions:
 
 jobs:
   fresh:
-    runs-on: [self-hosted, balto]
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
+      - name: Make room
+        run: scripts/ci-room.sh
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
 
       - uses: pnpm/action-setup@v4
         with:
@@ -57,8 +58,12 @@ jobs:
             -o dist/passifyd-linux-amd64 ./cmd/passifyd
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X passify/internal/mcp.Version=$VERSION" -o dist/passify-linux-amd64 ./cmd/passify
 
+      - name: Set up Incus
+        run: sudo bash scripts/e2e-fresh/setup-host.sh "$USER"
+
       - name: Fresh machines (install, deploy, update, second server)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FROM_VERSION: ${{ inputs.from_version }}
-        run: scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64
+        # sg: this shell is from before the user could use Incus.
+        run: sg incus-admin -c "scripts/e2e-fresh/run.sh dist/passifyd-linux-amd64 dist/passify-linux-amd64"

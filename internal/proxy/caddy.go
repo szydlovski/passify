@@ -42,6 +42,9 @@ type Route struct {
 	Handle map[string]any `json:"-"`
 	// Static serves a static site's files instead of proxying.
 	Static *StaticSite `json:"static,omitempty"`
+	// First goes before every other route of its host, whatever their paths:
+	// Passify's own pages, which no service may answer in its place.
+	First bool `json:"-"`
 	// AccessLog logs requests to this host (previews: idle detection).
 	AccessLog bool `json:"-"`
 	// Redirect answers with another address instead of the service.
@@ -171,6 +174,9 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		if rs[i].Host != rs[j].Host {
 			return rs[i].Host < rs[j].Host
 		}
+		if rs[i].First != rs[j].First {
+			return rs[i].First
+		}
 		return specificity(rs[i]) > specificity(rs[j])
 	})
 	var tlsRoutes, plainRoutes []any
@@ -254,6 +260,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		plain["trusted_proxies"] = map[string]any{"source": "static", "ranges": append([]string(nil), c.trusted...)}
 	}
 	c.mu.Unlock()
+	var automate []string
 	servers := map[string]any{
 		// Caddy adds HTTP→HTTPS redirects for TLS hosts to this server itself.
 		"http": plain,
@@ -275,6 +282,7 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 				}
 			}
 		}
+		automate = underWildcard(rs, seen)
 		if len(skip) > 0 {
 			https["automatic_https"] = map[string]any{"skip_certificates": skip}
 		}
@@ -304,12 +312,19 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			map[string]any{"issuers": []any{map[string]any{"module": "acme", "email": c.cfg.ACMEEmail}}},
 		}}
 	}
+	certificates := map[string]any{}
+	if len(automate) > 0 {
+		certificates["automate"] = automate
+	}
 	if len(certs) > 0 {
 		var pems []any
 		for _, ct := range certs {
 			pems = append(pems, map[string]any{"certificate": ct.Cert, "key": ct.Key, "tags": []string{"passify"}})
 		}
-		tlsApp["certificates"] = map[string]any{"load_pem": pems}
+		certificates["load_pem"] = pems
+	}
+	if len(certificates) > 0 {
+		tlsApp["certificates"] = certificates
 	}
 	if len(tlsApp) > 0 {
 		doc["apps"].(map[string]any)["tls"] = tlsApp
@@ -321,6 +336,30 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 		}}
 	}
 	return doc
+}
+
+// underWildcard lists the HTTPS hosts that a wildcard host of the same
+// config covers and no loaded certificate does. Caddy would leave them to
+// the wildcard's certificate, which it can't get over HTTP, so they are
+// asked for by name.
+func underWildcard(rs []Route, loaded map[string]bool) []string {
+	wild := map[string]bool{}
+	for _, r := range rs {
+		if rest, ok := strings.CutPrefix(r.Host, "*."); ok && r.TLS {
+			wild[rest] = true
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range rs {
+		_, parent, _ := strings.Cut(r.Host, ".")
+		if r.TLS && !strings.HasPrefix(r.Host, "*") && wild[parent] && !loaded[r.Host] && !seen[r.Host] &&
+			parent != "localhost" && !strings.HasSuffix(parent, ".localhost") {
+			seen[r.Host] = true
+			out = append(out, r.Host)
+		}
+	}
+	return out
 }
 
 func specificity(r Route) int {

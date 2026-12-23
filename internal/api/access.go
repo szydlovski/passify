@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"passify/internal/engine"
 	"passify/internal/proxy"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -51,12 +52,12 @@ func (s *Server) accessSecret(ctx context.Context, serviceID string) (accessSecr
 
 // probeScope is what the uptime check's cookie is signed for: it asks for
 // pages as a visitor who is let in.
-func probeScope(serviceID string) string { return "probe:" + serviceID }
+func probeScope(serviceID, host string) string { return "probe:" + serviceID + "@" + host }
 
 // ProbeToken is a cookie value that lets the uptime check through a
 // protected domain of the service for a minute.
-func (s *Server) ProbeToken(ctx context.Context, serviceID string) string {
-	return s.gateToken(ctx, probeScope(serviceID), time.Now().Add(time.Minute))
+func (s *Server) ProbeToken(ctx context.Context, serviceID, host string) string {
+	return s.gateToken(ctx, probeScope(serviceID, host), time.Now().Add(time.Minute))
 }
 
 // accessRoutes puts the check in front of every protected domain. When the
@@ -66,10 +67,16 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 	gates := map[string]gate{}
 	var extra []proxy.Route
 	up := s.eng.ProxyUpstream()
-	has := map[string]bool{}
+	// One route for Passify's own pages per host, for HTTPS and for plain
+	// HTTP each.
+	type side struct {
+		host string
+		tls  bool
+	}
+	has := map[side]bool{}
 	for _, r := range routes {
 		if r.ServiceID == PreviewRouteID {
-			has[r.Host] = true
+			has[side{r.Host, r.TLS}] = true
 		}
 	}
 	// One check per host and service, so routes that ask for different things
@@ -121,11 +128,27 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		}
 		gates[r.Host+" "+r.ServiceID] = g
 		r.Before = []map[string]any{forwardAuth(up, g.base)}
-		if !has[r.Host] {
-			has[r.Host] = true
+		if at := (side{r.Host, r.TLS}); !has[at] {
+			has[at] = true
 			extra = append(extra, gateRoute(*r, up))
 		}
 	}
+	// Which service each host by name belongs to, "" for several.
+	owners := map[string]string{strings.ToLower(s.eng.PanelHost(ctx)): engine.PanelServiceID}
+	for _, r := range routes {
+		h := strings.ToLower(r.Host)
+		if r.ServiceID == PreviewRouteID || strings.HasPrefix(h, "*") {
+			continue
+		}
+		if o, ok := owners[h]; !ok {
+			owners[h] = r.ServiceID
+		} else if o != r.ServiceID {
+			owners[h] = ""
+		}
+	}
+	s.previews.mu.Lock()
+	s.previews.owners = owners
+	s.previews.mu.Unlock()
 	if !failed { // else the gates known so far keep working
 		s.previews.mu.Lock()
 		s.previews.gates = gates
@@ -140,7 +163,10 @@ var bcrypts = make(chan struct{}, 4)
 // header or a sign-in link isn't a name under it.
 var hostLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)
 
-// accessGate is the gate of one service on a host.
+// accessGate is the gate of one service on a host, and only on that host:
+// its codes and cookies are good nowhere else. A wildcard's gate doesn't
+// count for a host another service has by name, on whatever paths: that
+// service would share the host's cookies and pages.
 func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	if s.previews == nil {
 		return gate{}, false
@@ -149,11 +175,14 @@ func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	s.previews.mu.Lock()
 	defer s.previews.mu.Unlock()
 	if g, ok := s.previews.gates[host+" "+serviceID]; ok {
-		return g, true
+		return g.on(host), true
 	}
 	if label, rest, ok := strings.Cut(host, "."); ok && hostLabel.MatchString(label) {
+		if o, named := s.previews.owners[host]; named && o != serviceID {
+			return gate{}, false
+		}
 		if g, ok := s.previews.gates["*."+rest+" "+serviceID]; ok {
-			return g, true
+			return g.on(host), true
 		}
 	}
 	return gate{}, false

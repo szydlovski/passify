@@ -18,18 +18,14 @@ permissions:
 
 jobs:
   go:
-    runs-on: [self-hosted, balto]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          # balto keeps Go's caches on disk; GitHub's cache only adds a
-          # ~2 GB download and (on tags) a 17+ min upload.
-          cache: false
 
-      # balto has no make: the steps spell out the Makefile targets.
       - name: Tools
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@latest
@@ -42,7 +38,7 @@ jobs:
           "$(go env GOPATH)/bin/staticcheck" ./...
 
       # -race needs a C compiler (cgo); without one on the runner the
-      # tests still run, with a warning. apt install gcc on balto fixes it.
+      # tests still run, with a warning.
       - name: Test (race detector)
         run: |
           if [ "$(go env CGO_ENABLED)" = 1 ]; then
@@ -52,15 +48,15 @@ jobs:
             go test ./...
           fi
 
-      # Quick part only: balto runs a Passify, so the tests that need its
-      # proxy or databases skip here. Releases run all of them (release.yml).
+      # As the runner's user, not root, unlike in releases (release.yml),
+      # where every test must run and none may skip.
       - name: End-to-end against Docker
         run: PASSIFY_E2E_DOCKER=1 go test -timeout 40m -p 1 -count=1 -run '^(TestDrill|TestE2E)' -v ./internal/engine/ ./internal/e2e/
 
       - name: Proxy config against a real Caddy
         run: |
           GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@latest
-          CADDY_BIN="$RUNNER_TEMP/bin/caddy" go test -count=1 -run 'Caddy' -v ./internal/proxy/
+          CADDY_BIN="$RUNNER_TEMP/bin/caddy" go test -count=1 -run 'Caddy' -v ./internal/proxy/ ./internal/api/
 
       - name: Wildcard certificates against Pebble (test ACME server)
         run: |
@@ -73,7 +69,7 @@ jobs:
         run: '"$(go env GOPATH)/bin/govulncheck" ./...'
 
   panel:
-    runs-on: [self-hosted, balto]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
