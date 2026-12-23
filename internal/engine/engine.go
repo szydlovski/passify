@@ -571,15 +571,20 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 		return nil, err
 	}
 	var unused []string
+	moved := false
 	if svcs, err := e.st.AllDeployed(ctx); err == nil {
-		unused = e.syncEdge(ctx, svcs)
+		unused, moved = e.syncEdge(ctx, svcs)
 		e.syncPorts(svcs)
 		e.syncMesh(ctx, svcs)
 		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)
 	}
 	e.caddy.SetTrustedProxies(e.tunnelAgentAddrs(ctx))
 	e.caddy.SetCertificates(e.loadedCerts(ctx, e.PlatformDomain(ctx)))
-	if err := e.caddy.Load(ctx, routes); err != nil {
+	load := e.caddy.Load
+	if moved {
+		load = e.caddy.Reload
+	}
+	if err := load(ctx, routes); err != nil {
 		return nil, err
 	}
 	e.leaveNetworks(ctx, unused)

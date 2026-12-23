@@ -63,7 +63,8 @@ acme:
 	PEBBLE=/tmp/pebble/pebble PEBBLE_DIR=/tmp/pebble $(GO) test -count=1 -run TestObtainWithPebble -v ./internal/wildcard/
 
 # Two real servers in containers on this machine: a cut link, killed daemons,
-# and the update from the last release (OLD, downloaded with gh).
+# the update from the last release (OLD, downloaded with gh), and moves with
+# data. About 12 minutes.
 OLD ?= 1.6.4
 .PHONY: e2e-fleet
 e2e-fleet: panel
@@ -72,6 +73,7 @@ e2e-fleet: panel
 	CGO_ENABLED=0 $(GO) build -o dist/passify-fleet ./cmd/passify
 	scripts/e2e-fleet/run.sh dist/passifyd-fleet dist/passify-fleet
 	scripts/e2e-fleet/update.py dist/passifyd-fleet dist/passify-fleet --from $(OLD)
+	scripts/e2e-fleet/move.sh dist/passifyd-fleet dist/passify-fleet
 
 # The panel in a real browser against a real Passify (web/e2e).
 .PHONY: e2e-panel

@@ -11,3 +11,5 @@
   the page wider than a phone.
 - Read-only sign-ins no longer see **Back up now**, **Restore…** and
   **Add environment**, which were refused anyway.
+- After an update from before 1.4.1, a site could hang on connections the proxy
+  had kept from before.

@@ -274,7 +274,10 @@ def fill(cli):
     api("PUT", "/backups/apps", {"local": True, "keepLocal": 6, "keepDays": 21, "storage": ""})
     api("PUT", "/backups/drills", {"enabled": True, "weekday": 3, "hour": 6})
     # 1.6 and older know one place for backups; its settings must carry over.
-    for name, what in (("db", {"databases": ["db"]}), ("web", {"volumes": ["data"]})):
+    # They back up a bucket as its volume. Newer ones read its files, but keep
+    # what was chosen before.
+    bucket_volumes = next(x for x in api("GET", "/backups")["apps"]["services"] if x["serviceId"] == ids["files"])["volumes"]
+    for name, what in (("db", {"databases": ["db"]}), ("web", {"volumes": ["data"]}), ("files", {"volumes": bucket_volumes})):
         api("PUT", f"/backups/apps/services/{ids[name]}", {"enabled": True, "hour": 2, **what})
     for kind in ("system", "apps"):
         backup(kind)
@@ -381,7 +384,7 @@ try:
     step("Using what the older version made")
     run = next(r for r in before["/backups"]["apps"]["runs"] if r["state"] == "succeeded")
     dump = next(i for i in run["items"] if i.get("database"))
-    vol = next(i for i in run["items"] if i.get("volume"))
+    vol = next(i for i in run["items"] if i.get("volume") and i["serviceId"] == ids["web"])
     follow(api("POST", "/backups/restore", {"run": run["id"], "file": dump["name"], "service": ids["db"], "database": "restored", "newDatabase": True}))
     check("its database backup restores", psql("db", "select v from t", "restored") == "row-kept")
     inside("web", "echo changed > /data/file")

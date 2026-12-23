@@ -11,12 +11,15 @@ export default defineConfig({
   reporter: [["list"]],
   timeout: 90_000,
   expect: { timeout: 15_000 },
-  workers: 3,
+  fullyParallel: true,
+  workers: 4,
   forbidOnly: true,
   use: {
     ...devices["Desktop Chrome"],
     baseURL: process.env.PASSIFY_SERVER,
     actionTimeout: 15_000,
+    // Domains of the services under test lead to this Passify.
+    launchOptions: { args: [`--host-resolver-rules=MAP *.test ${process.env.MAIN_IP}`] },
     screenshot: "only-on-failure",
   },
   // The first run needs a Passify nobody has used yet.
