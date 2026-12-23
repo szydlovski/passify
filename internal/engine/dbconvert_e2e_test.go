@@ -401,7 +401,11 @@ CREATE USER reporter IDENTIFIED BY 'rep-pw'; GRANT SELECT ON crm.* TO reporter;`
 func TestE2EConvertKeepsTheClock(t *testing.T) {
 	image(t, "mysql:8.0")
 	image(t, "alpine:3")
-	b := openBench(t, t.TempDir(), "convtz")
+	dir := t.TempDir()
+	t.Cleanup(func() { // MySQL's files are its own user's
+		_ = exec.Command("docker", "run", "--rm", "-v", dir+":/d", "alpine:3", "chmod", "-R", "a+rwX", "/d").Run()
+	})
+	b := openBench(t, dir, "convtz")
 	s := b.stack("shop", `services:
   web:
     image: alpine:3

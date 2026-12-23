@@ -22,6 +22,19 @@ import (
 	"passify/internal/store"
 )
 
+// useCaddy lets e start a proxy, and removes what it left: a container that
+// couldn't start makes the tests after it think a Passify runs here.
+func useCaddy(t *testing.T, e *Engine) {
+	e.cfg.CaddyImage = "caddy:2"
+	if exec.Command("docker", "container", "inspect", CaddyName).Run() == nil {
+		return
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", CaddyName).Run()
+		_ = exec.Command("docker", "volume", "rm", "-f", "passify_caddy_data", "passify_caddy_config").Run()
+	})
+}
+
 // TestE2ECrossServerNames: an app on another server knows the shared
 // Postgres server and a compose stack on the main server by name, each at
 // its mesh address, and the main server relays them; a relay carries a
@@ -38,7 +51,7 @@ func TestE2ECrossServerNames(t *testing.T) {
 	for _, img := range []string{"caddy:2", "nginx:alpine", RegistryImage, sharedPGImage()} {
 		image(t, img)
 	}
-	e.cfg.CaddyImage = "caddy:2"
+	useCaddy(t, e)
 	fleet := &oneDockerFleet{dc: e.docker, relays: map[string][]mesh.Relay{}}
 	e.SetFleet(fleet)
 	st := e.st
