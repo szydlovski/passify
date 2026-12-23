@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type MetricSample } from "./api";
 import { bytes, Metric, rate, type Point } from "./metrics";
-import { describeError } from "./ui";
+import { Waiting } from "./loading";
 
 const RANGES = ["1h", "6h", "24h", "7d", "30d"] as const;
 
@@ -29,8 +29,7 @@ export function ServerHistory({ id, sharedHost }: { id: string; sharedHost?: str
       </div>
     </div>
   );
-  if (q.error) return <>{head}<div className="error-box">{describeError(q.error).title}</div></>;
-  if (!q.data) return head;
+  if (!q.data) return <>{head}<Waiting q={q} what="the metrics" /></>;
   const { points, latest, services } = q.data;
   const series = (pick: (s: MetricSample) => number): Point[] => points.map((p) => ({ t: p.t * 1000, v: pick(p) }));
   const last = latest ?? points[points.length - 1];

@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Service } from "./api";
 import { pickedNames, PolicyRow, Runs } from "./pages/backups";
 import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 
@@ -21,8 +22,7 @@ export function ServiceBackups({ s }: { s: Service }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [starting, setStarting] = useState(false);
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!q.data) return <Waiting q={q} what="the backups" />;
   const info = q.data;
   const svc = info.apps.services.find((x) => x.serviceId === s.id);
   const stackDbs = s.kind === "compose" && s.deployedRevision ? <StackDatabases s={s} /> : null;
@@ -78,8 +78,7 @@ export function ProjectBackups({ project, services }: { project: string; service
   const qc = useQueryClient();
   const toast = useToast();
   const [starting, setStarting] = useState(false);
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!q.data) return <Waiting q={q} what="the backups" />;
   const info = q.data;
   const ids = new Set(services.map((s) => s.id));
   const jobs = info.apps.services.filter((x) => ids.has(x.serviceId));

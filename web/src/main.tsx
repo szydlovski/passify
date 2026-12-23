@@ -8,7 +8,7 @@ import { ConfirmProvider, ToastProvider } from "./ui";
 import { AuthGate } from "./login";
 import { registerServiceWorker } from "./notifications";
 import { UpdatingScreen } from "./updating";
-import { setUnauthorizedHandler, type Session } from "./api";
+import { ApiError, setUnauthorizedHandler, type Session } from "./api";
 import { Overview } from "./pages/overview";
 import { Projects } from "./pages/projects";
 import { ProjectPage } from "./pages/project";
@@ -20,11 +20,20 @@ import { UpdatePage } from "./pages/update";
 import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
+import { reloadOnMissingPart } from "./part";
 import { Consent } from "./pages/consent";
 import { DropPage } from "./pages/drop";
 
 const qc = new QueryClient({
-  defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: true, retry: 1 } },
+  defaultOptions: { queries: {
+    staleTime: 5_000, refetchOnWindowFocus: true,
+    // One more try when the server broke or didn't answer in time to matter;
+    // a refusal (not found, not allowed) won't change by asking again.
+    retry: (n: number, e: Error) => n < 1 && !(e instanceof ApiError && ((e.status >= 400 && e.status < 500) || e.code === "timeout")),
+    // The server may be on this machine or network, so ask it even when the
+    // browser thinks it is offline.
+    networkMode: "always",
+  }, mutations: { networkMode: "always" } },
 });
 
 setUnauthorizedHandler(() => qc.setQueryData(["session"], (old: Session | undefined) => ({
@@ -74,6 +83,8 @@ const router = createBrowserRouter([
 ]);
 
 registerServiceWorker();
+
+reloadOnMissingPart();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

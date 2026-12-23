@@ -4,12 +4,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api";
 import { describeError, Help, Icon, useToast } from "../../ui";
 import { useDNS } from "../../dns";
+import { SkelCard, Waiting } from "../../loading";
 
 // TrafficSettingsCard turns traffic analytics on or off.
 export function TrafficSettingsCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["traffic-settings"], queryFn: api.trafficSettings });
-  if (!q.data) return null;
+  if (!q.data) return <Waiting q={q} what="the traffic settings" skel={<SkelCard lines={1} />} />;
   const set = async (enabled: boolean) => qc.setQueryData(["traffic-settings"], await api.setTrafficSettings(enabled));
   return (
     <div className="card card-pad">
@@ -36,7 +37,7 @@ export function PortsSettingsCard() {
   const toast = useToast();
   const [rows, setRows] = useState<{ from: string; to: string; external: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!q.data) return null;
+  if (!q.data) return <Waiting q={q} what="the port settings" />;
   const saved = (q.data.settings.ipv4 ?? []).map((r) => ({ from: String(r.from), to: String(r.to), external: r.external ? String(r.external) : "" }));
   const cur = rows ?? saved;
   const dirty = JSON.stringify(cur) !== JSON.stringify(saved);

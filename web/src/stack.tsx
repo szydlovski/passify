@@ -5,6 +5,7 @@ import { api, type Environment, type Service, type Stack, type StackChange, type
 import { ChangeList } from "./changes";
 import { RepoPicker } from "./repoPicker";
 import { ago, describeError, Dialog, Icon, Sheet, useToast } from "./ui";
+import { useProject } from "./queries";
 
 // The stack file (passify.json): an environment can follow one in a
 // repository. These pieces show the link, review and apply the file,
@@ -79,7 +80,7 @@ function actionPill(c: StackChange) {
 }
 
 export function StackPlanSheet({ project, env, onClose }: { project: string; env: string; onClose: () => void }) {
-  const plan = useQuery({ queryKey: ["stack-plan", project, env], queryFn: () => api.planStack(project, env), retry: false, gcTime: 0 });
+  const plan = useQuery({ queryKey: ["stack-plan", project, env], queryFn: () => api.planStack(project, env), retry: false, gcTime: 0, meta: { quiet: true } });
   const [values, setValues] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const qc = useQueryClient();
@@ -278,7 +279,7 @@ export function fileLock(env?: Environment): Stack | null {
 
 /** useFileLock: the lock on a service's environment, and whether the file names the service. */
 export function useFileLock(s: Service) {
-  const data = useQuery({ queryKey: ["project", s.project], queryFn: () => api.project(s.project) }).data;
+  const data = useProject(s.project).data;
   const st = fileLock(data?.project.environments.find((e) => e.name === s.environment));
   if (!st) return null;
   const named = !st.syncedAt || !!st.managed?.[s.name];

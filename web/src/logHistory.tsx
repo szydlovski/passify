@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type LogsIntegration } from "./api";
 import { describeError, Sheet, useConfirm, useToast } from "./ui";
+import { Waiting } from "./loading";
 
 // Log history: Vector ships every container's output to VictoriaLogs (run
 // here) or to a store you already have, and each service's Logs tab
@@ -14,7 +15,7 @@ export function LogHistoryCard() {
   const q = useQuery({ queryKey: ["logs-integration"], queryFn: api.logsIntegration });
   const [open, setOpen] = useState(false);
   const d = q.data;
-  if (!d) return null;
+  if (!d) return <Waiting q={q} what="the log history settings" />;
   const where = !d.configured ? "" : !d.url ? `VictoriaLogs on this server, kept ${d.retention}` : `${d.store === "loki" ? "Loki" : "VictoriaLogs"} at ${d.url}`;
   return (
     <div className="card card-pad">
