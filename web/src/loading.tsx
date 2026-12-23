@@ -2,7 +2,7 @@
 // with a retry when the call failed, and one bar for the whole page when the
 // server is slow or a refresh fails. A page is never blank, and data that did
 // load stays on screen.
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQueryClient, type Query } from "@tanstack/react-query";
 import { ApiError } from "./api";
 import type { Connection } from "./live";
@@ -78,9 +78,14 @@ const shown = new WeakSet<object>();
 // the call failed and a way to try again.
 //   if (!q.data) return <Waiting q={q} />;
 export function Waiting({ q, skel, what }: { q: Waitable; skel?: ReactNode; what?: string }) {
-  if (!q.error) return <>{skel ?? <SkelCard />}</>;
-  if (typeof q.error === "object") shown.add(q.error);
-  const e = describeError(q.error);
+  // Trying again clears the query's error: keep showing it until there is an
+  // answer, so the page doesn't jump between the error and the skeleton.
+  const last = useRef<unknown>(null);
+  if (q.error) last.current = q.error;
+  const error = q.error ?? last.current;
+  if (!error) return <>{skel ?? <SkelCard />}</>;
+  if (typeof error === "object") shown.add(error);
+  const e = describeError(error);
   return (
     <div className="error-box load-error" role="alert">
       <div>
@@ -98,7 +103,8 @@ export const isGone = (e: unknown) => e instanceof ApiError && e.status === 404;
 
 // ---------- the whole page ----------
 const SLOW_MS = 4000;
-const RETRY_MS = 15_000;
+// Asked again after 15 seconds, then half a minute, a minute, two.
+const RETRY_MS = [15_000, 30_000, 60_000, 120_000];
 
 type Health = { kind: "ok" } | { kind: "slow" } | { kind: "stale"; since: number; why: string } | { kind: "failed"; why: string };
 
@@ -116,7 +122,7 @@ export function HealthBar({ conn }: { conn: Connection }) {
   const [health, setHealth] = useState<Health>({ kind: "ok" });
   useEffect(() => {
     const started = new Map<string, number>();
-    let lastRetry = Date.now();
+    let lastRetry = Date.now(), tries = 0;
     const check = () => {
       const now = Date.now();
       const qs = qc.getQueryCache().getAll().filter(visible);
@@ -140,8 +146,10 @@ export function HealthBar({ conn }: { conn: Connection }) {
       }
       setHealth((h) => (JSON.stringify(h) === JSON.stringify(next) ? h : next));
 
-      if (failed.length && now - lastRetry >= RETRY_MS && !document.hidden) {
+      if (!failed.length && !qs.some((q) => q.state.fetchStatus === "fetching")) tries = 0;
+      if (failed.length && now - lastRetry >= RETRY_MS[Math.min(tries, RETRY_MS.length - 1)] && !document.hidden) {
         lastRetry = now;
+        tries++;
         for (const q of failed) if (q.state.fetchStatus === "idle") void qc.refetchQueries({ queryKey: q.queryKey, exact: true });
       }
     };

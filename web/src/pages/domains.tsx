@@ -16,6 +16,7 @@ function health(d: Domain): Health {
   if (h?.state === "conflict") return { tone: "warn", label: "DNS conflict", why: h.message };
   if (h?.state === "other_account") return { tone: "warn", label: "Other Cloudflare account", why: h.message };
   if (h?.state === "no_address") return { tone: "warn", label: "Needs server IP", why: h.message };
+  if (d.routes.every((r) => r.redirect)) return { tone: h && h.state !== "no_zone" ? "ok" : "idle", label: "Redirect", why: "Sends visitors to another address, with the same path." };
   if (d.routes.every((r) => r.stopped)) return { tone: "warn", label: "Stopped", why: "Every service on it is stopped, so it answers 503." };
   if (h?.state === "local") return { tone: "idle", label: "Local" };
   if (!h || h.state === "no_zone") return { tone: "idle", label: "DNS not managed", why: "Point its DNS at this server yourself." };
@@ -35,7 +36,8 @@ export function Domains({ embedded }: { embedded?: boolean } = {}) {
   const dnsByHost = new Map((dns?.hosts ?? []).map((h) => [h.host, h]));
   const managed = (dns?.connections.length ?? 0) > 0;
   const grouped = new Map<string, Route[]>();
-  for (const r of routes.data ?? []) grouped.set(r.host, [...(grouped.get(r.host) ?? []), r]);
+  // Passify's own sign-in pages on a protected domain aren't a service.
+  for (const r of (routes.data ?? []).filter((x) => x.serviceId !== "passify-preview")) grouped.set(r.host, [...(grouped.get(r.host) ?? []), r]);
   const domains: Domain[] = [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([host, rs]) => ({
     host, dns: dnsByHost.get(host.toLowerCase()),
     routes: rs.sort((a, b) => (b.paths?.[0] ?? "").length - (a.paths?.[0] ?? "").length),
@@ -133,7 +135,7 @@ function DomainSheet({ d, byId, onClose }: { d: Domain; byId: Map<string, Servic
               <span className="mono" style={{ fontSize: 12.5 }}>{r.paths?.length ? r.paths.join(", ") : d.routes.length > 1 ? "/ (everything else)" : "/"}</span>
               <span>{s ? <Link to={`/p/${s.project}/${s.environment}/${s.name}`}><span className="muted">{s.project} / </span>{s.name}</Link>
                 : r.serviceId === "passify" ? <Link to="/settings/domains">Passify panel</Link> : "—"}</span>
-              <span className="mono muted" style={{ fontSize: 12 }}>{r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}</span>
+              <span className="mono muted" style={{ fontSize: 12 }}>{r.redirect ? `redirects to ${r.redirect.url.replace("https://", "")}` : r.stopped ? <span style={{ color: "var(--warn)" }}>stopped · 503</span> : r.upstream}{r.guard && <> · {r.guard.mode === "password" ? "password" : r.guard.mode === "signin" ? "sign-in" : "some addresses only"}</>}</span>
             </div>
           );
         })}

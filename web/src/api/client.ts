@@ -15,7 +15,7 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-export async function call<T>(method: string, path: string, body?: unknown, idempotent = false): Promise<T> {
+export async function call<T>(method: string, path: string, body?: unknown, idempotent = false, timeout = READ_TIMEOUT_MS): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   // A fresh key per user action: a retried request never acts twice.
@@ -26,7 +26,7 @@ export async function call<T>(method: string, path: string, body?: unknown, idem
   try {
     res = await fetch("/api/v1" + path, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-      signal: read ? AbortSignal.timeout(READ_TIMEOUT_MS) : undefined,
+      signal: read ? AbortSignal.timeout(timeout) : undefined,
     });
     if (res.status === 204) return undefined as T;
     data = await res.json().catch((e) => { if (e instanceof DOMException) throw e; return null; });

@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { part, useUnsaved } from "../../part";
 import { Link, NavLink, useNavigate, useParams } from "react-router";
 import { ObserveTab, routed } from "../../observe";
 import { FromRepoNotice, useFileLock } from "../../stack";
@@ -15,6 +16,7 @@ import { Overview } from "./overview";
 import { DeploymentsTab } from "./deployments";
 import { LogsTab } from "./logs";
 import { DomainsTab } from "./domains";
+import { AccessCard } from "../../domainOptions";
 import { VariablesTab } from "./variables";
 import { DatabasesTab } from "./databases";
 import { VolumesTab } from "./volumes";
@@ -24,7 +26,7 @@ import { useServiceData } from "../../queries";
 import { isGone, SkelCard, SkelPage, SkelRows, Waiting } from "../../loading";
 
 // xterm.js is large; load it only when a terminal is opened.
-const TerminalTab = lazy(() => import("../../terminal").then((m) => ({ default: m.TerminalTab })));
+const TerminalTab = part(() => import("../../terminal"), "TerminalTab", <SkelCard lines={6} />);
 
 // The page keeps what people use daily as tabs; everything set once lives
 // under Settings, one section per former tab. Old tab URLs (domains, cron,
@@ -87,9 +89,10 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   // A new revision (saved here, by an agent, or a rollback) replaces the
   // draft unless there are unsaved edits.
   useEffect(() => {
-    if (s.revision !== baseRev.current && !dirty) rebase(s);
+    if (s.revision > baseRev.current && !dirty) rebase(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.revision]);
+  }, [s.revision, dirty]);
+  useUnsaved(dirty);
 
   const reset = () => rebase(s);
   // An environment managed by its passify.json changes in the file: the
@@ -116,7 +119,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
   const section = tab === "settings" ? "general" : tab;
   const changed = (t: string) => {
     if (!dirty) return false;
-    const a = fromDraft(draft), b = current;
+    const a = fromDraft(draft), b = baseSpec.current;
     switch (t) {
       case "domains": return stable([a.domains, a.ports]) !== stable([b.domains, b.ports]);
       case "cron": return stable(a.cron) !== stable(b.cron);
@@ -213,7 +216,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
         {tab === "deployments" && <DeploymentsTab s={s} />}
         {tab === "logs" && <LogsTab s={s} />}
         {activeTab === "observe" && <ObserveTab s={s} />}
-        {tab === "terminal" && <Suspense fallback={<div className="muted"><span className="spinner" /> Loading terminal…</div>}><TerminalTab s={s} /></Suspense>}
+        {tab === "terminal" && <TerminalTab s={s} />}
         {tab === "variables" && <fieldset className="lock-set" disabled={locked}><VariablesTab s={s} e={edit} /></fieldset>}
         {activeTab === "settings" && (
           <div className="section-layout svc-settings">
@@ -232,6 +235,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
                 {section === "databases" && <DatabasesTab s={s} e={edit} />}
                 {section === "compose" && <ComposeTab s={s} e={edit} />}
               </fieldset>
+              {section === "domains" && <AccessCard s={s} domains={draft.domains} />}
               {section === "cron" && <CronTab s={s} locked={locked} value={draft.cron ?? []} onChange={(cron) => edit.set((d) => ({ ...d, cron }))} />}
               <fieldset className="lock-set" disabled={readOnly}>
                 {section === "backups" && <ServiceBackups s={s} />}
@@ -245,7 +249,7 @@ function ServiceView({ s, tab }: { s: Service; tab: string }) {
       {dirty && (
         <div className="save-bar" role="region" aria-label="Unsaved changes">
           <span><span className="tab-dot" /> Unsaved changes{" "}
-            <span className="muted">· {[...(changed("variables") ? ["Variables"] : []), ...shown.filter(([k]) => changed(k)).map(([, l]) => l)].join(", ")}</span>
+            <span className="muted">· {s.revision > baseRev.current && "this service was changed elsewhere meanwhile · "}{[...(changed("variables") ? ["Variables"] : []), ...shown.filter(([k]) => changed(k)).map(([, l]) => l)].join(", ")}</span>
           </span>
           <span style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn sm" onClick={reset}>Discard</button>

@@ -1,0 +1,19 @@
+.dom-opts { display: flex; flex-direction: column; gap: calc(14px * var(--d)); padding: calc(14px * var(--d)); border: 1px solid var(--line); border-radius: calc(10px * var(--rr)); background: var(--surface-2); }
+.dom-opts .row { align-items: flex-end; flex-wrap: wrap; }
+.dom-opts textarea { min-height: 62px; }
+.dom-opt-title { font-weight: 600; font-size: 13px; color: var(--text-strong); }
+.dom-opt-group { display: flex; flex-direction: column; gap: calc(8px * var(--d)); }
+.dom-opt-group + .dom-opt-group { border-top: 1px solid var(--line); padding-top: calc(14px * var(--d)); }
+.dom-actions { display: flex; gap: calc(8px * var(--d)); flex-wrap: wrap; align-items: center; }
+.uptime-bars { display: flex; gap: 2px; height: 34px; align-items: stretch; }
+.uptime-bars span { flex: 1 1 0; min-width: 1px; border-radius: 2px; background: var(--surface-3); }
+.uptime-bars span.ok { background: var(--ok); }
+.uptime-bars span.some { background: var(--warn); }
+.uptime-bars span.bad { background: var(--bad); }
+.uptime-head { display: flex; gap: calc(10px * var(--d)); align-items: center; flex-wrap: wrap; }
+.uptime-head .mono { overflow-wrap: anywhere; }
+.uptime-foot { display: flex; justify-content: space-between; font-size: 11px; }
+.dom-details { display: flex; flex-direction: column; }
+.dom-details > summary { cursor: pointer; list-style: none; width: fit-content; }
+.dom-details > summary::-webkit-details-marker { display: none; }
+.dom-details[open] > summary { margin-bottom: calc(10px * var(--d)); }

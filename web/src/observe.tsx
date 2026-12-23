@@ -5,6 +5,7 @@ import { api, type MetricSample, type ServerInfo, type Service } from "./api";
 import { bytes, Metric, MetricsTab, type Point } from "./metrics";
 import { count, ms, ProjectTraffic, TrafficView, type TrafficRange } from "./traffic";
 import { Help } from "./ui";
+import { UptimeView } from "./uptime";
 import { Waiting } from "./loading";
 
 // Observe is one place for how a service behaves: requests from the proxy's
@@ -57,7 +58,7 @@ export function useResourceHistory(s: Service, range: string, enabled = true) {
   const pick = (f: (x: { cpu: number; memory: number }) => number): Point[] => pts.map((p) => ({ t: p.t * 1000, v: f(p.services![s.id]) }));
   const last: MetricSample | undefined = pts[pts.length - 1];
   return {
-    q, ready: q.data !== undefined || q.fetchStatus === "idle" && !q.error && !!srv,
+    q: servers.data ? q : servers, ready: q.data !== undefined || !!servers.data && q.fetchStatus === "idle" && !q.error,
     cpu: pick((x) => x.cpu), memory: pick((x) => x.memory),
     now: last?.services?.[s.id],
   };
@@ -83,6 +84,7 @@ export function ObserveTab({ s }: { s: Service }) {
       </div>
       {range === "live" ? <MetricsTab s={s} /> : (
         <>
+          <UptimeView s={s} range={range} />
           {containers && <Resources s={s} range={range} />}
           {web && <ServiceTraffic s={s} range={range} />}
         </>

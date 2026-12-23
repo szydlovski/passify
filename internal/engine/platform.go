@@ -103,7 +103,7 @@ func HostOwners(svcs []store.Service) map[string]string {
 			continue
 		}
 		for _, d := range s.Spec.Domains {
-			if d.Platform() {
+			if d.Platform() || !d.Serves() {
 				continue
 			}
 			root := len(d.Paths) == 0 || (len(d.Paths) == 1 && d.Paths[0] == "/")
@@ -147,7 +147,7 @@ func (e *Engine) platformRoutes(ctx context.Context, svcs []store.Service, route
 	var extra []proxy.Route
 	for _, r := range routes {
 		s, ok := byID[r.ServiceID]
-		if !ok || r.Generated || UnderPlatform(r.Host, domain) || isLocalHost(r.Host) {
+		if !ok || r.Generated || r.Redirect != nil || UnderPlatform(r.Host, domain) || isLocalHost(r.Host) {
 			continue
 		}
 		owner := owners[s.EnvID][r.Host]
@@ -158,6 +158,8 @@ func (e *Engine) platformRoutes(ctx context.Context, svcs []store.Service, route
 		alias.Host = PlatformHost(owner, s.Environment, s.Project, domain)
 		alias.Edge = e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, alias.Host)
 		alias.Generated, alias.TLS = true, !alias.Edge
+		alias.Uptime = nil // the host itself is checked
+		alias.Guard = guard(s.Spec.StrictestGuard())
 		free := true
 		for _, p := range pathsOrRoot(r.Paths) {
 			if taken[alias.Host+p] {
@@ -197,8 +199,8 @@ func routedDomains(s store.Service) []spec.Domain {
 	if s.Spec == nil {
 		return nil
 	}
-	if len(s.Spec.Domains) == 0 && s.Kind == spec.KindStatic {
-		return []spec.Domain{{Port: 80}}
+	if len(s.Spec.Served()) == 0 && s.Kind == spec.KindStatic {
+		return append([]spec.Domain{{Port: 80}}, s.Spec.Domains...)
 	}
 	return s.Spec.Domains
 }

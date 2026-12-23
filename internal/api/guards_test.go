@@ -83,8 +83,8 @@ func TestPreviewPasswordDoor(t *testing.T) {
 		"no signature":      base64.RawURLEncoding.EncodeToString([]byte(envID + "|" + future)),
 		"empty signature":   p64 + ".",
 		"payload swapped":   base64.RawURLEncoding.EncodeToString([]byte(envID+"|"+strconv.FormatInt(time.Now().Add(1000*time.Hour).Unix(), 10))) + "." + sig,
-		"expired":           f.s.previewToken(context.Background(), envID, time.Now().Add(-time.Minute)),
-		"another preview's": f.s.previewToken(context.Background(), "env_pr6", time.Now().Add(time.Hour)),
+		"expired":           f.s.gateToken(context.Background(), envID, time.Now().Add(-time.Minute)),
+		"another preview's": f.s.gateToken(context.Background(), "env_pr6", time.Now().Add(time.Hour)),
 		"not base64":        "%%%." + sig,
 	}
 	for name, c := range forged {
@@ -213,7 +213,13 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 	// the file's lines.
 	f.want(200, "PUT", "/api/v1/services/"+stack.Service.ID+"/spec", map[string]any{"revision": 1,
 		"spec": map[string]any{"kind": "compose", "compose": map[string]any{"inline": "services:\n  a:\n    image: nginx\n    environment:\n      DB_PASSWORD: " + c + "-compose\n      API_KEY: " + c + "-compose2\n"}}}, nil)
-	f.want(200, "PUT", "/api/v1/system/alerts", map[string]any{"webhookUrl": "https://hooks.example.com/services/" + c + "-hook"}, nil)
+	f.want(200, "PUT", "/api/v1/system/alerts", map[string]any{"webhookUrl": "https://hooks.example.com/services/" + c + "-hook",
+		"discordUrl": "https://discord.com/api/webhooks/1/" + c + "-discord", "telegram": map[string]any{"botToken": "123456789:" + c + "-telegram-bot-token", "chat": "42"}}, nil)
+	f.want(200, "PUT", "/api/v1/services/"+web.Service.ID+"/access", map[string]any{"password": c + "-access"}, nil)
+	access, err := f.s.accessSecret(context.Background(), web.Service.ID)
+	if err != nil || access.Hash == "" {
+		t.Fatalf("access password: %v", err)
+	}
 	var loc storageView
 	f.want(200, "POST", "/api/v1/storage", map[string]any{"name": "Main", "endpoint": endpoint, "region": "us-east-1", "bucket": "b",
 		"accessKeyId": "key", "secretAccessKey": c + "-s3"}, &loc)
@@ -231,7 +237,8 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 	secrets := map[string]string{"env": c + "-env", "plain env": c + "-plain", "build arg": c + "-arg", "build secret": c + "-buildsecret",
 		"project variable": c + "-var", "storage key": c + "-s3", "database password": pw, "backup key": key["backupKey"],
 		"API token": "tok_full", "webhook secret": `"whsec"`, "GitHub App key": "PRIVATE KEY",
-		"inline compose file": c + "-compose", "alert webhook URL": c + "-hook"}
+		"inline compose file": c + "-compose", "alert webhook URL": c + "-hook",
+		"Discord webhook URL": c + "-discord", "Telegram bot token": c + "-telegram", "access password": c + "-access", "access password hash": access.Hash}
 	knownGaps := map[string]string{}
 
 	var vt struct{ Token string }

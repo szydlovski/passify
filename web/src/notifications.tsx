@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AlertResult, type Alerts, type AlertTest, type EmailSettings, type PushDevice } from "./api";
+import { api, type AlertChannel, type AlertResult, type Alerts, type AlertTest, type EmailSettings, type PushDevice } from "./api";
+import { ChatFields, type Chat } from "./chatChannels";
 import { ago, describeError, Icon, useConfirm, useToast } from "./ui";
 import { Waiting } from "./loading";
 
@@ -56,7 +57,7 @@ export function NotificationsSection() {
   return (
     <>
       <DevicesCard a={q.data} />
-      <ChannelsCard a={q.data} key={JSON.stringify([q.data.email, q.data.webhookUrl, q.data.failedOperations, q.data.diskFreePercent, q.data.cpuPercent, q.data.memoryPercent, q.data.restarts])} />
+      <ChannelsCard a={q.data} key={JSON.stringify([q.data.email, q.data.webhookUrl, q.data.failedOperations, q.data.diskFreePercent, q.data.cpuPercent, q.data.memoryPercent, q.data.restarts, q.data.discordUrl, q.data.telegram, q.data.serverOffline, q.data.certificates])} />
     </>
   );
 }
@@ -70,7 +71,7 @@ function Results({ r }: { r: AlertTest | null }) {
   );
 }
 
-const channelName = { push: "Notification", email: "Email", webhook: "Webhook" } as const;
+const channelName = { push: "Notification", email: "Email", webhook: "Webhook", discord: "Discord", telegram: "Telegram" } as const;
 
 function ResultLine({ x }: { x: AlertResult }) {
   return (
@@ -92,6 +93,8 @@ function DevicesCard({ a }: { a: Alerts }) {
   const [result, setResult] = useState<AlertTest | null>(null);
   useEffect(() => { currentPush().then(setState, () => setState({ kind: "unsupported" })); }, [a.devices.length]);
   const here = state.kind === "on" ? a.devices.find((d) => d.endpointHash === state.endpointHash) : undefined;
+
+  const elsewhere = !!(a.email || a.webhookUrl || a.discordUrl || a.telegram);
 
   const turnOn = async () => {
     setBusy("on");
@@ -162,10 +165,10 @@ function DevicesCard({ a }: { a: Alerts }) {
         <div>
           <div className="card-title">Notifications</div>
           <div className="muted" style={{ fontSize: 13 }}>
-            Hear about failed deploys and backups, a filling disk, high CPU or memory and crashing containers on your phone and computer. Turn notifications on in each browser you want them in.
+            Hear about failed deploys and backups, sites and servers that are down, a filling disk, high CPU or memory and crashing containers on your phone and computer. Turn notifications on in each browser you want them in.
           </div>
         </div>
-        <span className={"pill " + (a.devices.length || a.email || a.webhookUrl ? "ok" : "warn")}>
+        <span className={"pill " + (a.devices.length || elsewhere ? "ok" : "warn")}>
           {a.devices.length ? `${a.devices.length} device${a.devices.length === 1 ? "" : "s"}` : "no devices"}
         </span>
       </div>
@@ -211,10 +214,10 @@ function DevicesCard({ a }: { a: Alerts }) {
 
       {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <button type="button" className="btn" disabled={!!busy || (!a.devices.length && !a.email && !a.webhookUrl)} onClick={() => test()}>
+        <button type="button" className="btn" disabled={!!busy || (!a.devices.length && !elsewhere)} onClick={() => test()}>
           {busy === "test" ? <><span className="spinner" /> Sending…</> : <><Icon name="send" size={14} /> Send a test notification</>}
         </button>
-        <span className="faint" style={{ fontSize: 12 }}>Goes to every device above, and to email and the webhook if they're set.</span>
+        <span className="faint" style={{ fontSize: 12 }}>Goes to every device above and every other channel that is set up.</span>
       </div>
       <Results r={result} />
       {!result && a.recent.length > 0 && (
@@ -259,7 +262,11 @@ function ChannelsCard({ a }: { a: Alerts }) {
   const [cpu, setCpu] = useState(a.cpuPercent);
   const [mem, setMem] = useState(a.memoryPercent);
   const [restarts, setRestarts] = useState(a.restarts);
-  const [busy, setBusy] = useState<"" | "save" | "test">("");
+  const chat0: Chat = { discordUrl: a.discordUrl ?? "", botToken: "", chat: a.telegram?.chat ?? "" };
+  const [chat, setChat] = useState(chat0);
+  const [offline, setOffline] = useState(a.serverOffline);
+  const [certs, setCerts] = useState(a.certificates);
+  const [busy, setBusy] = useState<"" | "save" | AlertChannel>("");
   const [err, setErr] = useState<{ title: string; body?: string } | null>(null);
   const [result, setResult] = useState<AlertTest | null>(null);
   const toList = to.split(/[,;\s]+/).filter(Boolean);
@@ -270,12 +277,15 @@ function ChannelsCard({ a }: { a: Alerts }) {
   };
   const dirty = JSON.stringify([provider, from, toList, host, security, port, username, webhookUrl, failed, disk, cpu, mem, restarts]) !==
     JSON.stringify([e0?.provider ?? "", e0?.from ?? "", e0?.to ?? [], e0?.smtp?.host ?? "", e0?.smtp?.security ?? "starttls", e0?.smtp?.port ? String(e0.smtp.port) : "", e0?.smtp?.username ?? "", a.webhookUrl, a.failedOperations, a.diskFreePercent, a.cpuPercent, a.memoryPercent, a.restarts])
-    || !!password || !!resendKey;
+    || !!password || !!resendKey || JSON.stringify([chat, offline, certs]) !== JSON.stringify([chat0, a.serverOffline, a.certificates]);
   const save = async () => {
     setBusy("save");
     setErr(null);
     try {
-      qc.setQueryData(["alerts"], await api.setAlerts({ email, webhookUrl, failedOperations: failed, diskFreePercent: disk, cpuPercent: cpu, memoryPercent: mem, restarts }));
+      qc.setQueryData(["alerts"], await api.setAlerts({ email, webhookUrl, failedOperations: failed, diskFreePercent: disk, cpuPercent: cpu, memoryPercent: mem, restarts, discordUrl: chat.discordUrl, telegram: chat.chat || chat.botToken ? { botToken: chat.botToken || undefined, chat: chat.chat } : null, serverOffline: offline, certificates: certs }));
+      setPassword("");
+      setResendKey("");
+      setChat((c) => ({ ...c, botToken: "" }));
       toast({ title: "Notification settings saved" });
     } catch (e) {
       setErr(describeError(e));
@@ -283,12 +293,12 @@ function ChannelsCard({ a }: { a: Alerts }) {
       setBusy("");
     }
   };
-  const testEmail = async () => {
-    setBusy("test");
+  const test = async (channel: AlertChannel) => {
+    setBusy(channel);
     setErr(null);
     setResult(null);
     try {
-      const r = await api.testAlert({ channel: "email" });
+      const r = await api.testAlert({ channel });
       setResult(r);
     } catch (e) {
       setErr(describeError(e));
@@ -302,8 +312,8 @@ function ChannelsCard({ a }: { a: Alerts }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Email, webhook and what raises an alert</div>
-          <div className="muted" style={{ fontSize: 13 }}>Email goes through your SMTP server or Resend. The webhook gets a JSON POST.</div>
+          <div className="card-title">Other Channels and What Raises an Alert</div>
+          <div className="muted" style={{ fontSize: 13 }}>Email goes through your SMTP server or Resend. The webhook gets a JSON POST. Everything set up here gets every alert.</div>
         </div>
         <span className={"pill " + (a.email ? "ok" : "")}>{a.email ? `email via ${a.email.provider === "smtp" ? "SMTP" : "Resend"}` : "no email"}</span>
       </div>
@@ -357,6 +367,7 @@ function ChannelsCard({ a }: { a: Alerts }) {
       <label className="field"><span>Webhook URL <span className="faint">(optional)</span></span>
         <input className="input mono" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value.trim())} placeholder="https://hooks.example.com/…" />
         <small>Gets a JSON POST with title, message, severity and kind (and "text", for Slack-style receivers).</small></label>
+      <ChatFields v={chat} set={(p) => setChat((c) => ({ ...c, ...p }))} hasBot={!!a.telegram?.hasBot} />
       <div className="row" style={{ alignItems: "flex-end" }}>
         <label className="check" style={{ height: 38 }}><input type="checkbox" checked={failed} onChange={(e) => setFailed(e.target.checked)} /> Failed deploys, rollbacks and restarts</label>
         <label className="field" style={{ width: 210 }}><span>Disk alert below (% free, 0 = off)</span>
@@ -369,13 +380,19 @@ function ChannelsCard({ a }: { a: Alerts }) {
         <label className="field" style={{ width: 150 }}><span>Memory alert at (%)</span>
           <input className="input" type="number" min={0} max={100} value={mem} onChange={(e) => setMem(+e.target.value)} /></label>
       </div>
-      <div className="faint" style={{ fontSize: 12 }}>CPU and memory use the 5-minute average; 0 turns one off. Failed backups always raise an alert.</div>
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <label className="check" title="After two minutes without a sign of life, naming the services that run there; and again when it's back."><input type="checkbox" checked={offline} onChange={(e) => setOffline(e.target.checked)} /> Servers that go offline</label>
+        <label className="check" title="Looked at once a day: missing, or running out within 14 days."><input type="checkbox" checked={certs} onChange={(e) => setCerts(e.target.checked)} /> Certificates that are missing or about to run out</label>
+      </div>
+      <div className="faint" style={{ fontSize: 12 }}>CPU and memory use the 5-minute average; 0 turns one off. Failed backups always raise an alert, and so does a domain whose uptime check fails. A lasting problem repeats once a day.</div>
       {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
-      <div style={{ display: "flex", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button type="button" className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save"}</button>
-        <button type="button" className="btn" disabled={dirty || !a.email || !!busy} onClick={testEmail} title={dirty ? "Save first" : ""}>
-          {busy === "test" ? <><span className="spinner" /> Sending…</> : "Send a test email"}
-        </button>
+        {([["email", a.email], ["webhook", a.webhookUrl], ["discord", a.discordUrl], ["telegram", a.telegram]] as const).filter(([, on]) => on).map(([c]) => (
+          <button key={c} type="button" className="btn" disabled={dirty || !!busy} onClick={() => test(c)} title={dirty ? "Save first" : ""}>
+            {busy === c ? <><span className="spinner" /> Sending…</> : `Test ${channelName[c]}`}
+          </button>
+        ))}
       </div>
       <Results r={result} />
     </div>

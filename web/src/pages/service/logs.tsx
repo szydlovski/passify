@@ -117,9 +117,7 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
     got.current = [];
     setLines([]);
     setErr(null);
-    streamLogs(s.id, 500, (chunk) => {
-      const parts = (rest + chunk).split("\n");
-      rest = parts.pop()!;
+    const take = (parts: string[]) => {
       const add = parts.map(parseLine).filter((l) => l.text.trim()).map((l) => ({ ...l, n: n++ }));
       if (!add.length) return;
       got.current = [...got.current, ...add].slice(-KEEP);
@@ -127,8 +125,16 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
         timer = undefined;
         if (!pausedRef.current) setLines(got.current);
       }, 150);
+    };
+    streamLogs(s.id, 500, (chunk) => {
+      const parts = (rest + chunk).split("\n");
+      rest = parts.pop()!;
+      take(parts);
     }, ac.signal).catch((e) => {
       if (!ac.signal.aborted) setErr(describeError(e).title);
+    }).finally(() => {
+      // A program that crashes often stops in the middle of a line.
+      if (!ac.signal.aborted && rest) take([rest]);
     });
     return () => { ac.abort(); clearTimeout(timer); };
   }, [s.id, s.status.container]);

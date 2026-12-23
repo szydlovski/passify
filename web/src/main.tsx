@@ -20,6 +20,7 @@ import { UpdatePage } from "./pages/update";
 import { ServerPage } from "./pages/server";
 import { GitHubCallback, Settings } from "./pages/settings";
 import { Crash } from "./crash";
+import { reloadOnMissingPart } from "./part";
 import { Consent } from "./pages/consent";
 import { DropPage } from "./pages/drop";
 
@@ -83,17 +84,7 @@ const router = createBrowserRouter([
 
 registerServiceWorker();
 
-// After an update this tab may ask for a part of the panel that the new
-// version no longer has: load the new panel, once.
-window.addEventListener("vite:preloadError", (e) => {
-  const key = "passify.reloaded";
-  try {
-    if (Date.now() - Number(sessionStorage.getItem(key) ?? 0) < 30_000) return;
-    sessionStorage.setItem(key, String(Date.now()));
-  } catch { return; }
-  e.preventDefault();
-  window.location.reload();
-});
+reloadOnMissingPart();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
