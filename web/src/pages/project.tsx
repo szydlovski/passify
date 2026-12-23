@@ -125,7 +125,7 @@ export function ProjectPage() {
                 {e.name}
               </Link>
             ))}
-            <button type="button" onClick={() => setAddingEnv(true)} aria-label="Add environment" title="Add environment">
+            <button type="button" className="ro-hide" onClick={() => setAddingEnv(true)} aria-label="Add environment" title="Add environment">
               <Icon name="plus" size={14} />
             </button>
           </div>

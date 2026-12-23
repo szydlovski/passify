@@ -570,8 +570,9 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	if err != nil {
 		return nil, err
 	}
+	var unused []string
 	if svcs, err := e.st.AllDeployed(ctx); err == nil {
-		e.syncEdge(ctx, svcs)
+		unused = e.syncEdge(ctx, svcs)
 		e.syncPorts(svcs)
 		e.syncMesh(ctx, svcs)
 		go e.syncBucketWebsites(context.WithoutCancel(ctx), svcs)
@@ -581,6 +582,7 @@ func (e *Engine) syncRoutes(ctx context.Context, forceDNS bool) ([]dns.Change, e
 	if err := e.caddy.Load(ctx, routes); err != nil {
 		return nil, err
 	}
+	e.leaveNetworks(ctx, unused)
 	if e.cfg.DNS == nil {
 		return nil, nil
 	}

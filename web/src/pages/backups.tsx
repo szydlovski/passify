@@ -145,7 +145,7 @@ function Section({ title, kind, info, about, compact }: { title?: string; kind: 
     }
   };
   if (compact) return (
-    <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); void run(); }} disabled={!!s.running || starting}>
+    <button type="button" className="btn sm ro-hide" onClick={(e) => { e.stopPropagation(); void run(); }} disabled={!!s.running || starting}>
       {starting || s.running ? <><span className="spinner" /> Backing up…</> : "Back up now"}
     </button>
   );
@@ -154,7 +154,7 @@ function Section({ title, kind, info, about, compact }: { title?: string; kind: 
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 18 }}>{title}</h2>
         {s.running && <span className="pill info"><span className="spinner" /> running</span>}
-        <button type="button" className="btn" style={{ marginLeft: "auto" }} onClick={run} disabled={!!s.running || starting || nothing}
+        <button type="button" className="btn ro-hide" style={{ marginLeft: "auto" }} onClick={run} disabled={!!s.running || starting || nothing}
           title={nothing ? "Pick what to back up first" : undefined}>
           {starting || s.running ? <><span className="spinner" /> Backing up…</> : "Back up now"}
         </button>
@@ -227,7 +227,7 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
                         </a>
                       )}
                       {it.verified && (isDump(it) || it.kind === "volume" || it.kind === "sqlite" || it.kind === "bucket") && (
-                        <button type="button" className="btn sm" onClick={() => setRestore({ run: r, item: it })}>Restore…</button>
+                        <button type="button" className="btn sm ro-hide" onClick={() => setRestore({ run: r, item: it })}>Restore…</button>
                       )}
                     </span>
                   </div>

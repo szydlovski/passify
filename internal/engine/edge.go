@@ -110,8 +110,11 @@ func edgeChanges(s store.Service, cs []container.Summary) []edgeChange {
 
 // syncEdge keeps the proxy on the networks of the environments it routes
 // to here, and off the others, and takes containers off the shared edge
-// network (an older Passify put routed services there).
-func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
+// network (an older Passify put routed services there). It returns the
+// networks the proxy has no more use for; leave them (leaveNetworks) once it
+// has the new routes. Left earlier, requests to a route on its way out would
+// wait for an answer that can't come.
+func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) []string {
 	envs := map[string]bool{}
 	slow := map[string]bool{}                // servers that didn't answer: asked again next time
 	here := map[string][]container.Summary{} // this server's, by service
@@ -170,7 +173,7 @@ func (e *Engine) syncEdge(ctx context.Context, svcs []store.Service) {
 			e.setEdgeDone(s.ID, x.server)
 		}
 	}
-	e.syncProxyNetworks(ctx, envs)
+	return e.syncProxyNetworks(ctx, envs)
 }
 
 func (x *Engine) applyEdgeChange(ctx context.Context, s store.Service, ch edgeChange) error {
@@ -222,11 +225,11 @@ func (x *Engine) leaveEdge(ctx context.Context, ch edgeChange) error {
 }
 
 // syncProxyNetworks connects the proxy to the environment networks in want
-// and disconnects it from any other environment network.
-func (e *Engine) syncProxyNetworks(ctx context.Context, want map[string]bool) {
+// and returns the other environment networks it is on.
+func (e *Engine) syncProxyNetworks(ctx context.Context, want map[string]bool) (unused []string) {
 	c, err := e.docker.ContainerInspect(ctx, CaddyName, client.ContainerInspectOptions{})
 	if err != nil || c.Container.NetworkSettings == nil {
-		return
+		return nil
 	}
 	on := c.Container.NetworkSettings.Networks
 	for net := range want {
@@ -244,9 +247,16 @@ func (e *Engine) syncProxyNetworks(ctx context.Context, want map[string]bool) {
 	}
 	for net := range on {
 		if strings.HasPrefix(net, envNetwork("")) && !want[net] {
-			if _, err := e.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: CaddyName, Force: true}); err != nil {
-				e.log.Warn("proxy network: disconnect", "network", net, "err", err)
-			}
+			unused = append(unused, net)
+		}
+	}
+	return unused
+}
+
+func (e *Engine) leaveNetworks(ctx context.Context, nets []string) {
+	for _, net := range nets {
+		if _, err := e.docker.NetworkDisconnect(ctx, net, client.NetworkDisconnectOptions{Container: CaddyName, Force: true}); err != nil {
+			e.log.Warn("proxy network: disconnect", "network", net, "err", err)
 		}
 	}
 }

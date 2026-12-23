@@ -340,6 +340,42 @@ func TestE2EDeployLifecycle(t *testing.T) {
 		res.Body.Close()
 	}
 
+	// Taking the last domain away leaves no request without an answer.
+	d.call("GET", "/api/v1/services/"+web.Service.ID, nil, &svc)
+	bare := svc.Spec
+	bare.Domains, bare.Command = nil, nil
+	stop, hung := make(chan struct{}), make(chan error, 4)
+	for range cap(hung) {
+		go func() {
+			c := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			for {
+				select {
+				case <-stop:
+					hung <- nil
+					return
+				default:
+				}
+				req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", httpPort), nil)
+				req.Host = "web.e2e.localhost"
+				res, err := c.Do(req)
+				if err != nil {
+					hung <- err
+					return
+				}
+				res.Body.Close()
+			}
+		}()
+	}
+	d.call("PUT", "/api/v1/services/"+web.Service.ID+"/spec?deploy=1", map[string]any{"revision": svc.Revision, "spec": bare}, &put)
+	d.wait(put.Operation, "succeeded")
+	eventually(t, "web.e2e.localhost", 404, "")
+	close(stop)
+	for range cap(hung) {
+		if err := <-hung; err != nil {
+			t.Errorf("a request while the last domain was removed: %v", err)
+		}
+	}
+
 	// Deleting removes the containers and the routes.
 	for _, id := range []string{web.Service.ID, db.Service.ID} {
 		d.call("DELETE", "/api/v1/services/"+id+"?purge=1", nil, &op)
