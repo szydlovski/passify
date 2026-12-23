@@ -39,7 +39,11 @@ passify drill run                   # a restore drill now
 passify registries add ghcr.io --username you < token.txt   # a private registry's login
 passify tokens create "GitHub Actions" acme.production.api   # a token that can only deploy this
 passify machines                    # servers
-passify move acme.production.api eu-2
+passify move acme.production.api eu-2             # --with-data takes its volumes along
+passify uptime acme.production.web  # the last 30 days
+passify domains password acme.production.web      # the visitors' password, read from the terminal
+passify db upgrade acme.production.db 18          # also: db move, db old, db back
+passify update --check              # what a newer Passify changes
 ```
 
 ## Anything in the API

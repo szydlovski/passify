@@ -12,7 +12,7 @@ pnpm build      # dist/
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` builds it on every push to `dev` that touches `site/` and publishes it at https://szydlovski.github.io/passify/. To serve from a sub-path, build with `SITE_URL` and `BASE_PATH` (e.g. `BASE_PATH=/passify`); without them the site lives at the root. Root links in the docs (`/docs/...`) get the base added after the build.
+`.github/workflows/pages.yml` builds it after each release, or when started by hand, and publishes it at https://szydlovski.github.io/passify/. To serve from a sub-path, build with `SITE_URL` and `BASE_PATH` (e.g. `BASE_PATH=/passify`); without them the site lives at the root. Root links in the docs (`/docs/...`) get the base added after the build.
 
 ## Deploying it with Passify
 

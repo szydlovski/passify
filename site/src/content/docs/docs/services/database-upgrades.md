@@ -1,4 +1,7 @@
-# Upgrade a database
+---
+title: Upgrade a database
+description: Take Postgres, MySQL or MariaDB to a new major version, with a way back.
+---
 
 A new major version of Postgres, MySQL or MariaDB can't read the files of the
 old one. Passify copies the data over for you.

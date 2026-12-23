@@ -36,7 +36,11 @@ Every service gets its own address in the mesh (`10.209.<server>.<n>`), and its 
 
 Any service moves with a redeploy: it starts on the new server, traffic switches, and the old copy is removed (a compose stack is taken down there).
 
-Nothing is copied: a database starts empty, and volumes, bucket files and folders a stack wrote stay on the old server. The review dialog, the MCP plan (`warnings`) and `passify move` say what stays behind before anything happens; `passify move` needs `--yes` then. To keep the data, back it up, move the service, and restore the backup on the new server.
+An ordinary move copies nothing: a database starts empty, and volumes, bucket files and folders a stack wrote stay on the old server. The review dialog, the MCP plan (`warnings`) and `passify move` say what stays behind before anything happens; `passify move` needs `--yes` then. To take the data along, [move the service with its data](/docs/move-with-data/).
+
+## When a server can't be reached
+
+**Settings → Servers & updates** says so, and the rest of the panel keeps working. Services there can be deleted; what is left on the server is cleaned up when it answers again. An [alert](/docs/alerts/) for this is off until you tick it. A server can't be removed while something still runs on it.
 
 ## Renaming servers
 

@@ -1,4 +1,7 @@
-# Move a service with its data
+---
+title: Move a service with its data
+description: Take volumes, databases and buckets along to another server.
+---
 
 A service can move to another server and take its data along: the named volumes
 of an app, a dedicated database or bucket, and the named volumes of a compose

@@ -19,6 +19,7 @@ description: Hosts, path routing, automatic certificates, Cloudflare DNS and the
 | `port` | The port the container listens on |
 | `target` | Compose only: which service of the stack gets the traffic |
 | `https` | `true` by default. Set `false` for `*.localhost` and LAN names |
+| `redirect`, `access`, `allow`, `open`, `headers`, `strictHttps`, `uptime` | See [Domain options](/docs/domain-options/) |
 | `proxied` | Put the record behind Cloudflare's proxy when Passify manages its DNS. Off by default |
 
 A domain works once its DNS points at the server. Caddy gets a Let's Encrypt certificate on its own and renews it.

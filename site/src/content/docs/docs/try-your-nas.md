@@ -1,6 +1,9 @@
-# Try your NAS
+---
+title: Try your NAS
+description: Ten minutes to check that backups reach your NAS and come back.
+---
 
-About ten minutes, in the panel. Every existing backup keeps going where it
+About ten minutes, in the panel. What each place is and does is under [Backups](/docs/backups/#storage-locations). Every existing backup keeps going where it
 goes now until the last step.
 
 **You need:** SFTP turned on on the NAS and a user just for backups; or a share

@@ -16,6 +16,14 @@ Every Sunday at 05:00 (adjustable), and whenever you run one (`passify drill run
 
 Everything is removed afterwards.
 
+## Copies in other places
+
+The drill also looks into every storage location: are all copies there, with
+the right size? One is downloaded in full and compared, a different one each
+week. Missing and damaged copies are sent again if this server still has them.
+A damaged or missing copy fails the drill, and automatic updates wait. A place
+that is merely off doesn't fail it; that has its own alert.
+
 A failed drill sends a **critical alert**, and [automatic updates](/docs/updates/) wait for a passing one.
 
 The release workflow runs the same drills against real Postgres, MariaDB and MongoDB before it publishes anything.

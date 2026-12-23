@@ -34,7 +34,7 @@
 - `CHANGELOG.md` has the 2.0.0 section, dated 2026-12-26. Set the real date if
   the release is on another day. 1.6.4 shows only its first 4,000 characters, so
   keep it shorter.
-- The pages in `docs/next/` move into the documentation first: the notes point to
+- The 2.0 pages are in `site/` and go online with the release; the notes point to
   "Try your NAS".
 - `scripts/panel-check/update.mjs` updates a real local Passify from a stand-in
   for GitHub and checks the notes on the way.

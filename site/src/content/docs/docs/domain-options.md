@@ -1,4 +1,7 @@
-# Domain options
+---
+title: Domain options
+description: Redirects, passwords and sign-in, response headers, strict HTTPS and uptime checks for a domain.
+---
 
 Everything here belongs to one entry of a service's `domains`, is off until you set it, and works the same in the panel (**Settings → Domains & ports → Options**), `passify domains`, the MCP tools and `passify.json`.
 
