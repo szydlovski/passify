@@ -8,6 +8,10 @@
   opens only its own bucket. Size limits and public files work as before.
 - **Settings → Servers** shows the shared storage server, who uses it, and how
   much each bucket holds.
+- Backups of a bucket's files, for shared and dedicated buckets on any server.
+  They are read while the bucket runs, with their content type and other
+  headers. A restore writes them into the same bucket or another one, over files
+  with the same name, and deletes nothing.
 
 **Changed**
 
@@ -16,6 +20,9 @@
 
 **Decisions**
 
+- A dedicated bucket whose backup policy copies its volume keeps doing that. New
+  policies copy the files instead: a copy of the volume of a running bucket may
+  not be whole.
 - Passify names a shared bucket and makes its key. Neither can be chosen or
   changed; for a new key, create a new bucket.
 - Shared or dedicated is fixed once a bucket is created, as for databases.

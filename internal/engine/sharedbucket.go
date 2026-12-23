@@ -406,7 +406,7 @@ func (e *Engine) openBucket(ctx context.Context, ctr string, b *spec.Bucket) (*s
 	if _, err := e.garage(ctx, ctr, "key", "import", "--yes", "-n", "passify-tmp", key, sec); err != nil {
 		return nil, nil, err
 	}
-	t := &http.Transport{MaxConnsPerHost: bucketConns, MaxIdleConnsPerHost: bucketConns, DisableCompression: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	t := &http.Transport{MaxConnsPerHost: bucketConns, ResponseHeaderTimeout: 2 * time.Minute, MaxIdleConnsPerHost: bucketConns, DisableCompression: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return e.dialContainer(ctx, ctr, spec.BucketAPIPort)
 	}}
 	done := func() {
@@ -551,4 +551,46 @@ func (e *Engine) SharedStorage(ctx context.Context) (running bool, use map[strin
 	}
 	_ = g.Wait()
 	return true, use
+}
+
+// DumpBucket writes a backup of a bucket service's files to w, read over S3
+// while the service runs.
+func (e *Engine) DumpBucket(ctx context.Context, serviceID string, b *spec.Bucket, w io.Writer) error {
+	c, done, err := e.bucketOf(ctx, serviceID, b)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return s3.Dump(ctx, c, w)
+}
+
+// RestoreBucket writes the files of a backup into a bucket. Files that
+// aren't in the backup stay.
+func (e *Engine) RestoreBucket(ctx context.Context, serviceID string, b *spec.Bucket, r io.Reader, log io.Writer) error {
+	c, done, err := e.bucketOf(ctx, serviceID, b)
+	if err != nil {
+		return err
+	}
+	defer done()
+	n, err := s3.Restore(ctx, c, r)
+	fmt.Fprintf(log, "%s files, %s written\n", commas(n.Files), humanBytes(n.Bytes))
+	return err
+}
+
+func (e *Engine) bucketOf(ctx context.Context, serviceID string, b *spec.Bucket) (*s3.Client, func(), error) {
+	if b.Shared {
+		if !e.storageRunning(ctx) {
+			return nil, nil, errors.New("the shared storage server isn't running")
+		}
+		return e.main.openBucket(ctx, SharedStorageName, b)
+	}
+	x, err := e.at(ctx, serviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctr := e.Live(serviceID)
+	if ctr == "" {
+		return nil, nil, errors.New("the bucket isn't running")
+	}
+	return x.openBucket(ctx, ctr, b)
 }

@@ -48,7 +48,7 @@ Backups: the backups tool turns on a daily dump per database (backups service=X 
 - without shared: a storage server of its own, on any server (spec.server), with limits.
 Shared or dedicated is fixed once created. quota is in GiB (0 = none). Region is us-east-1 unless bucket.region says otherwise; use ${{files.region}} rather than assuming it.
 Other services use ${{files.endpoint}}, ${{files.bucket}}, ${{files.accessKeyId}}, ${{files.secretAccessKey}}, ${{files.region}}, ${{files.publicEndpoint}}, ${{files.publicUrl}} (also the AWS_* and S3_* names, e.g. ${{files.AWS_SECRET_ACCESS_KEY}}). get_service on the bucket lists them under provides. A domain on port 3900 exposes the S3 API, on 3902 the files publicly.
-Back it up with the backups tool (it archives the bucket's volume).`,
+Back it up with the backups tool (service=X enabled=true): a daily copy of its files, taken while it runs. A restore writes them into a running bucket, the same or another, over files with the same name; other files stay.`,
 
 	"variables": `References: ${{env.NAME}} is a project variable of the service's environment; ${{db.url}}, ${{db.<database>.url}}, ${{svc.host}}, ${{web.url}}, ${{files.endpoint}}… point at other services of the same environment. They resolve at deploy time; get_service shows whether each resolves and what a service provides; create_service and update_spec plans report broken ones.
 Secrets never pass through the conversation:

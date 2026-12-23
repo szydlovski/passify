@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"passify/internal/engine"
+	"passify/internal/s3"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -129,13 +130,16 @@ type Policy struct {
 	Databases []string `json:"databases,omitempty"` // Postgres databases (pg_dump)
 	Volumes   []string `json:"volumes,omitempty"`   // the spec's named volumes (tar)
 	SQLite    []string `json:"sqlite,omitempty"`    // SQLite files in them, as <volume>/<path>
+	Bucket    bool     `json:"bucket,omitempty"`    // a bucket's files, read over S3
 	// Targets is where this service's copies go instead of the usual
 	// storage locations: nil the usual ones, empty this server only.
 	Targets []Target `json:"targets"`
 }
 
 // Empty reports whether the policy names nothing to back up.
-func (p Policy) Empty() bool { return len(p.Databases)+len(p.Volumes)+len(p.SQLite) == 0 }
+func (p Policy) Empty() bool {
+	return len(p.Databases)+len(p.Volumes)+len(p.SQLite) == 0 && !p.Bucket
+}
 
 // AppConfig: backups of client apps.
 type AppConfig struct {
@@ -150,7 +154,7 @@ func DefaultAppConfig() AppConfig {
 
 // Item is one file of a run.
 type Item struct {
-	Kind      string `json:"kind"` // data, postgres (or another engine), sqlite, volume
+	Kind      string `json:"kind"` // data, postgres (or another engine), sqlite, volume, bucket
 	Name      string `json:"name"` // file name within the run
 	ServiceID string `json:"serviceId,omitempty"`
 	Service   string `json:"service,omitempty"` // project.environment.name
@@ -200,6 +204,8 @@ type Engine interface {
 	RestoreVolume(ctx context.Context, vol string, r io.Reader) error
 	// DumpSQLite writes a gzipped copy of a SQLite file in a volume.
 	DumpSQLite(ctx context.Context, vol, path string, w io.Writer) error
+	// DumpBucket writes the files of a bucket service.
+	DumpBucket(ctx context.Context, serviceID string, b *spec.Bucket, w io.Writer) error
 }
 
 // Manager runs both backup systems and keeps their history.
@@ -439,6 +445,9 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 			return c, fmt.Errorf("%s has no named volume %q", s.Name, v)
 		}
 	}
+	if p.Bucket && !have.Bucket {
+		return c, fmt.Errorf("%s is not a bucket", s.Name)
+	}
 	for _, f := range p.SQLite {
 		if _, _, err := have.SQLite(f); err != nil {
 			return c, fmt.Errorf("%s: %w", s.Name, err)
@@ -468,7 +477,12 @@ type Backupable struct {
 	Databases []string
 	// Volumes maps the service's volume names to Docker volumes.
 	Volumes map[string]string
+	// Bucket: it is a bucket, whose files can be read while it runs.
+	Bucket bool
 }
+
+// Nothing reports whether there is nothing to back up.
+func (b Backupable) Nothing() bool { return len(b.Databases)+len(b.Volumes) == 0 && !b.Bucket }
 
 // VolumeNames lists the volumes, sorted.
 func (b Backupable) VolumeNames() []string {
@@ -526,6 +540,7 @@ func (m *Manager) BackupableOf(ctx context.Context, s store.Service) (Backupable
 			b.Databases = append(b.Databases, d.Name)
 		}
 	}
+	b.Bucket = s.Spec.Kind == spec.KindBucket && s.Spec.Bucket != nil
 	vols, err := m.eng.ServiceVolumes(ctx, s)
 	if err != nil {
 		return b, err
@@ -781,6 +796,23 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 				}
 				up(&it, func(w io.Writer) error { return m.eng.DumpDatabase(ctx, where, d, db, w) },
 					func(rd io.Reader) error { return m.eng.VerifyDatabaseDump(ctx, where, d, rd) })
+			}
+			if p.Bucket {
+				it := Item{Kind: "bucket", ServiceID: s.ID, Service: target, Name: "bk-" + target + ".tar.gz.pfyb"}
+				switch {
+				case s.Spec == nil || s.Spec.Bucket == nil || s.DeployedRevision == 0:
+					it.Error = "service is not deployed; not backed up"
+				case s.Desired == "stopped" && !s.Spec.IsSharedBucket():
+					it.Error = "service is stopped; not backed up"
+				}
+				if it.Error != "" {
+					r.Items = append(r.Items, it)
+				} else {
+					up(&it, func(w io.Writer) error { return m.eng.DumpBucket(ctx, s.ID, s.Spec.Bucket, w) }, func(rd io.Reader) error {
+						_, err := s3.Check(rd)
+						return err
+					})
+				}
 			}
 			var vols map[string]string
 			if len(p.Volumes)+len(p.SQLite) > 0 {

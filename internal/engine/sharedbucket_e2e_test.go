@@ -15,6 +15,7 @@ import (
 
 	"passify/internal/ops"
 	"passify/internal/s3"
+	"passify/internal/secret"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -168,6 +169,56 @@ func TestE2ESharedBucket(t *testing.T) {
 		if r.Upstream != addr+":3902" || r.UpstreamHost != bucketWebHost(want.Spec.Bucket) {
 			t.Errorf("route %+v", r)
 		}
+	}
+
+	// A dedicated bucket: public files by domain, and backups of either kind
+	// go into the other. Files that aren't in a backup stay.
+	own := &spec.Service{Kind: spec.KindBucket, Bucket: &spec.Bucket{Name: "own", AccessKey: "GK" + secret.Hex(12), SecretKey: secret.Hex(32)}, Domains: []spec.Domain{{Host: "own.example.com", Port: spec.BucketWebPort}}}
+	own.Normalize("own")
+	c, err := st.CreateService(ctx, envs[0].ID, "own", "test", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("sh", "-c", "docker rm -f $(docker ps -aq --filter label="+LabelService+"="+c.ID+"); docker volume rm "+volumeName(c.ID, "data")+"; docker network rm "+envNetwork(envs[0].ID)).Run()
+	})
+	for range 2 { // the second time on the volume of the first
+		op(c, func(ctx context.Context, rep *ops.Reporter) error { return e.Deploy(ctx, rep, c, c.Spec, 1) })
+	}
+	var file bytes.Buffer
+	if err := e.DumpBucket(ctx, a.ID, a.Spec.Bucket, &file); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	if err := e.RestoreBucket(ctx, c.ID, c.Spec.Bucket, bytes.NewReader(file.Bytes()), &said); err != nil || !strings.HasPrefix(said.String(), "4 files") {
+		t.Fatalf("restore into a dedicated one: %v %s", err, said.String())
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+storageIP(t, e.Live(c.ID))+":3902/", nil)
+	req.Host = "own.example.com"
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/plain" {
+		t.Errorf("a dedicated bucket's website: %v %+v", err, res)
+	}
+	file.Reset()
+	if err := e.DumpBucket(ctx, c.ID, c.Spec.Bucket, &file); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(ac, "since", "then"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ac.Delete(ctx, odd[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RestoreBucket(ctx, a.ID, a.Spec.Bucket, &file, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := get(ac, odd[1]); err != nil || got != "hello "+odd[1] {
+		t.Errorf("not back: %q %v", got, err)
+	}
+	if got, err := get(ac, "since"); err != nil || got != "then" {
+		t.Errorf("a restore took a newer file away: %q %v", got, err)
+	}
+	if err := ac.Delete(ctx, "since"); err != nil {
+		t.Fatal(err)
 	}
 
 	// A size limit holds.
