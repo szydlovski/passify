@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -216,11 +217,14 @@ func (r rules) of(k Kind, serviceID string) *Target {
 	if k == System {
 		return r.system
 	}
+	if t := findTarget(r.apps.Retired[serviceID], r.id); t != nil {
+		return t
+	}
 	return findTarget(r.apps.TargetsOf(serviceID), r.id)
 }
 
-// widest is the rule for files whose service nobody remembers: the longest
-// of all that name this location.
+// widest is the longest rule of all that name this location, nil when
+// nothing goes there.
 func (r rules) widest(k Kind) *Target {
 	if k == System {
 		return r.system
@@ -229,6 +233,24 @@ func (r rules) widest(k Kind) *Target {
 	for _, p := range r.apps.Policies {
 		all = append(all, p.Targets)
 	}
+	return r.longestOf(all)
+}
+
+// unknown is the rule for files whose service nobody remembers: the longest
+// that anything has or had here.
+func (r rules) unknown(k Kind) *Target {
+	t := r.widest(k)
+	if k == System || t == nil {
+		return t
+	}
+	all := [][]Target{{*t}}
+	for _, ts := range r.apps.Retired {
+		all = append(all, ts)
+	}
+	return r.longestOf(all)
+}
+
+func (r rules) longestOf(all [][]Target) *Target {
 	var out *Target
 	for _, ts := range all {
 		if t := findTarget(ts, r.id); t != nil {
@@ -436,6 +458,12 @@ func (m *Manager) sendAll(ctx context.Context, l Location, rule rules, jobs []jo
 	defer t.Close()
 	var last error
 	broken, cleaned := 0, false
+	// What it refused before comes last, so that it holds up nothing else.
+	refused := func(j job) bool {
+		c := j.item.copyIn(l.ID)
+		return c != nil && c.Error != "" && !strings.HasPrefix(c.Error, "waiting: ")
+	}
+	sort.SliceStable(jobs, func(a, b int) bool { return !refused(jobs[a]) && refused(jobs[b]) })
 	for i, j := range jobs {
 		local := filepath.Join(m.runDir(j.kind, j.run), j.item.Name)
 		name := string(j.kind) + "/" + j.run + "/" + j.item.Name
@@ -458,7 +486,11 @@ func (m *Manager) sendAll(ctx context.Context, l Location, rule rules, jobs []jo
 			continue
 		}
 		last = err
-		broken++
+		if errCode(err) == codeUnreachable {
+			broken++
+		} else {
+			broken = 0 // it answered, and refused this file only
+		}
 		m.setCopy(bg, j, l.ID, &Copy{Storage: l.ID, Name: l.Name, Error: err.Error()})
 		if ctx.Err() != nil || giveUp(err, broken) {
 			// The next file would fail the same way: leave the rest waiting.
@@ -564,13 +596,14 @@ func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule ru
 		return err
 	}
 	type file struct {
-		key, run string
-		at       time.Time
-		good     bool
+		key, run, name string
+		at             time.Time
+		good           bool
 	}
 	type series struct{ kind, name string }
 	all := map[series][]file{}
-	service := map[series]string{}
+	service := map[series]string{} // of a series
+	newest := map[series]string{}  // the series a file name stands for now
 	history := map[string]Run{}
 	for _, k := range []Kind{System, Apps} {
 		runs, err := m.loadRuns(ctx, k, "", 0)
@@ -580,8 +613,10 @@ func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule ru
 		for _, r := range runs {
 			history[string(k)+"/"+r.ID] = r
 			for _, it := range r.Items {
-				if s := (series{string(k), it.Name}); service[s] == "" { // newest first
-					service[s] = it.ServiceID
+				s := series{string(k), it.series()}
+				service[s] = it.ServiceID
+				if n := (series{string(k), it.Name}); newest[n] == "" { // newest first
+					newest[n] = s.name
 				}
 			}
 		}
@@ -607,17 +642,20 @@ func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule ru
 		}
 		r := history[path.Join(parts[0], parts[1])]
 		good := o.Size > 0
-		if it := r.item(name); it != nil && it.Size > 0 {
-			good = o.Size == it.Size
+		s := series{parts[0], cmp.Or(newest[series{parts[0], name}], name)}
+		if it := r.item(name); it != nil {
+			s.name = it.series()
+			if it.Size > 0 {
+				good = o.Size == it.Size
+			}
 		}
-		s := series{parts[0], name}
-		all[s] = append(all[s], file{o.Key, parts[1], at, good})
+		all[s] = append(all[s], file{o.Key, parts[1], name, at, good})
 	}
 	for s, files := range all {
 		k := Kind(s.kind)
 		rt := rule.of(k, service[s])
 		if service[s] == "" && k == Apps {
-			rt = rule.widest(k)
+			rt = rule.unknown(k)
 		}
 		if rt == nil {
 			continue // no longer a target: what is there is left alone
@@ -647,8 +685,8 @@ func (m *Manager) pruneTarget(ctx context.Context, t target, l Location, rule ru
 				return err
 			}
 			m.log.Info("old backup removed", "storage", l.Name, "file", f.key)
-			if r, ok := history[s.kind+"/"+f.run]; ok && r.item(s.name) != nil {
-				m.setCopy(context.WithoutCancel(ctx), job{kind: k, run: f.run, item: Item{Name: s.name}}, l.ID, nil)
+			if r, ok := history[s.kind+"/"+f.run]; ok && r.item(f.name) != nil {
+				m.setCopy(context.WithoutCancel(ctx), job{kind: k, run: f.run, item: Item{Name: f.name}}, l.ID, nil)
 			}
 		}
 	}

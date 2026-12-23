@@ -145,6 +145,10 @@ func (p Policy) Empty() bool {
 type AppConfig struct {
 	Destination
 	Policies []Policy `json:"policies"`
+	// Retired keeps the storage locations and rules of services that had
+	// their own and are no longer backed up: their copies stay as long as
+	// was asked for, not as long as the usual ones.
+	Retired map[string][]Target `json:"retired,omitempty"`
 }
 
 // DefaultAppConfig keeps 2 runs here and 14 days in S3, with no policies.
@@ -200,10 +204,10 @@ type Engine interface {
 	// returns where to dump one adopted database, and its settings.
 	ComposeDatabases(ctx context.Context, s store.Service) ([]engine.ComposeDB, error)
 	ComposeDatabase(ctx context.Context, s store.Service, composeService string) (string, *spec.DB, error)
-	DumpVolume(ctx context.Context, vol string, w io.Writer) error
-	RestoreVolume(ctx context.Context, vol string, r io.Reader) error
+	DumpVolume(ctx context.Context, serviceID, vol string, w io.Writer) error
+	RestoreVolume(ctx context.Context, serviceID, vol string, r io.Reader) error
 	// DumpSQLite writes a gzipped copy of a SQLite file in a volume.
-	DumpSQLite(ctx context.Context, vol, path string, w io.Writer) error
+	DumpSQLite(ctx context.Context, serviceID, vol, path string, w io.Writer) error
 	// DumpBucket writes the files of a bucket service.
 	DumpBucket(ctx context.Context, serviceID string, b *spec.Bucket, w io.Writer) error
 }
@@ -465,13 +469,27 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 	for _, o := range c.Policies {
 		if o.ServiceID != p.ServiceID {
 			out = append(out, o)
+		} else {
+			c.retire(o)
 		}
 	}
 	if !p.Empty() {
 		out = append(out, p)
+		delete(c.Retired, p.ServiceID)
 	}
 	c.Policies = out
 	return c, m.saveApps(ctx, c)
+}
+
+// retire remembers the rules of a policy that goes.
+func (c *AppConfig) retire(p Policy) {
+	if p.Targets == nil {
+		return
+	}
+	if c.Retired == nil {
+		c.Retired = map[string][]Target{}
+	}
+	c.Retired[p.ServiceID] = p.Targets
 }
 
 // DropGone removes the policies of services that were deleted: their backups
@@ -484,6 +502,7 @@ func (m *Manager) DropGone(ctx context.Context) (AppConfig, error) {
 	left := []Policy{}
 	for _, p := range c.Policies {
 		if _, err := m.st.Service(ctx, p.ServiceID); errors.Is(err, store.ErrNotFound) {
+			c.retire(p)
 			continue
 		}
 		left = append(left, p)
@@ -547,7 +566,7 @@ func sqliteName(target, name string) string {
 	if safe != file {
 		safe += fmt.Sprintf("-%x", sha256.Sum256([]byte(file)))[:9]
 	}
-	return "sq-" + target + "-" + vol + "-" + safe + ".gz.pfyb"
+	return "sq-" + spec.BackupPart(target, spec.BackupPart(vol, safe)) + ".gz.pfyb"
 }
 
 // BackupableOf lists a service's Postgres databases and its volumes (for
@@ -750,6 +769,12 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 	m.log.Info("backup started", "kind", r.Kind, "run", r.ID, "trigger", r.Trigger)
 	var targets []Target // of the service at hand
 	up := func(it *Item, write func(io.Writer) error, verify func(io.Reader) error) {
+		if r.item(it.Name) != nil {
+			it.Error = "another backup in this run already has the file name " + it.Name
+			r.Items = append(r.Items, *it)
+			m.saveRun(ctx, r)
+			return
+		}
 		m.makeItem(it, filepath.Join(dir, it.Name), write, verify)
 		if it.good() {
 			for _, t := range targets {
@@ -795,7 +820,7 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 			}
 			target := s.Project + "." + s.Environment + "." + s.Name
 			for _, name := range p.Databases {
-				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: name, Name: "pg-" + target + "-" + name + ".dump.pfyb"}
+				it := Item{Kind: "postgres", ServiceID: s.ID, Service: target, Database: name, Name: "pg-" + spec.BackupPart(target, name) + ".dump.pfyb"}
 				where, d, db := s.ID, (*spec.DB)(nil), name
 				if s.Spec != nil {
 					d = s.Spec.Database
@@ -845,14 +870,14 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 				vols, err = m.eng.ServiceVolumes(ctx, s)
 			}
 			for _, v := range p.Volumes {
-				it := Item{Kind: "volume", ServiceID: s.ID, Service: target, Volume: v, Name: "vol-" + target + "-" + v + ".tar.gz.pfyb"}
+				it := Item{Kind: "volume", ServiceID: s.ID, Service: target, Volume: v, Name: "vol-" + spec.BackupPart(target, v) + ".tar.gz.pfyb"}
 				dv, ok := vols[v]
 				if err != nil || !ok {
 					it.Error = "volume not found; not backed up (is the service deployed?)"
 					r.Items = append(r.Items, it)
 					continue
 				}
-				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, dv, w) }, verifyTarGz)
+				up(&it, func(w io.Writer) error { return m.eng.DumpVolume(ctx, s.ID, dv, w) }, verifyTarGz)
 			}
 			for _, name := range p.SQLite {
 				it := Item{Kind: "sqlite", ServiceID: s.ID, Service: target, Database: name, Name: sqliteName(target, name)}
@@ -862,7 +887,7 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 					r.Items = append(r.Items, it)
 					continue
 				}
-				up(&it, func(w io.Writer) error { return m.eng.DumpSQLite(ctx, dv, file, w) }, func(rd io.Reader) error {
+				up(&it, func(w io.Writer) error { return m.eng.DumpSQLite(ctx, s.ID, dv, file, w) }, func(rd io.Reader) error {
 					_, err := sqlitefile.Check(ctx, rd, m.tmpDir())
 					return err
 				})

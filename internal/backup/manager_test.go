@@ -91,7 +91,7 @@ func (f *fakeEngine) ComposeDatabase(context.Context, store.Service, string) (st
 	return "", nil, errors.New("no compose databases here")
 }
 
-func (f *fakeEngine) DumpVolume(_ context.Context, name string, w io.Writer) error {
+func (f *fakeEngine) DumpVolume(_ context.Context, _, name string, w io.Writer) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	body := []byte("file in " + name)
@@ -117,7 +117,7 @@ func (f *fakeEngine) DumpBucket(ctx context.Context, id string, _ *spec.Bucket, 
 	return s3.Dump(ctx, &s3.Client{Endpoint: srv.URL, Bucket: "b", HTTP: srv.Client()}, w)
 }
 
-func (f *fakeEngine) DumpSQLite(_ context.Context, vol, file string, w io.Writer) error {
+func (f *fakeEngine) DumpSQLite(_ context.Context, _, vol, file string, w io.Writer) error {
 	if file == "missing.db" {
 		return errors.New("no such file")
 	}
@@ -137,7 +137,7 @@ func (f *fakeEngine) DumpSQLite(_ context.Context, vol, file string, w io.Writer
 	return sqlitefile.Dump(context.Background(), filepath.Join(dir, "a.db"), w)
 }
 
-func (f *fakeEngine) RestoreVolume(_ context.Context, name string, r io.Reader) error {
+func (f *fakeEngine) RestoreVolume(_ context.Context, _, name string, r io.Reader) error {
 	return f.keep("vol:"+name, r)
 }
 
@@ -380,7 +380,7 @@ func TestAppBackupsAreOptIn(t *testing.T) {
 		if strings.HasPrefix(n, "pg-") {
 			err = e.eng.RestoreDatabase(ctx, "", &spec.DB{User: "postgres"}, "extra", false, rc, io.Discard)
 		} else {
-			err = e.eng.RestoreVolume(ctx, "uploads", rc)
+			err = e.eng.RestoreVolume(ctx, "", "uploads", rc)
 		}
 		rc.Close()
 		if err != nil {
@@ -527,7 +527,7 @@ func TestSQLiteFile(t *testing.T) {
 	if err != nil || len(run.Items) != 3 {
 		t.Fatalf("%v %+v", err, run)
 	}
-	if it := run.Items[0]; it.Kind != "sqlite" || !it.Verified || it.Name != "sq-acme.production.web-uploads-app.db.gz.pfyb" || it.Database != "uploads/app.db" {
+	if it := run.Items[0]; it.Kind != "sqlite" || !it.Verified || it.Name != "sq-acme.production.web~uploads-app.db.gz.pfyb" || it.Database != "uploads/app.db" {
 		t.Fatalf("%+v", it)
 	}
 	d, err := e.m.RunDrill(ctx, "test")
