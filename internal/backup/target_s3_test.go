@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -88,7 +89,7 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(keys)
 		io.WriteString(w, `<ListBucketResult>`)
 		for _, k := range keys {
-			io.WriteString(w, `<Contents><Key>`+k+`</Key><Size>1</Size><LastModified>2026-12-10T03:00:00Z</LastModified></Contents>`)
+			io.WriteString(w, `<Contents><Key>`+k+`</Key><Size>`+strconv.Itoa(len(f.objects[k]))+`</Size><LastModified>2026-12-10T03:00:00Z</LastModified></Contents>`)
 		}
 		io.WriteString(w, `<IsTruncated>false</IsTruncated></ListBucketResult>`)
 	case r.Method == "GET":
@@ -132,7 +133,7 @@ func TestS3PutListGetDelete(t *testing.T) {
 	if err != nil || len(objs) != 1 || objs[0].Key != "run/x.pfyb" {
 		t.Fatalf("list %v %v", objs, err)
 	}
-	rc, err := c.Get(ctx, "run/x.pfyb")
+	rc, err := c.Open(ctx, "run/x.pfyb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestS3PutListGetDelete(t *testing.T) {
 	if string(b) != "payload" {
 		t.Fatalf("got %q", b)
 	}
-	if _, err := c.Get(ctx, "missing"); err == nil || !strings.Contains(err.Error(), "NoSuchKey") {
+	if _, err := c.Open(ctx, "missing"); err == nil || !strings.Contains(err.Error(), "NoSuchKey") {
 		t.Fatalf("missing object: %v", err)
 	}
 	if err := c.Delete(ctx, "run/x.pfyb"); err != nil || len(f.keys()) != 0 {

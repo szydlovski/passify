@@ -44,6 +44,7 @@ type backupsIn struct {
 	Databases []string `json:"databases,omitempty" jsonschema:"with service: which databases to dump; default all"`
 	Volumes   []string `json:"volumes,omitempty" jsonschema:"with service: which named volumes to archive; default all"`
 	SQLite    []string `json:"sqlite,omitempty" jsonschema:"with service: SQLite files in its volumes to copy on their own, as <volume>/<path> (operation backups.sqlite.list finds them); without volumes, only these are backed up"`
+	Storage   []string `json:"storage,omitempty" jsonschema:"with service: the storage locations its copies go to, by name or id, the preferred one first; ['default'] for the server's usual ones, ['local'] for this server only"`
 	RunNow    bool     `json:"runNow,omitempty" jsonschema:"start a backup now: of the service, of the project's services, or of every enabled job"`
 }
 
@@ -247,6 +248,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		Databases []string       `json:"databases"`
 		Volumes   []string       `json:"volumes"`
 		Policy    map[string]any `json:"policy"`
+		Targets   any            `json:"targets"`
 	}
 	var state struct {
 		System map[string]any `json:"system"`
@@ -254,7 +256,6 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 			Services []job            `json:"services"`
 			Runs     []map[string]any `json:"runs"`
 			Warning  string           `json:"warning"`
-			Running  bool             `json:"running"`
 		} `json:"apps"`
 	}
 	if err := t.c.JSON(ctx, "GET", "/backups", nil, nil, &state); err != nil {
@@ -270,7 +271,7 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		}
 		svcID = sv.ID
 	}
-	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil || in.SQLite != nil
+	changes := in.Enabled != nil || in.Hour != nil || in.Databases != nil || in.Volumes != nil || in.SQLite != nil || in.Storage != nil
 	if changes {
 		if svcID == "" {
 			return nil, nil, fmt.Errorf("changing a backup job needs service")
@@ -307,6 +308,13 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		}
 		if in.Volumes != nil {
 			p["volumes"] = in.Volumes
+		}
+		if in.Storage != nil {
+			targets, err := t.backupTargets(ctx, in.Storage, j.Policy)
+			if err != nil {
+				return nil, nil, err
+			}
+			p["targets"] = targets
 		}
 		if err := t.c.JSON(ctx, "PUT", "/backups/apps/services/"+esc(svcID), nil, p, &state); err != nil {
 			return nil, nil, err
@@ -364,6 +372,45 @@ func (t *tools) backups(ctx context.Context, _ *sdk.CallToolRequest, in backupsI
 		out["passify"] = map[string]any{"enabled": state.System["enabled"], "hour": state.System["hour"], "warning": state.System["warning"]}
 	}
 	return jsonResult(Redact(out))
+}
+
+// backupTargets turns names of storage locations into a policy's targets.
+// Locations the policy already names keep how long copies stay there.
+func (t *tools) backupTargets(ctx context.Context, names []string, policy map[string]any) (any, error) {
+	if len(names) == 1 && names[0] == "default" {
+		return nil, nil
+	}
+	targets := []any{}
+	if len(names) == 0 || len(names) == 1 && names[0] == "local" {
+		return targets, nil
+	}
+	var have struct {
+		Locations []struct{ ID, Name string } `json:"locations"`
+	}
+	if err := t.c.JSON(ctx, "GET", "/storage", nil, nil, &have); err != nil {
+		return nil, err
+	}
+	old, _ := policy["targets"].([]any)
+	for _, n := range names {
+		id, known := "", []string{}
+		for _, l := range have.Locations {
+			known = append(known, l.Name)
+			if l.ID == n || strings.EqualFold(l.Name, n) {
+				id = l.ID
+			}
+		}
+		if id == "" {
+			return nil, fmt.Errorf("no storage location %q; there are: %s", n, strings.Join(known, ", "))
+		}
+		var target any = map[string]any{"storage": id}
+		for _, o := range old {
+			if m, ok := o.(map[string]any); ok && str(m, "storage") == id {
+				target = o
+			}
+		}
+		targets = append(targets, target)
+	}
+	return targets, nil
 }
 
 // ensureProject creates a project and environment when they don't exist yet.

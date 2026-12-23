@@ -74,7 +74,7 @@ func Open(path string, box *secret.Box) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("migrate metrics: %w", err)
 	}
-	if _, err := db.Exec(schema + sessionsSchema + oauthSchema + metricsSchema + serversSchema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema + oauthSchema + metricsSchema + serversSchema + backupRunsSchema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	if err := copyMetrics(); err != nil {
