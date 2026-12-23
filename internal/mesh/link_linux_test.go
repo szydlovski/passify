@@ -3,10 +3,12 @@
 package mesh
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -67,6 +69,24 @@ func TestLinkLifecycle(t *testing.T) {
 	hs := l.Handshakes()
 	if hs[peer.PublicKey().String()] != -1 || hs[gone.PublicKey().String()] != -1 || len(hs) != 2 {
 		t.Fatalf("handshakes %v", hs)
+	}
+
+	// The same again leaves the open port alone, also without IPv6.
+	socket := func() string {
+		b, _ := os.ReadFile("/proc/net/udp")
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) > 9 && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", 51999)) {
+				return f[9] // its inode
+			}
+		}
+		return ""
+	}
+	was := socket()
+	if err := l.Apply(n); err != nil {
+		t.Fatal(err)
+	}
+	if now := socket(); now != was || l.Mode() == "userspace" && was == "" {
+		t.Errorf("the port was opened again (socket %q, then %q)", was, now)
 	}
 
 	// A new index starts the addresses over; a peer that left is removed;
