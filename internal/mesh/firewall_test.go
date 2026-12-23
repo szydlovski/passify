@@ -4,6 +4,8 @@ import (
 	"net"
 	"strings"
 	"testing"
+
+	"passify/internal/tcpfwd"
 )
 
 func TestFromServer(t *testing.T) {
@@ -48,5 +50,22 @@ func TestEgressRules(t *testing.T) {
 	// The drop comes last, after every allow.
 	if strings.Index(got, "-j DROP") < strings.LastIndex(got, "-j RETURN") {
 		t.Errorf("drop before an allow:\n%s", got)
+	}
+}
+
+func TestRedirectRules(t *testing.T) {
+	if got := RedirectRules(nil); got != "" {
+		t.Errorf("no relays: %q", got)
+	}
+	got := RedirectRules([]tcpfwd.Status{
+		{Host: "10.209.0.3", Port: 80, Listening: true, Actual: 40001},
+		{Host: "10.209.0.3", Port: 3000, Listening: true},
+		{Host: "10.209.0.4", Port: 443},
+	})
+	want := "*nat\n:PASSIFY-RELAY - [0:0]\n" +
+		"-A PASSIFY-RELAY -d 10.209.0.3/32 -p tcp --dport 80 -j DNAT --to-destination 10.209.0.3:40001\n" +
+		"-A PASSIFY-RELAY -d 10.209.0.3/32 -j ACCEPT\nCOMMIT\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

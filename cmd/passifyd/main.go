@@ -228,6 +228,7 @@ func run(log *slog.Logger) error {
 		if err := fl.Ensure(ctx); err != nil {
 			log.Warn("mesh: can't bring up WireGuard; services on other servers won't work", "err", err)
 		}
+		eng.HoldRoutes()
 		go fl.Watch(ctx)
 	}
 

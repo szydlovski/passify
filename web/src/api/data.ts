@@ -58,7 +58,10 @@ export const dataApi = {
   restoreKept: (id: string, kept: string) => call<Operation>("POST", `/services/${id}/kept/${kept}/restore`),
   pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   sharedPostgres: () => call<SharedPostgres>("GET", "/system/shared-postgres"),
-  volumes: (id: string, size = false) => call<MountInfo[]>("GET", `/services/${id}/volumes${size ? "?size=1" : ""}`),
+  // Measuring walks every file, which takes minutes on a big volume.
+  volumes: (id: string, size = false) => size
+    ? call<MountInfo[]>("GET", `/services/${id}/volumes?size=1`, undefined, false, 15 * 60_000)
+    : call<MountInfo[]>("GET", `/services/${id}/volumes`),
   servers: () => call<ServerInfo[]>("GET", "/servers"),
   addServer: (name: string) => call<{ server: ServerInfo; token: string; command: string; install: string }>("POST", "/servers", { name }),
   setServerMesh: (id: string, m: MeshSettings) => call<void>("PUT", `/servers/${encodeURIComponent(id)}/mesh`, m),

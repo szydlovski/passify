@@ -5,6 +5,7 @@ import { api } from "../api";
 import type { SystemInfo } from "../api";
 import { ago, Crumbs, describeError, useConfirm } from "../ui";
 import { startUpdating } from "../updating";
+import { Waiting } from "../loading";
 
 // UpdatePage is the one place to update Passify: is there a new release,
 // what's in it, install it, and how it updates by itself. It has no menu
@@ -17,7 +18,7 @@ export function UpdatePage() {
     <>
       <div className="topbar"><Crumbs items={[{ label: "Settings", to: "/settings/servers" }, { label: "Update Passify" }]} /></div>
       <div className="page-head"><h1>Update Passify</h1></div>
-      {sys.error && <div className="error-box">{describeError(sys.error).title}</div>}
+      {!i && <Waiting q={sys} what="this installation" />}
       {i && !i.canUpdate && (
         <div className="notice">
           <div className="notice-title">This Passify can't update itself</div>
@@ -33,7 +34,7 @@ export function UpdatePage() {
 
 // ReleaseCard: is there a newer Passify on GitHub, what changed, install it.
 function ReleaseCard({ sys }: { sys: SystemInfo }) {
-  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000 });
+  const rel = useQuery({ queryKey: ["release"], queryFn: () => api.release(), staleTime: 10 * 60_000, meta: { quiet: true } });
   const ask = useConfirm();
   const qc = useQueryClient();
   const [checking, setChecking] = useState(false);
@@ -59,8 +60,7 @@ function ReleaseCard({ sys }: { sys: SystemInfo }) {
     setEditing(false);
   };
   if (rel.isLoading) return <div className="card card-pad"><div className="muted" style={{ fontSize: 13 }}><span className="spinner" /> Checking GitHub for a newer Passify…</div></div>;
-  if (rel.error) return <div className="error-box">{describeError(rel.error).title}</div>;
-  if (!r) return null;
+  if (!r) return <Waiting q={rel} what="the newest release" />;
   const source = editing ? (
     <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
       <input className="input mono" style={{ height: 28, width: 220 }} value={repo} placeholder="owner/name (empty: default)" onChange={(e) => setRepo(e.target.value)} />
@@ -121,7 +121,7 @@ function AutoUpdateCard() {
   const q = useQuery({ queryKey: ["auto-update"], queryFn: api.autoUpdate });
   const [err, setErr] = useState("");
   const v = q.data;
-  if (!v) return null;
+  if (!v) return <Waiting q={q} what="automatic updates" />;
   const save = async (next: { enabled: boolean; hour: number }) => {
     setErr("");
     try { qc.setQueryData(["auto-update"], await api.setAutoUpdate(next)); } catch (e) { setErr(describeError(e).title); }

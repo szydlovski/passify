@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api";
-import { Crumbs, describeError, SectionLayout, useReadOnly, useToast } from "../../ui";
+import { Crumbs, SectionLayout, useReadOnly, useToast } from "../../ui";
 import { NotificationsSection } from "../../notifications";
 import { LogHistoryCard } from "../../logHistory";
 import { RegistriesCard } from "../../registries";
@@ -20,6 +20,7 @@ import { CopyField } from "./copyField";
 import { PanelDomainCard } from "./domains";
 import { TrafficSettingsCard, PortsSettingsCard, AddressCard } from "./network";
 import { DNSCard, TunnelCard } from "./dns";
+import { Waiting } from "../../loading";
 
 export { GitHubCallback } from "./github";
 
@@ -88,8 +89,7 @@ export function Settings() {
     </>,
     backups: <BackupSettings />,
     integrations: <>
-      {gh.data && (gh.data.connected ? <Connected info={gh.data} /> : <Connect />)}
-      {gh.error && <div className="error-box">{describeError(gh.error).title}</div>}
+      {!gh.data ? <Waiting q={gh} what="GitHub" /> : gh.data.connected ? <Connected info={gh.data} /> : <Connect />}
       <RegistriesCard />
       <LogHistoryCard />
     </>,

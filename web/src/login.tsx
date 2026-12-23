@@ -8,7 +8,9 @@ import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 // Any 401 from the API flips the session query back to signed out.
 export function AuthGate({ children }: { children: ReactNode }) {
   const session = useQuery({ queryKey: ["session"], queryFn: api.session, staleTime: Infinity, retry: 2 });
-  if (session.error) {
+  // A failed re-check keeps the page (and unsaved edits); only a first check
+  // that fails has nothing to show.
+  if (session.error && !session.data) {
     return (
       <div className="login">
         <div className="login-card">
@@ -19,7 +21,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!session.data) return null;
+  if (!session.data) return <div className="boot" role="status"><span className="spinner" /><span className="sr-only">Loading</span></div>;
   if (!session.data.signedIn) return <Login session={session.data} />;
   return <>{children}</>;
 }

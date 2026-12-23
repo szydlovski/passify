@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ZoneRecord } from "../../api";
 import { describeError, Dialog, Help, Icon, useConfirm, useToast } from "../../ui";
 import { useDNS } from "../../dns";
+import { SkelRows, Waiting } from "../../loading";
 
 export function DNSCard() {
   const dns = useDNS();
@@ -16,7 +17,7 @@ export function DNSCard() {
   const [opened, setOpened] = useState(false);
   const [zone, setZone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!dns.data) return null;
+  if (!dns.data) return <Waiting q={dns} what="the DNS settings" />;
 
   const add = async (value = token) => {
     if (busy || !value.trim()) return;
@@ -136,8 +137,7 @@ function ZoneRecordsDialog({ zone, onClose }: { zone: string; onClose: () => voi
   return (
     <Dialog title={`Records in ${zone}`} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>Close</button>}>
       <input className="input" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter records" />
-      {q.error && <div className="error-box">{describeError(q.error).title}</div>}
-      {!q.data && !q.error && <div className="muted"><span className="spinner" /> Loading…</div>}
+      {!q.data && <Waiting q={q} what="the records" skel={<SkelRows />} />}
       {q.data && (
         <div className="table-wrap" style={{ maxHeight: 440, overflow: "auto" }}>
           <table className="t">
@@ -173,7 +173,8 @@ export function TunnelCard() {
   const qc = useQueryClient();
   const [conn, setConn] = useState("");
   const cf = (dns.data?.connections ?? []).filter((c) => c.provider === "cloudflare");
-  if (!t.data || !cf.length) return null;
+  if (!cf.length) return null;
+  if (!t.data) return <Waiting q={t} what="the tunnel" />;
   const v = t.data;
   const refresh = (x: unknown) => { qc.setQueryData(["tunnel"], x); qc.invalidateQueries({ queryKey: ["dns"] }); qc.invalidateQueries({ queryKey: ["routes"] }); };
 

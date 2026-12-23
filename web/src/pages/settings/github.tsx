@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type GitHubInfo } from "../../api";
 import { Crumbs, describeError, Icon, useConfirm, useToast } from "../../ui";
+import { Waiting } from "../../loading";
 
 export function Connect() {
   const toast = useToast();
@@ -228,8 +229,7 @@ export function ago(at: string) {
 
 function RepoCount() {
   const repos = useQuery({ queryKey: ["github", "repos"], queryFn: api.githubRepos });
-  if (repos.error) return <div className="error-box">{describeError(repos.error).title}</div>;
-  if (!repos.data) return <div className="muted" style={{ fontSize: 13 }}><span className="spinner" /> Loading repositories…</div>;
+  if (!repos.data) return <Waiting q={repos} what="the repositories" />;
   const priv = repos.data.filter((r) => r.private).length;
   return (
     <div className="muted" style={{ fontSize: 13 }}>

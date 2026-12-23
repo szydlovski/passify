@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type Service, type UptimeReport } from "./api";
-import { describeError } from "./ui";
+import { Waiting } from "./loading";
 import "./domainOptions.css";
 
 const time = (iso: string) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -22,8 +22,7 @@ export function UptimeView({ s, range }: { s: Service; range: string }) {
   const span = range === "1h" ? "24h" : range;
   const q = useQuery({ queryKey: ["uptime", s.id, span], queryFn: () => api.uptime(s.id, span), enabled: on, refetchInterval: 60_000 });
   if (!on) return null;
-  if (q.error) return <div className="error-box">{describeError(q.error).title}</div>;
-  if (!q.data) return <div className="muted"><span className="spinner" /> Loading…</div>;
+  if (!q.data) return <Waiting q={q} what="the uptime" />;
   return <>{q.data.targets.map((t) => <Target key={t.target} t={t} span={span} />)}</>;
 }
 
