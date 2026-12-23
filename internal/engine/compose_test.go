@@ -105,14 +105,14 @@ func TestComposeHostAccess(t *testing.T) {
 func TestComposeDeployRefusesHostAccess(t *testing.T) {
 	e, _ := testEngine(t, Config{})
 	// Where a deploy keeps the stack's files (made before this step).
-	if err := os.MkdirAll(filepath.Join(e.cfg.DataDir, "compose", "svc_stack"), 0o755); err != nil {
+	dir := filepath.Join(e.cfg.DataDir, "compose", "svc_stack", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfgFile := filepath.Join(t.TempDir(), "config.json")
 	// docker compose runs without passifyd's environment: the path is
 	// spelled out.
 	calls, _ := fakeDockerCLI(t, `cat '`+cfgFile+`'`)
-	dir := t.TempDir()
 	file := filepath.Join(dir, "compose.yml")
 	if err := os.WriteFile(file, []byte("services: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -130,12 +130,12 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 		if err := os.WriteFile(cfgFile, []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil)
+		_, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "reaches the server itself") || !strings.Contains(err.Error(), risk) {
 			t.Errorf("%s deployed without host access: %v", cfg, err)
 		}
 		// With host access allowed on the service, the same file goes.
-		if _, _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil); err != nil {
+		if _, _, err := e.composeOverride(context.Background(), svc(true), dir, file, 1, nil, nil, nil); err != nil {
 			t.Errorf("%s with host access: %v", cfg, err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestComposeDeployRefusesHostAccess(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(`{"services":{"a":{"image":"nginx"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil); err != nil {
+	if _, _, err := e.composeOverride(context.Background(), svc(false), dir, file, 1, nil, nil, nil); err != nil {
 		t.Errorf("a plain file: %v", err)
 	}
 	if got := calls(); len(got) == 0 || !slices.Contains(got[0], "config") {

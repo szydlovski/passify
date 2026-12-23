@@ -27,7 +27,7 @@ A domain on a compose stack names which service inside the stack gets the traffi
 
 ## Host access
 
-A deploy is refused when the file reaches past its own containers, and the error names what it found: `privileged`, `cap_add`, devices, a GPU, a `runtime`, any `security_opt` except `no-new-privileges`, the host's network or processes, files outside the checkout, or another stack's volumes and networks. If you trust everyone who can change the file, turn on **Allow host access** on the service's **Compose** tab. A stack file can't turn it on.
+A deploy is refused when the file reaches past its own containers, and the error names what it found: `privileged`, `cap_add`, devices, a GPU, a `runtime`, any `security_opt` except `no-new-privileges`, the host's network or processes, files outside the checkout, or another stack's volumes and networks. A writable mount of the folder the compose file is in (`./:/app`) is refused too, because the stack could change its own file: add `:ro`, or mount a folder inside it. For the same reason, nothing else the deploy reads can be inside a folder the stack can write to. If you trust everyone who can change the file, turn on **Allow host access** on the service's **Compose** tab. A stack file can't turn it on.
 
 ## Files
 

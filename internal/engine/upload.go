@@ -206,25 +206,32 @@ func (e *Engine) extractUpload(id, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
+	// A stack can leave links in the folders it writes to: a Root doesn't
+	// follow them out of dst.
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return walkUpload(f, func(h *tar.Header, r io.Reader) error {
 		name := cleanName(h.Name)
 		if name == "" || name == ".git" || strings.HasPrefix(name, ".git/") {
 			return nil
 		}
-		target := filepath.Join(dst, filepath.FromSlash(name))
+		target := filepath.FromSlash(name)
 		switch h.Typeflag {
 		case tar.TypeDir:
-			return os.MkdirAll(target, 0o755)
+			return root.MkdirAll(target, 0o755)
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
 			mode := os.FileMode(0o644)
 			if h.Mode&0o111 != 0 {
 				mode = 0o755
 			}
-			_ = os.Remove(target)
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			_ = root.Remove(target)
+			out, err := root.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return err
 			}
