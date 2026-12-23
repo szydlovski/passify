@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"passify/internal/engine"
@@ -94,7 +95,13 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 			next[id] = r
 			s.resume(ctx, id, "finish move", s.eng.ResumeMove)
 		}
-		for _, id := range s.eng.CutOff(ctx) {
+		cut := s.eng.CutOff(ctx)
+		for id, r := range next {
+			if r.tries > 0 && !slices.Contains(cut, id) && s.runner.Busy(id) == "" {
+				delete(next, id) // put right, or away: the next time counts anew
+			}
+		}
+		for _, id := range cut {
 			r := next[id]
 			if s.runner.Busy(id) != "" || time.Now().Before(r.at) || r.tries >= 6 {
 				continue // after an hour or so, the owner has to look at it

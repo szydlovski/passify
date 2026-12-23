@@ -21,7 +21,8 @@ import (
 const CleanUpKind = "clean up"
 
 // CutOff lists the services whose last operation ended with Passify itself
-// (a crash, a reboot), or whose CleanUp failed, and that can be put right now.
+// (a crash, a reboot) or lost its server, or whose CleanUp failed, and that
+// can be put right now.
 func (e *Engine) CutOff(ctx context.Context) []string {
 	list, err := e.st.InterruptedOps(ctx, CleanUpKind)
 	if err != nil {
@@ -38,14 +39,28 @@ func (e *Engine) CutOff(ctx context.Context) []string {
 		}
 		out = append(out, o.ServiceID)
 	}
+	for _, id := range e.unsettled(ctx) {
+		if _, err := e.st.Service(ctx, id); errors.Is(err, store.ErrNotFound) {
+			e.editUnsettled(ctx, id, false)
+			continue
+		}
+		if _, err := e.at(ctx, id); err == nil && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
 	return out
 }
 
 // CleanUp ends what an operation that was cut off left behind: containers
 // that never served go, and the one that did runs, or doesn't, as the owner
 // wants. Nothing is removed before the one that serves is known.
-func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID string) error {
+func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID string) (err error) {
 	e = e.main
+	defer func() {
+		if err == nil {
+			e.editUnsettled(context.WithoutCancel(ctx), serviceID, false)
+		}
+	}()
 	s, err := e.st.Service(ctx, serviceID)
 	if err != nil {
 		return err
@@ -66,7 +81,7 @@ func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID strin
 	if err != nil {
 		return err
 	}
-	sp := s.Spec
+	sp, wanted := s.Spec, s.Spec
 	if s.DeployedRevision > 0 {
 		if sp, err = e.st.Spec(ctx, s.ID, s.DeployedRevision); err != nil {
 			return err
@@ -96,6 +111,11 @@ func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID strin
 	for _, y := range e.allViews(ctx) {
 		if y != x {
 			done = errors.Join(done, y.removeOthers(ctx, rep, s.ID, "", sp.Grace()))
+		}
+	}
+	if id, err := e.ServerID(ctx, wanted.Server); err == nil && id != x.server {
+		if _, err := e.on(ctx, id); err != nil { // away: later
+			done = errors.Join(done, e.leaveBehind(ctx, leftover(s, wanted, id, false)))
 		}
 	}
 	dockerChanged()
@@ -187,7 +207,7 @@ func (x *Engine) cleanUpContainers(ctx context.Context, rep *ops.Reporter, s sto
 		if err := x.checkExternal(ctx, s, sp); err != nil {
 			return true, err
 		}
-		if _, err := x.docker.ContainerStart(ctx, live, client.ContainerStartOptions{}); err != nil {
+		if err := x.startOnly(ctx, rep, s.ID, live, sp.Grace()); err != nil {
 			return true, err
 		}
 		rep.Logf("started %s again", live)

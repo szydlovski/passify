@@ -142,10 +142,21 @@ func (a *Agent) meshApply(cfg mesh.AgentConfig, save bool) {
 	}
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
-	if save && !reflect.DeepEqual(cfg, a.lastSaved()) {
-		if b, err := json.Marshal(cfg); err == nil {
-			_ = os.WriteFile(a.statePath(), b, 0o600)
+	node := *cfg.Mesh
+	if a.m.node != nil && a.m.node.Index == node.Index {
+		// Addresses pushed over the control API are newer than a report's
+		// reply made before that, and a main server that has just started
+		// doesn't know them yet (it sends no policy either).
+		if a.pushedRecently() || cfg.Egress == nil && len(a.m.addrs) > 0 {
+			node.ServiceAddrs = a.m.addrs
+			if a.m.relays != nil && a.pushedRecently() {
+				cfg.Relays = a.m.relays.Current()
+			}
 		}
+	}
+	cfg.Mesh = &node
+	if save {
+		a.save(cfg)
 	}
 	a.m.ctlKey, a.m.registry = cfg.ControlKey, cfg.Registry
 	if a.m.link == nil {
@@ -156,11 +167,6 @@ func (a *Agent) meshApply(cfg mesh.AgentConfig, save bool) {
 			return
 		}
 		a.Log.Info("mesh: WireGuard up", "mode", a.m.link.Mode())
-	}
-	node := *cfg.Mesh
-	if len(a.m.addrs) > 0 && a.m.node != nil && a.m.node.Index == node.Index {
-		// Addresses pushed over the control API may be newer than the report.
-		node.ServiceAddrs = a.m.addrs
 	}
 	if err := a.m.link.Apply(node); err != nil {
 		a.m.linkErr = err
@@ -185,6 +191,24 @@ func (a *Agent) meshApply(cfg mesh.AgentConfig, save bool) {
 	}
 	a.serveControl(mesh.NodeAddr(node.Index).String())
 	a.serveRegistry()
+}
+
+// save keeps the configuration for the next start.
+func (a *Agent) save(cfg mesh.AgentConfig) {
+	if reflect.DeepEqual(cfg, a.lastSaved()) {
+		return
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return
+	}
+	tmp := a.statePath() + ".new" // never half a file
+	if err = os.WriteFile(tmp, b, 0o600); err == nil {
+		err = os.Rename(tmp, a.statePath())
+	}
+	if err != nil {
+		a.Log.Warn("mesh: save the configuration", "err", err)
+	}
 }
 
 func (a *Agent) lastSaved() mesh.AgentConfig {
@@ -223,6 +247,11 @@ func (a *Agent) serveControl(addr string) {
 			a.m.node, a.m.addrs = &n, addrs
 			a.m.lastPush = time.Now()
 			a.m.relays.Set(relays)
+			// The main server sends this once: a restart must know it too.
+			if cfg := a.lastSaved(); cfg.Mesh != nil {
+				cfg.Mesh.ServiceAddrs, cfg.Relays = addrs, relays
+				a.save(cfg)
+			}
 			return nil
 		},
 		ApplyEgress: func(p mesh.EgressPolicy) {

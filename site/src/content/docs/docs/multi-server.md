@@ -42,9 +42,11 @@ An ordinary move copies nothing: a database starts empty, and volumes, bucket fi
 
 **Settings → Servers & updates** says so, and the rest of the panel keeps working. Services there can be deleted; what is left on the server is cleaned up when it answers again. An [alert](/docs/alerts/) for this is off until you tick it. A server can't be removed while something still runs on it.
 
+If the link drops in the middle of a deploy, the deploy fails. When the server answers again, Passify runs a short **clean up**: the version that served before runs again, and what the failed deploy started is removed. A service with data never has two containers at work: before one starts, Passify asks the server which others run and stops them.
+
 ## Renaming servers
 
-**Rename…** on a server's page (or `passify machines rename <old> <new>`, or the `servers.rename` operation) changes its name. Every revision of every service placed there follows the new name, so nothing moves or redeploys. A `passify.json` that names the server needs the new name too: Passify warns when one does. Renaming the main server only changes how it is shown.
+**Rename…** on a server's page (or `passify machines rename <old> <new>`, or the `servers.rename` operation) changes its name. It has to wait while a service moves from or to that server with its data. Every revision of every service placed there follows the new name, so nothing moves or redeploys. A `passify.json` that names the server needs the new name too: Passify warns when one does. Renaming the main server only changes how it is shown.
 
 ## The mesh
 
