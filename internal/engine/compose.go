@@ -208,7 +208,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	if err := writeEnvFile(filepath.Join(dir, ".env"), sp.Env); err != nil {
 		return err
 	}
-	override, services, err := e.composeOverride(ctx, s, dir, file, rev, x.extraHosts(ctx, s), env, writes)
+	override, services, err := e.composeOverride(ctx, x, s, dir, file, rev, x.extraHosts(ctx, s), env, writes)
 	if err != nil {
 		return err
 	}
@@ -268,6 +268,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	} // else the old database stays until the new file runs
 	err = run(ctx, w, dir, env, "docker", up...)
 	w.Flush()
+	if !sp.Compose.Host && e.Converting(ctx, s.ID) == nil {
+		if derr := x.dropOldWriters(context.WithoutCancel(ctx), rep, s, services); derr != nil {
+			err = errors.Join(err, derr)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -401,8 +406,9 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // composeOverride writes a second compose file that joins every service to
 // the edge network (with a stable alias the proxy can dial) and labels
 // containers so Passify can find them. The user's file is never modified.
-// writes are the places the running stack can write to.
-func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env, writes []string) (path string, names []string, err error) {
+// x is the server the stack goes to, and writes are the places the running
+// stack can write to.
+func (e *Engine) composeOverride(ctx context.Context, x *Engine, s store.Service, dir, file string, rev int, hosts, env, writes []string) (path string, names []string, err error) {
 	// Read as the deploy will run it: variables filled in from .env.
 	raw, err := composeConfig(ctx, dir, file, composeProject(s), env)
 	if err != nil {
@@ -430,6 +436,11 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		}
 		if len(risks) > 0 {
 			return "", nil, fmt.Errorf("the compose file reaches the server itself (%s); allow host access on the service's Compose tab if you trust everyone who can change it", strings.Join(risks, "; "))
+		}
+		if x.Remote() {
+			if err := x.checkLinks(ctx, s, raw); err != nil {
+				return "", nil, err
+			}
 		}
 	}
 	if s.Spec != nil && s.Spec.Compose != nil && !s.Spec.Compose.Host {
@@ -860,7 +871,7 @@ func composeHostAccess(config []byte, proj string, at stackPlace) ([]string, err
 		Secrets map[string]fileRef `json:"secrets"`
 		Configs map[string]fileRef `json:"configs"`
 	}
-	if err := json.Unmarshal(config, &doc); err != nil {
+	if err := json.Unmarshal(plainConfig(config), &doc); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
 	}
 	under := func(dir, p string) bool {
@@ -1235,7 +1246,7 @@ func (e *Engine) composeDataDirs(ctx context.Context, s store.Service) []string 
 			} `json:"volumes"`
 		} `json:"services"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(plainConfig(raw), &doc) != nil {
 		return nil
 	}
 	seen := map[string]bool{}

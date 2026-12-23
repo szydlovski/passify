@@ -33,6 +33,8 @@
 - When a stack mounts folders of its checkout writable, the file that was checked is kept as one copy, and deploys and later commands use that.
 - Each deploy of a Git stack resets its checkout's `.git`: hooks and settings go, the history stays.
 - On Docker Compose 2.35 to 5.0, `include` or `extends` with a variable in the path is still refused: those versions don't say which files it names.
+- A stack on another server is refused when a mount, a secret or a config of it leads through a link in its folder there.
+- A deploy removes the stopped containers of services that left the stack, or whose profile is off, when they could write to its folder. Their data stays.
 - An upload, an update from Git or a copy to another server never follows a link that the stack left in its folder.
 
 **To do by hand:** a stack that mounts its own folder writable (`./:/app`) needs `:ro`, a folder inside it, or **Allow host access**. If it runs now, stop it before that deploy, unless you allow host access. Visitors of protected previews sign in once more. If another proxy runs in front of Passify, set `PASSIFY_TRUSTED_PROXIES` to its address. A stack that uses one of these needs **Allow host access** on its Compose tab before its next deploy; the error names what it found. Otherwise nothing.

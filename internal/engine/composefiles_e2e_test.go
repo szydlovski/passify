@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,4 +94,49 @@ volumes:
 	}
 	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.composeRun(ctx, rep, s, "restart") })
 	b.must(s.ID, deploy) // and again over itself
+}
+
+// TestE2EStackLinkOnAnotherServer: a link the stack left in its folder on
+// another server isn't followed by a later mount. The main server has no copy
+// of it.
+func TestE2EStackLinkOnAnotherServer(t *testing.T) {
+	b, f, _ := cutBench(t, "farlink", "nginx:alpine")
+	file := func(mount string) *spec.Compose {
+		return &spec.Compose{Inline: "services:\n  web:\n    image: nginx:alpine\n    volumes: [\"" + mount + "\"]\n"}
+	}
+	s := b.create("web", &spec.Service{Kind: spec.KindCompose, Server: "node2", Compose: file("./data:/data")})
+	deploy := func(ctx context.Context, rep *ops.Reporter) error { return b.e.Deploy(ctx, rep, s, s.Spec, s.Revision) }
+	b.must(s.ID, deploy)
+	web := composeProject(s) + "-web-1"
+	f.there("exec", web, "sh", "-c", "ln -s /etc /data/x; ln -s /etc '/data/d$l'; ln -s /etc/hostname /data/h; mkdir -p /data/real/sub; echo mine > /data/real/sub/f")
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.composeRun(ctx, rep, s, "stop") })
+
+	const more = "services:\n  web:\n    image: nginx:alpine\n    %[1]s: [c]\n%[1]s:\n  c: {file: ./data/h}\n"
+	for _, c := range []*spec.Compose{file("./data/x:/host:ro"), file("./data/x/ssl:/host"), file("./data/d$$l:/host"),
+		{Inline: fmt.Sprintf(more, "secrets")}, {Inline: fmt.Sprintf(more, "configs")}} {
+		mount := c.Inline
+		s = b.save(s, &spec.Service{Kind: spec.KindCompose, Server: "node2", Compose: c})
+		if op, _ := b.op(s.ID, deploy); !strings.Contains(op.Error, "leads through a link in its folder on node2") {
+			t.Fatalf("%s: %q", mount, op.Error)
+		}
+	}
+	// What wrote there is behind a profile now, and must not come back.
+	s = b.save(s, &spec.Service{Kind: spec.KindCompose, Server: "node2", Compose: &spec.Compose{Inline: `services:
+  web:
+    image: nginx:alpine
+    profiles: [off]
+    volumes: ["./data:/data"]
+  site:
+    image: nginx:alpine
+    volumes: ["./data/real/sub:/host:ro"]
+`}})
+	b.must(s.ID, deploy)
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.composeRun(ctx, rep, s, "restart") })
+	if got := f.ps(s.ID, "-a"); len(got) != 1 {
+		t.Errorf("containers %v", got)
+	}
+	web = composeProject(s) + "-site-1"
+	if got := f.there("exec", web, "cat", "/host/f"); got != "mine" {
+		t.Errorf("an ordinary folder: %q", got)
+	}
 }
