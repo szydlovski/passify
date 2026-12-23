@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -355,9 +356,9 @@ func (e *Engine) rememberStack(ctx context.Context, s store.Service) error {
 // containers so Passify can find them. The user's file is never modified.
 func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file string, rev int, hosts, env []string) (path string, names []string, err error) {
 	// Read as the deploy will run it: variables filled in from .env.
-	raw, err := output(ctx, dir, env, "docker", "compose", "-p", composeProject(s), "-f", file, "config", "--format", "json", "--no-env-resolution")
+	raw, err := composeConfig(ctx, dir, file, composeProject(s), env)
 	if err != nil {
-		return "", nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		return "", nil, err
 	}
 	var parsed struct {
 		Services map[string]struct {
@@ -369,7 +370,7 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 		return "", nil, fmt.Errorf("compose config: %w", err)
 	}
 	if s.Spec == nil || s.Spec.Compose == nil || !s.Spec.Compose.Host {
-		risks, err := composeHostAccess([]byte(raw), filepath.Dir(file), composeProject(s))
+		risks, err := composeHostAccess(raw, filepath.Dir(file), composeProject(s))
 		if err != nil {
 			return "", nil, err
 		}
@@ -545,11 +546,62 @@ func (e *Engine) ComposeFile(ctx context.Context, s store.Service) (ComposeFile,
 // what it asks for that reaches past its own containers. Reading it with
 // variables left unfilled would miss network_mode: ${X:-host} and the like.
 func checkComposeFile(ctx context.Context, dir, file, proj string, env []string) ([]string, error) {
-	raw, err := output(ctx, dir, env, "docker", "compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution")
+	raw, err := composeConfig(ctx, dir, file, proj, env)
 	if err != nil {
-		return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		return nil, err
 	}
-	return composeHostAccess([]byte(raw), filepath.Dir(file), proj)
+	return composeHostAccess(raw, filepath.Dir(file), proj)
+}
+
+// composeConfig is a compose file as JSON, the way a deploy runs it.
+func composeConfig(ctx context.Context, dir, file, proj string, env []string) ([]byte, error) {
+	read := func(more ...string) ([]byte, error) {
+		raw, err := output(ctx, dir, env, "docker", append([]string{"compose", "-p", proj, "-f", file, "config", "--format", "json", "--no-env-resolution"}, more...)...)
+		if err != nil {
+			return nil, fmt.Errorf("compose config: %w: %s", err, lastLine(raw))
+		}
+		return []byte(raw), nil
+	}
+	raw, err := read()
+	if err != nil {
+		return nil, err
+	}
+	// Some versions of Docker Compose list the files a service reads its
+	// variables and labels from only with the variables left unfilled.
+	plain, err := read("--no-interpolate")
+	if err != nil {
+		return nil, err
+	}
+	return addFileLists(raw, plain)
+}
+
+// addFileLists puts the env and label files that only one reading of a
+// compose file lists into another one.
+func addFileLists(raw, from []byte) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	var services map[string]map[string]json.RawMessage
+	var listed struct {
+		Services map[string]map[string]json.RawMessage `json:"services"`
+	}
+	if err := errors.Join(json.Unmarshal(raw, &doc), json.Unmarshal(from, &listed)); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	if err := json.Unmarshal(doc["services"], &services); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	for name, sv := range services {
+		for _, k := range []string{"env_file", "label_file"} {
+			if f := listed.Services[name][k]; f != nil && sv != nil && sv[k] == nil {
+				sv[k] = f
+			}
+		}
+	}
+	b, err := json.Marshal(services)
+	if err != nil {
+		return nil, err
+	}
+	doc["services"] = b
+	return json.Marshal(doc)
 }
 
 // composeEnvKeep are the variables of passifyd's own environment that the
@@ -725,7 +777,7 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			add("a privileged hook")
 		}
 		for _, f := range sv.LabelFile {
-			if !inside(f) {
+			if strings.Contains(f, "$") || !inside(f) {
 				add("label_file " + f)
 			}
 		}
@@ -745,7 +797,9 @@ func composeHostAccess(config []byte, dir, proj string) ([]string, error) {
 			}
 		}
 		for _, f := range sv.EnvFile {
-			if f.Path != "" && !inside(f.Path) {
+			// One with a variable still in it (see composeConfig) could be
+			// any file.
+			if f.Path != "" && (strings.Contains(f.Path, "$") || !inside(f.Path)) {
 				add("env_file " + f.Path)
 			}
 		}
