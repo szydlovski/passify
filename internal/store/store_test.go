@@ -358,3 +358,22 @@ func TestProjectsMostRecentFirst(t *testing.T) {
 		t.Fatalf("changed project first: %s", got)
 	}
 }
+
+// A deploy is recorded whole or not at all.
+func TestMarkDeployedIsOneStep(t *testing.T) {
+	st, _ := open(t)
+	_, env := project(t, st)
+	s, err := st.CreateService(t.Context(), env, "web", "test", &spec.Service{Kind: spec.KindApp, Image: "nginx"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF image ON service_specs BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDeployed(t.Context(), s.ID, 1, "nginx"); err == nil {
+		t.Error("no error")
+	}
+	if s, _ = st.Service(t.Context(), s.ID); s.DeployedRevision != 0 || s.LiveImage != "" {
+		t.Errorf("deployed r%d %s", s.DeployedRevision, s.LiveImage)
+	}
+}

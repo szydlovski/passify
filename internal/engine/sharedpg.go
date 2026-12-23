@@ -313,13 +313,14 @@ func IsSharedDeploy(image string) bool { return strings.HasPrefix(image, "shared
 // ---- lifecycle of a shared database service ----
 
 func (e *Engine) stopShared(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	// Only the server can close the login, so it must run for that.
+	if err := e.ensureSharedPG(ctx, rep); err != nil {
+		return fmt.Errorf("its login can't be closed: %w", err)
+	}
 	if err := e.st.SetDesired(ctx, s.ID, "stopped"); err != nil {
 		return err
 	}
 	rep.Step("Close logins")
-	if !e.sharedRunning(ctx) {
-		return nil
-	}
 	if err := e.sharedLogin(ctx, sp.Database, false); err != nil {
 		return err
 	}
@@ -353,10 +354,12 @@ func (e *Engine) restartShared(ctx context.Context, rep *ops.Reporter, sp *spec.
 
 // removeShared deletes a shared database's data only with purge; without
 // it the database stays on the server with its login closed.
-func (e *Engine) removeShared(ctx context.Context, rep *ops.Reporter, sp *spec.Service, purge bool) error {
-	if !e.sharedRunning(ctx) {
-		rep.Logf("the shared Postgres server isn't running; database %s stays on it", sp.Database.Database)
+func (e *Engine) removeShared(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge bool) error {
+	if s.DeployedRevision == 0 && !e.sharedRunning(ctx) {
 		return nil
+	}
+	if err := e.ensureSharedPG(ctx, rep); err != nil {
+		return fmt.Errorf("its login can't be closed: %w", err)
 	}
 	if purge {
 		rep.Step("Delete database")

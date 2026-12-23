@@ -19,7 +19,9 @@
   database or bucket, or a compose stack's named volumes. Passify shows the
   size first, copies and compares everything, and starts the service there. If
   anything fails, it starts again where it was. The old copy stays for 7 days.
-  In the CLI: `passify move <service> <server> --with-data`.
+  In the CLI: `passify move <service> <server> --with-data`. Access lists and
+  extended attributes of files aren't copied, which the plan says, and sparse
+  files count with their full size.
 - Delete a whole project with its services under Project → Settings.
 - Copies of images kept for sending to other servers are now cleaned up too,
   by the daily image cleanup and by **Clean up images**. The running image and

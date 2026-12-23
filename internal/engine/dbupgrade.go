@@ -328,7 +328,7 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 		}
 		x.afterFailure(ctx, rep, u, stopped)
 	}()
-	if err := x.checkSpace(ctx, rep, old, u.Volume, will); err != nil {
+	if err := x.checkSpace(ctx, rep, old, "", u.Volume); err != nil {
 		return err
 	}
 	fresh, err := x.startAlone(ctx, s, will, to.Image(), "new", false)
@@ -342,10 +342,17 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 	if err := dataInVolume(ctx, dst, will); err != nil {
 		return err
 	}
-	if err := missingInTarget(ctx, rep, src, dst); err != nil {
+	if err := missingInTarget(ctx, src, dst); err != nil {
+		return err
+	}
+	left, err := notCopied(ctx, src)
+	if err != nil {
 		return err
 	}
 	rep.Logf("%s has everything the data needs", to.Image())
+	if len(left) > 0 {
+		rep.Logf("not copied, set it up again afterwards: %s", strings.Join(left, "; "))
+	}
 
 	rep.Step("Stop")
 	rep.Logf("the database is not available from now until the new version starts")
@@ -402,6 +409,9 @@ func (e *Engine) UpgradeDatabase(ctx context.Context, rep *ops.Reporter, s store
 	if err := refreshStatistics(bg, dbEnd{x, e.Live(s.ID), to}); err != nil {
 		rep.Logf("could not update the statistics, queries may be slow for a while: %v", err)
 	}
+	if len(left) > 0 {
+		rep.Logf("to set up again, it was not copied: %s", strings.Join(left, "; "))
+	}
 	return nil
 }
 
@@ -445,13 +455,14 @@ func dataInVolume(ctx context.Context, s dbEnd, sp *spec.Service) error {
 }
 
 // checkSpace makes the new volume and sees whether the data fits next to
-// the old copy.
-func (x *Engine) checkSpace(ctx context.Context, rep *ops.Reporter, ctr, vol string, will *spec.Service) error {
+// the old copy. dir is the data's folder in the container, when that may be
+// a folder of the server instead of a volume.
+func (x *Engine) checkSpace(ctx context.Context, rep *ops.Reporter, ctr, dir, vol string) error {
 	ctx, err := x.withCLI(ctx)
 	if err != nil {
 		return err
 	}
-	size, err := x.dataSize(ctx, ctr)
+	size, err := x.dataSize(ctx, ctr, dir)
 	if err != nil {
 		return err
 	}
@@ -477,15 +488,16 @@ func (x *Engine) checkSpace(ctx context.Context, rep *ops.Reporter, ctr, vol str
 	return nil
 }
 
-// dataSize is how much a database's running container has in its volumes.
-func (x *Engine) dataSize(ctx context.Context, ctr string) (int64, error) {
+// dataSize is how much a database's running container has in its volumes, and
+// in the folder of the server that dir is in.
+func (x *Engine) dataSize(ctx context.Context, ctr, dir string) (int64, error) {
 	in, err := x.docker.ContainerInspect(ctx, ctr, client.ContainerInspectOptions{})
 	if err != nil {
 		return 0, err
 	}
 	var total int64
 	for _, m := range in.Container.Mounts {
-		if m.Type != "volume" {
+		if m.Type != "volume" && !(m.Type == "bind" && dir != "" && strings.HasPrefix(dir+"/", strings.TrimSuffix(m.Destination, "/")+"/")) {
 			continue
 		}
 		var out strings.Builder

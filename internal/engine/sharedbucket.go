@@ -241,15 +241,17 @@ func (e *Engine) closeBucket(ctx context.Context, s store.Service, b *spec.Bucke
 }
 
 func (e *Engine) stopSharedBucket(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) error {
+	// Only the server can close the key: it must run for that, or the key
+	// opens the bucket again as soon as it does.
+	if err := e.ensureSharedStorage(ctx, rep); err != nil {
+		return fmt.Errorf("its key can't be closed: %w", err)
+	}
 	if err := e.st.SetDesired(ctx, s.ID, "stopped"); err != nil {
 		return err
 	}
 	rep.Step("Close bucket")
 	if err := e.SyncRoutes(ctx); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)
-	}
-	if !e.storageRunning(ctx) {
-		return nil
 	}
 	if err := e.closeBucket(ctx, s, sp.Bucket); err != nil {
 		return err
@@ -288,16 +290,9 @@ func (e *Engine) removeSharedBucket(ctx context.Context, rep *ops.Reporter, s st
 	if s.DeployedRevision == 0 && !e.storageRunning(ctx) {
 		return nil
 	}
-	if !e.storageRunning(ctx) {
-		if purge {
-			// It holds the files: without it they can't be deleted.
-			if err := e.ensureSharedStorage(ctx, rep); err != nil {
-				return err
-			}
-		} else {
-			rep.Logf("the shared storage server isn't running; bucket %s stays on it", b.Name)
-			return nil
-		}
+	// It holds the files and the key: without it neither can go.
+	if err := e.ensureSharedStorage(ctx, rep); err != nil {
+		return fmt.Errorf("its key can't be closed: %w", err)
 	}
 	all, err := e.bucketNames(ctx)
 	if err != nil {

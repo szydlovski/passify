@@ -908,7 +908,7 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		return e.main.removeSharedBucket(ctx, rep, s, sp, purge)
 	}
 	if sp.IsShared() {
-		return e.main.removeShared(ctx, rep, sp, purge)
+		return e.main.removeShared(ctx, rep, s, sp, purge)
 	}
 	if e == e.main && e.Placement(s.ID) != "" {
 		srv := e.Placement(s.ID)
