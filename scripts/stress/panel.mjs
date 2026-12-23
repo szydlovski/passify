@@ -13,10 +13,11 @@ function playwright() {
 }
 const { chromium } = playwright();
 
+// Where each is, and what only shows once its data is there.
 const pages = {
-  overview: ["/", project],
-  "project page": [`/p/${project}`, service],
-  "service page": [`/p/${project}/production/${service}`, service],
+  overview: ["/", /services running/],
+  "project page": [`/p/${project}`, new RegExp(`^${service}$`)],
+  "service page": [`/p/${project}/production/${service}`, /^Running$/],
 };
 // A phone on a poor connection: 1.6 Mbit/s and 150 ms there and back.
 const slow = { offline: false, latency: 150, downloadThroughput: 200_000, uploadThroughput: 94_000 };
@@ -35,13 +36,22 @@ for (const [net, limits] of [["", null], [" on a slow connection", slow]]) {
         await cdp.send("Network.enable");
         await cdp.send("Network.emulateNetworkConditions", limits);
       }
-      const shown = () => p.locator("main").getByText(text, { exact: true }).first().waitFor({ timeout: 60_000 });
+      // The page itself notes the frame its content appears in: asking it
+      // from here comes up to half a second late.
+      await p.addInitScript(({ source, flags }) => {
+        const text = new RegExp(source, flags);
+        const look = () => {
+          const main = document.querySelector("main");
+          if (main && [...main.querySelectorAll("*")].some((e) => !e.children.length && text.test(e.textContent.trim()) || text.test([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join("").trim()))) {
+            window.__shown = performance.now();
+          } else requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }, { source: text.source, flags: text.flags });
       const open = async (what) => {
-        const began = Date.now();
         await p.goto(base + path, { waitUntil: "commit" });
-        await shown();
-        const content = Date.now() - began;
-        const first = await p.evaluate(() => performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null);
+        await p.waitForFunction(() => window.__shown, null, { timeout: 60_000 });
+        const [first, content] = await p.evaluate(() => [performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null, window.__shown]);
         if (first !== null) out.push({ name: `${what}${name}${net}, first sight`, ms: first });
         out.push({ name: `${what}${name}${net}, its content`, ms: content });
       };
