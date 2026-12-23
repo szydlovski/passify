@@ -91,7 +91,7 @@ func TestDrillSQLite(t *testing.T) {
 		if err := e.DumpSQLite(ctx, vol, path, &last); err != nil {
 			t.Fatal(err)
 		}
-		c, err := sqlitefile.Check(ctx, bytes.NewReader(last.Bytes()))
+		c, err := sqlitefile.Check(ctx, bytes.NewReader(last.Bytes()), t.TempDir())
 		if err != nil || c.Tables != 2 || c.Rows%2 != 0 || c.Rows <= rows {
 			t.Fatalf("after %d rows: %+v %v", rows, c, err)
 		}
@@ -138,7 +138,7 @@ func TestDrillSQLite(t *testing.T) {
 	if err := e.DumpSQLite(ctx, vol, path, &again); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := sqlitefile.Check(ctx, &again); err != nil || c.Rows != rows {
+	if c, err := sqlitefile.Check(ctx, &again, t.TempDir()); err != nil || c.Rows != rows {
 		t.Fatalf("restored %+v, want %d rows: %v", c, rows, err)
 	}
 }
