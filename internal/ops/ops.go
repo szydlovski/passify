@@ -89,6 +89,7 @@ type Runner struct {
 
 	onFinish func(store.Operation)
 	refuse   func(context.Context, Request) error
+	explain  func(string) string
 	closed   bool
 }
 
@@ -124,6 +125,13 @@ func (r *Runner) Reopen() {
 func (r *Runner) Refuse(fn func(context.Context, Request) error) {
 	r.mu.Lock()
 	r.refuse = fn
+	r.mu.Unlock()
+}
+
+// Explain registers fn to say more about why an operation failed.
+func (r *Runner) Explain(fn func(string) string) {
+	r.mu.Lock()
+	r.explain = fn
 	r.mu.Unlock()
 }
 
@@ -367,6 +375,16 @@ func (p *Reporter) save(op store.Operation) {
 }
 
 func (p *Reporter) finish(err error) {
+	why := ""
+	if err != nil {
+		why = err.Error()
+		p.r.mu.Lock()
+		explain := p.r.explain
+		p.r.mu.Unlock()
+		if explain != nil && !errors.Is(err, context.Canceled) {
+			why = explain(why)
+		}
+	}
 	p.mu.Lock()
 	ts := stamp()
 	p.op.FinishedAt = ts
@@ -385,7 +403,7 @@ func (p *Reporter) finish(err error) {
 		if errors.Is(err, context.Canceled) {
 			p.op.Error = "cancelled"
 		} else {
-			p.op.Error = err.Error()
+			p.op.Error = why
 		}
 		for i := range p.op.Steps {
 			if p.op.Steps[i].State == "running" {

@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -24,8 +25,9 @@ var (
 )
 
 type Store struct {
-	db  *sql.DB
-	box *secret.Box
+	db   *sql.DB
+	box  *secret.Box
+	late *late // what could not be written yet
 }
 
 const schema = `
@@ -118,9 +120,33 @@ func Open(path string, box *secret.Box) (*Store, error) {
 		          JOIN projects p ON p.id=e.project_id WHERE s.id=operations.service_id)
 		WHERE target='' AND service_id IN (SELECT id FROM services)`)
 	// Operations that were running when the daemon died can never finish.
-	_, _ = db.Exec(`UPDATE operations SET state='failed', error=?, finished_at=?
-	                WHERE state IN ('queued','running')`, interrupted, now())
-	return &Store{db: db, box: box}, nil
+	s := &Store{db: db, box: box, late: newLate()}
+	if _, err := db.Exec(`UPDATE operations SET state='failed', error=?, finished_at=?
+	                WHERE state IN ('queued','running')`, interrupted, now()); err != nil {
+		s.endLater()
+	}
+	return s, nil
+}
+
+// endLater ends the operations that ended with Passify when there is no room
+// to write that down yet.
+func (s *Store) endLater() {
+	ctx := context.Background()
+	ids, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations WHERE state IN ('queued','running')`)
+	if err != nil {
+		return
+	}
+	var ops []Operation
+	for ids.Next() {
+		if o, err := scanOp(ids); err == nil {
+			o.State, o.Error, o.FinishedAt = "failed", interrupted, now()
+			ops = append(ops, o)
+		}
+	}
+	ids.Close()
+	for _, o := range ops {
+		_ = s.SaveOp(ctx, o)
+	}
 }
 
 // interrupted is the error of operations that ended with Passify itself.
@@ -130,9 +156,9 @@ const interrupted = "interrupted: daemon restarted"
 // jobs), where Passify ended before they did, or that failed and are of the
 // kind retry.
 func (s *Store) InterruptedOps(ctx context.Context, retry string) ([]Operation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations o WHERE state='failed' AND (error=? OR kind=?)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations o WHERE (state='failed' AND (error=? OR kind=?) OR id IN (SELECT value FROM json_each(?)))
 		AND kind NOT LIKE 'job:%' AND service_id IN (SELECT id FROM services)
-		AND NOT EXISTS (SELECT 1 FROM operations n WHERE n.service_id=o.service_id AND n.kind NOT LIKE 'job:%' AND n.created_at>o.created_at)`, interrupted, retry)
+		AND NOT EXISTS (SELECT 1 FROM operations n WHERE n.service_id=o.service_id AND n.kind NOT LIKE 'job:%' AND n.created_at>o.created_at)`, interrupted, retry, s.late.opIDs())
 	if err != nil {
 		return nil, err
 	}
@@ -143,12 +169,17 @@ func (s *Store) InterruptedOps(ctx context.Context, retry string) ([]Operation, 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, o)
+		if o = s.late.op(o); o.State == "failed" && (o.Error == interrupted || o.Kind == retry) {
+			out = append(out, o)
+		}
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.late.close()
+	return s.db.Close()
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
@@ -772,7 +803,7 @@ func (s *Store) InsertOp(ctx context.Context, o Operation, idemKey string) (Oper
 	if idemKey != "" {
 		prev, err := scanOp(s.db.QueryRowContext(ctx, `SELECT `+opCols+` FROM operations WHERE idem_key=?`, idemKey))
 		if err == nil {
-			return prev, false, nil
+			return s.late.op(prev), false, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return o, false, err
@@ -788,11 +819,20 @@ func (s *Store) InsertOp(ctx context.Context, o Operation, idemKey string) (Oper
 	return o, true, err
 }
 
+// SaveOp writes how far an operation is. That it ended is kept, and written
+// later, when it can't be written now.
 func (s *Store) SaveOp(ctx context.Context, o Operation) error {
 	steps, _ := json.Marshal(o.Steps)
-	_, err := s.db.ExecContext(ctx, `UPDATE operations SET state=?, steps=?, error=?, started_at=NULLIF(?,''), finished_at=NULLIF(?,'') WHERE id=?`,
-		o.State, string(steps), o.Error, o.StartedAt, o.FinishedAt, o.ID)
-	return err
+	var keep func()
+	if o.FinishedAt != "" {
+		o.Steps = append([]Step(nil), o.Steps...)
+		keep = func() { s.late.ops[o.ID] = o }
+	}
+	return s.late.save(ctx, opKey(o.ID), func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE operations SET state=?, steps=?, error=?, started_at=NULLIF(?,''), finished_at=NULLIF(?,'') WHERE id=?`,
+			o.State, string(steps), o.Error, o.StartedAt, o.FinishedAt, o.ID)
+		return err
+	}, keep)
 }
 
 // SetOpImage records what a deploy put live.
@@ -818,7 +858,7 @@ func (s *Store) DismissOp(ctx context.Context, id, at string) error {
 // what each put live: the history a rollback picks from.
 func (s *Store) Deployments(ctx context.Context, serviceID string, limit int) ([]Operation, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
-		WHERE service_id=? AND state='succeeded' AND image<>'' ORDER BY created_at DESC LIMIT ?`, serviceID, limit)
+		WHERE service_id=? AND (state='succeeded' OR id IN (SELECT value FROM json_each(?))) AND image<>'' ORDER BY created_at DESC LIMIT ?`, serviceID, s.late.opIDs(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +869,9 @@ func (s *Store) Deployments(ctx context.Context, serviceID string, limit int) ([
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, o)
+		if o = s.late.op(o); o.State == "succeeded" {
+			out = append(out, o)
+		}
 	}
 	return out, rows.Err()
 }
@@ -839,7 +881,7 @@ func (s *Store) OpByIdemKey(ctx context.Context, key string) (Operation, error) 
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, ErrNotFound
 	}
-	return o, err
+	return s.late.op(o), err
 }
 
 func (s *Store) Op(ctx context.Context, id string) (Operation, error) {
@@ -847,7 +889,7 @@ func (s *Store) Op(ctx context.Context, id string) (Operation, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, ErrNotFound
 	}
-	return o, err
+	return s.late.op(o), err
 }
 
 // OpFilter narrows Ops; empty fields match everything.
@@ -883,9 +925,9 @@ func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, er
 	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations
 		WHERE (?='' OR service_id=?) AND (?='' OR project_id=?)
 		AND (CASE ? WHEN '' THEN kind NOT LIKE 'job:%' WHEN '*' THEN kind LIKE 'job:%' ELSE kind=? END)
-		AND (?='' OR state=?)
+		AND (?='' OR state=? OR id IN (SELECT value FROM json_each(?)))
 		ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, f.Job, "job:"+f.Job, f.State, f.State, limit, max(f.Offset, 0))
+		f.ServiceID, f.ServiceID, f.ProjectID, f.ProjectID, f.Job, "job:"+f.Job, f.State, f.State, s.late.opIDs(), limit, max(f.Offset, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -896,7 +938,9 @@ func (s *Store) Ops(ctx context.Context, f OpFilter, limit int) ([]Operation, er
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, o)
+		if o = s.late.op(o); f.State == "" || o.State == f.State {
+			out = append(out, o)
+		}
 	}
 	return out, rows.Err()
 }
@@ -933,6 +977,12 @@ func (s *Store) Logs(ctx context.Context, opID string, after int) ([]LogLine, er
 // Secret settings, sealed like specs (GitHub App keys and the like).
 
 func (s *Store) Setting(ctx context.Context, key string) ([]byte, error) {
+	s.late.mu.Lock()
+	kept, ok := s.late.settings[key]
+	s.late.mu.Unlock()
+	if ok {
+		return bytes.Clone(kept), nil
+	}
 	var sealed string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, key).Scan(&sealed)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -945,6 +995,10 @@ func (s *Store) Setting(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *Store) SetSetting(ctx context.Context, key string, value []byte) error {
+	return s.late.save(ctx, settingKey(key), func(ctx context.Context) error { return s.setSetting(ctx, key, value) }, nil)
+}
+
+func (s *Store) setSetting(ctx context.Context, key string, value []byte) error {
 	if value == nil {
 		_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, key)
 		return err

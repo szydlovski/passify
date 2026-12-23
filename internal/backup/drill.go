@@ -149,7 +149,11 @@ func (m *Manager) saveDrill(ctx context.Context, d Drill) {
 	if len(out) > maxDrills {
 		out = out[:maxDrills]
 	}
-	if err := m.save(ctx, drillRunsKey, out); err != nil {
+	b, err := json.Marshal(out)
+	if err == nil {
+		err = m.st.KeepSetting(ctx, drillRunsKey, b)
+	}
+	if err != nil {
 		m.log.Error("save drill history", "err", err)
 	}
 }
@@ -313,7 +317,7 @@ func (m *Manager) drill(ctx context.Context, d Drill) Drill {
 func (m *Manager) finishDrill(ctx context.Context, d Drill, err error) Drill {
 	d.FinishedAt = time.Now().UTC()
 	if err != nil {
-		d.State, d.Error = "failed", err.Error()
+		d.State, d.Error = "failed", m.explain(err.Error())
 		m.log.Error("restore drill failed", "drill", d.ID, "err", err)
 	} else {
 		d.State = "passed"

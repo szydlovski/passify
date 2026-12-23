@@ -288,6 +288,20 @@ func run(log *slog.Logger) error {
 		a, _ := brand.Load(context.Background(), st)
 		return a.Name
 	}
+	diskPaths := func(ctx context.Context) []string {
+		paths := []string{dataDir}
+		if d := eng.DockerRootDir(ctx); d != "" && d != dataDir {
+			paths = append(paths, d)
+		}
+		return paths
+	}
+	nameFullDisk := func(why string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return alert.NameFullDisk(why, diskPaths(ctx), alert.StatFS)
+	}
+	runner.Explain(nameFullDisk)
+	backups.Explain = nameFullDisk
 	runner.OnFinish(func(op store.Operation) {
 		if op.State != "failed" || op.Error == "cancelled" {
 			return
@@ -343,13 +357,6 @@ func run(log *slog.Logger) error {
 	}
 	go eng.RemoveDrillLeftovers(ctx)
 	go backups.Loop(ctx)
-	diskPaths := func(ctx context.Context) []string {
-		paths := []string{dataDir}
-		if d := eng.DockerRootDir(ctx); d != "" && d != dataDir {
-			paths = append(paths, d)
-		}
-		return paths
-	}
 	go alerts.WatchDisk(ctx, diskPaths, alert.StatFS, 5*time.Minute)
 	collector := metrics.New()
 	collector.Store, collector.Log = st, log

@@ -18,6 +18,8 @@
 - An update of Passify (or of a server's agent) that is cut off, by a power cut for example, always leaves a version that starts. The new file is on the disk before it takes the old one's place, and the swap is a single step.
 - Deleting a compose stack left its folder with its variables on the disk. The folder goes now, on every server the stack was on; folders of stacks deleted earlier are cleared when Passify starts. When you delete a stack without its data and it keeps data in that folder, only what Passify wrote there goes.
 - Deleting a stack with its data also deletes volumes that its compose file doesn't name any more, such as the old one of a database that moved out.
+- A deploy or a backup that ends while the server's disk is full is shown as ended, with the reason, and is written down once there is space. Before, it could stay "running", and `passify up` kept waiting for it.
+- What fails because the disk is full says so, whatever the program that ran out of space reported.
 
 ## Changed
 - Pages with many services are faster: everybody who asks for the state of the services gets it from one list, which is read again when a container changes.
@@ -28,6 +30,7 @@
 - "clean up" never deploys or deletes data. It leaves deletes and restores that were cut off to their owner, who can start them again.
 - When Compose was cut off while it replaced a container that is still there, the old one runs again and the new one goes: two must never use the same data.
 - When no container of a service is known to have served, "clean up" removes nothing.
+- A failure counts as caused by a full disk when less than 256 MB are free right after it. Only the main server's disk is looked at.
 
 ## Not tested
 - Docker before version 25 (the old health check is used there, but it ran on 29 only).

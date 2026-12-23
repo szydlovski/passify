@@ -338,7 +338,7 @@ func fullUpgrade(l *lab) error {
 			if err := l.fill("main", round.left); err != nil {
 				return err
 			}
-			op, err = l.try(upgrade, 4*time.Minute)
+			_, err = l.try(upgrade, 4*time.Minute)
 		} else {
 			when += fmt.Sprintf(" from %.1f s on", round.after.Seconds())
 			if op, err = upgrade(); err != nil {
