@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -92,10 +91,7 @@ func (a *Agent) selfUpdate(ctx context.Context, version string) error {
 		os.Remove(next)
 		return err
 	}
-	vctx, vcancel := context.WithTimeout(ctx, 15*time.Second)
-	out, err := exec.CommandContext(vctx, next, "--version").Output()
-	vcancel()
-	if got := strings.TrimSpace(string(out)); err != nil || got != version {
+	if got, err := swapbin.Version(ctx, next); err != nil || got != version {
 		os.Remove(next)
 		return fmt.Errorf("the downloaded binary says %q (%v), want %s", got, err, version)
 	}

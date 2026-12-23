@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -182,6 +183,10 @@ func (s *Server) autoUpdateTick(ctx context.Context, now time.Time) {
 		}
 	}
 	if err := s.installRelease(ctx, rel.Latest, "automatic update"); err != nil {
+		if ae := (*apiError)(nil); errors.As(err, &ae) && ae.Code == "busy" {
+			wait(rel.Latest, ae.Message)
+			return
+		}
 		decide("failed", rel.Latest, err.Error())
 		if s.alerts != nil {
 			_ = s.alerts.Send(ctx, alert.Alert{Kind: "update_failed", Severity: "warning",
@@ -213,6 +218,6 @@ func (s *Server) installRelease(ctx context.Context, version, who string) error 
 		return fmt.Errorf("download: %w", err)
 	}
 	defer rc.Close()
-	_, err = s.installBinary(dctx, exe, rc, url, sum, who)
+	_, err = s.installBinary(dctx, exe, rc, url, sum, who, 10*time.Minute)
 	return err
 }

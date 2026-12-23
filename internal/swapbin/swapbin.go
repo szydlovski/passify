@@ -3,9 +3,15 @@
 package swapbin
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 )
 
 // Swap puts exe.new in exe's place and keeps the old one as exe.prev. With
@@ -34,6 +40,25 @@ func Swap(exe, pending string) error {
 		return err
 	}
 	return sync(dir)
+}
+
+// Version runs a program that was just written and returns the version it
+// names. Any process this one starts at the same time holds the file open for
+// a moment, and until then Linux refuses to run it ("text file busy").
+func Version(ctx context.Context, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		out, err := exec.CommandContext(ctx, path, "--version").Output()
+		if !errors.Is(err, syscall.ETXTBSY) {
+			return strings.TrimSpace(string(out)), err
+		}
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // keep makes exe.prev the same file as exe, which stays where it is.

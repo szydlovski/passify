@@ -50,6 +50,9 @@ type Server struct {
 	hookKey string
 	rel     releaseCache
 
+	installMu sync.Mutex // the swap of an update
+	installed string     // the version that starts next
+
 	redeployMu   sync.Mutex     // redeployKey and redeployTurn
 	redeployTurn map[string]int // how many moves asked for a service
 
@@ -241,6 +244,8 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 		case errors.As(err, &busy):
 			ae = &apiError{Status: 409, Code: "busy", Message: busy.Error(), OpID: busy.Op.ID,
 				Hint: "wait for the running operation, or cancel it"}
+		case errors.Is(err, ops.ErrClosed):
+			ae = errf(503, "restarting", "", "%s", err.Error())
 		case errors.Is(err, store.ErrNotFound):
 			ae = errf(404, "not_found", "", "not found")
 		case errors.Is(err, store.ErrConflict):
