@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"passify/internal/ops"
@@ -166,11 +168,22 @@ func (e *Engine) railpackPrepare(ctx context.Context, rep *ops.Reporter, appDir,
 // railpackBuild builds the plan with Railpack's BuildKit frontend.
 // hashed is the part of env whose changes rebuild layers.
 func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, work, tag, cacheKey string, env, hashed, lbls map[string]string) error {
+	plan := filepath.Join(work, "plan.json")
+	raw, err := os.ReadFile(plan)
+	if err != nil {
+		return err
+	}
+	if next, secrets, ok := steadyPlan(raw, env); ok {
+		if err := os.WriteFile(plan, next, 0o600); err != nil {
+			return err
+		}
+		env = secrets
+	}
 	args := []string{"build", "--progress", "plain",
 		"--build-arg", "BUILDKIT_SYNTAX=" + RailpackImage,
 		"--build-arg", "cache-key=" + cacheKey,
 		"--build-arg", "secrets-hash=" + secretsHash(hashed),
-		"-f", filepath.Join(work, "plan.json"), "-t", tag}
+		"-f", plan, "-t", tag}
 	if NoCache(ctx) {
 		args = append(args, "--no-cache")
 	}
@@ -198,6 +211,91 @@ func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, w
 	return runStdin(ctx, w, "FROM "+tag+"\n", "docker", stamp...)
 }
 
+// buildEnvSecret carries every variable of a build in one secret.
+const buildEnvSecret = "PASSIFY_BUILD_ENV"
+
+// withBuildEnv starts a command with the variables in buildEnvSecret. The
+// command follows as it is: Railpack splits it into words, not a shell.
+const withBuildEnv = `sh -c 'eval "$` + buildEnvSecret + `"; unset ` + buildEnvSecret + `; exec "$@"' sh `
+
+var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// shellOwn are names some shells don't let anyone set.
+var shellOwn = map[string]bool{"UID": true, "EUID": true, "PPID": true}
+
+// steadyPlan rewrites a build plan so that adding, removing or renaming a
+// variable doesn't rebuild everything. Railpack gives each command every
+// variable as a secret of its own, and BuildKit's cache looks at the names of
+// a command's secrets, never at their values: one more variable and every
+// layer is new, down to installing the language and the packages. Here each
+// command gets the same single secret with all of them inside. The secrets a
+// step names itself, such as an install step's NPM_TOKEN, stay as they were,
+// because Railpack reruns the step when their values change.
+//
+// It returns the plan and the secrets it needs. ok is false when the plan
+// isn't as expected or the variables are too many for one: build as before.
+func steadyPlan(raw []byte, env map[string]string) (plan []byte, secrets map[string]string, ok bool) {
+	var p map[string]any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if d.Decode(&p) != nil {
+		return nil, nil, false
+	}
+	names, _ := p["secrets"].([]any)
+	steps, _ := p["steps"].([]any)
+	if len(names) == 0 || len(steps) == 0 {
+		return nil, nil, false
+	}
+	var all strings.Builder
+	secrets = map[string]string{}
+	for _, n := range names {
+		k, _ := n.(string)
+		v, known := env[k]
+		switch {
+		case !known: // railpack.json may name one that isn't set
+		case !shellName.MatchString(k) || shellOwn[k]:
+			return nil, nil, false // a shell can't pass it on
+		default:
+			all.WriteString("export " + k + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'\n")
+		}
+	}
+	if all.Len() > 100<<10 { // Linux takes 128 KiB in one variable
+		return nil, nil, false
+	}
+	secrets[buildEnvSecret] = all.String()
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		// Some languages (Ruby) list the variables their build reads by
+		// prefix. The app may read others, so the build counts them all.
+		if step["name"] == "build" {
+			step["secrets"] = []any{"*"}
+		}
+		own, _ := step["secrets"].([]any)
+		for _, n := range own {
+			if k, _ := n.(string); k != "*" {
+				if v, known := env[k]; known {
+					secrets[k] = v
+				}
+			}
+		}
+		cmds, _ := step["commands"].([]any)
+		for _, c := range cmds {
+			cmd, _ := c.(map[string]any)
+			line, isExec := cmd["cmd"].(string)
+			if !isExec {
+				continue
+			}
+			if name, _ := cmd["customName"].(string); name == "" {
+				cmd["customName"] = line // what the build log shows
+			}
+			cmd["cmd"] = withBuildEnv + line
+		}
+	}
+	p["secrets"] = sortedKeys(secrets)
+	plan, err := json.Marshal(p)
+	return plan, secrets, err == nil
+}
+
 // runStdin runs a command with input on stdin, output to w.
 func runStdin(ctx context.Context, w io.Writer, input, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -210,7 +308,7 @@ func runStdin(ctx context.Context, w io.Writer, input, name string, args ...stri
 // hashedEnv is what invalidates an app's Railpack layers: build args,
 // build secrets, Railpack's own settings and variables frameworks inline
 // into the bundle. Other runtime variables reach the build too, but
-// changing them only restarts the app on its cached build.
+// changing their values only restarts the app on its cached build.
 func hashedEnv(sp *spec.Service, env map[string]string) map[string]string {
 	if sp.Kind == spec.KindStatic {
 		return env // a site is all build output
@@ -228,13 +326,20 @@ func hashedEnv(sp *spec.Service, env map[string]string) map[string]string {
 	for k, v := range env {
 		if keep[k] || inlinedVar(k) {
 			out[k] = v
+		} else {
+			// A new variable may be one the app's build was waiting for, so
+			// its name counts: the app is built again, its packages stay.
+			out[k] = ""
 		}
 	}
 	return out
 }
 
 func inlinedVar(k string) bool {
-	for _, p := range []string{"RAILPACK_", "NIXPACKS_", "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "NODE_VERSION", "PYTHON_VERSION", "GO_VERSION", "BUN_VERSION"} {
+	for _, p := range []string{"RAILPACK_", "NIXPACKS_", "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "GO_VERSION",
+		// What package managers read; Railpack installs again when one that
+		// the app's manager uses has a new value.
+		"NODE", "NPM", "BUN", "PNPM", "YARN", "CI", "PIP", "UV", "PDM", "POETRY", "PYTHON", "BUNDLE", "GEM", "RUBY", "COMPOSER", "PHP", "MIX", "ERL", "ELIXIR", "OTP"} {
 		if strings.HasPrefix(k, p) {
 			return true
 		}

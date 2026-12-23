@@ -149,7 +149,8 @@ Folders and stack files:
 Everything else:
   update [version]           update Passify on the server (the latest release by
                              default; --file <passifyd> uploads a build) and wait
-                             until it runs again
+                             until it runs again. Prints what changes first;
+                             --check only prints that and installs nothing
   op --list [words]          find an operation in the API catalog
   op <name> [key=value…]     run one (--body JSON or @file, --yes if destructive)
   run <script.js|->          run a script: api.call(name, args, body), api.wait(op), console.log

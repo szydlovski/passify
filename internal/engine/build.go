@@ -80,7 +80,25 @@ func (e *Engine) fetchSource(ctx context.Context, rep *ops.Reporter, s store.Ser
 	}
 	msg, _ := output(ctx, dir, nil, "git", "log", "-1", "--format=%s")
 	rep.Logf("at %s %s", sha[:12], msg)
+	// Deploying what already runs asks for a new build, for example of a site
+	// that reads its texts from elsewhere: there the checkout stays unlike the
+	// last one, so what was built from the whole folder is built again.
+	if s.Revision != s.DeployedRevision || !strings.Contains(s.LiveImage, sha[:12]) {
+		settleCheckout(ctx, dir)
+	}
 	return dir, sha, nil
+}
+
+// settleCheckout takes out of .git what differs between two clones of the
+// same commit: file times in the index and the log of the clone itself. A
+// build copies the whole folder, so with them every layer after the copy is
+// built again even when nothing changed. Git works in it as before.
+func settleCheckout(ctx context.Context, dir string) {
+	if _, err := output(ctx, dir, nil, "git", "read-tree", "HEAD"); err != nil {
+		return // the build only loses its cache
+	}
+	_ = os.RemoveAll(filepath.Join(dir, ".git", "logs"))
+	_ = os.Remove(filepath.Join(dir, ".git", "FETCH_HEAD"))
 }
 
 // cleanSource removes older checkouts of a service, keeping the newest.

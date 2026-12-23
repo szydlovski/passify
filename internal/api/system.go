@@ -113,6 +113,7 @@ func (s *Server) FinishUpdate(ctx context.Context) {
 	if exe, err := os.Executable(); err == nil {
 		_ = os.Remove(exe + ".pending")
 	}
+	s.noteVersion(ctx)
 	raw, err := s.st.Setting(ctx, keyUpdate)
 	if err != nil {
 		return

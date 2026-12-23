@@ -3,8 +3,13 @@ import type { Service, Operation } from "./services";
 
 export interface ReleaseInfo {
   repo: string; current: string; latest?: string; name?: string; url?: string; publishedAt?: string; notes?: string;
+  // Every version after the running one, newest first.
+  versions?: VersionNote[];
   available: boolean; devBuild?: boolean; asset?: string; checkedAt: string; error?: string;
 }
+
+export interface VersionNote { version: string; date?: string; publishedAt?: string; url?: string; notes: string }
+export interface VersionNotesList { version: string; versions: VersionNote[] }
 
 export interface UpdateRecord { from: string; to: string; actor: string; source: string; sha256: string; state: string; at: string; doneAt?: string; message?: string }
 
@@ -93,6 +98,9 @@ export const systemApi = {
   release: (fresh = false) => call<ReleaseInfo>("GET", `/system/release${fresh ? "?fresh=1" : ""}`),
   setReleaseRepo: (repo: string) => call<ReleaseInfo>("PUT", "/system/release-repo", { repo }),
   installRelease: (release: string) => call<UpdateRecord>("POST", "/system/update", { release }),
+  changelog: () => call<VersionNotesList>("GET", "/system/changelog"),
+  whatsNew: () => call<VersionNotesList>("GET", "/system/whats-new"),
+  whatsNewSeen: () => call<void>("POST", "/system/whats-new/seen"),
   autoUpdate: () => call<AutoUpdate>("GET", "/system/auto-update"),
   setAutoUpdate: (v: { enabled: boolean; hour: number }) => call<AutoUpdate>("PUT", "/system/auto-update", v),
 };

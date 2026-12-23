@@ -71,7 +71,7 @@ A server with status unreachable or offline can't be driven: services on it show
 
 	"operations": `Everything the other tools don't cover (environments, DNS providers, the Cloudflare tunnel, alerts, GitHub, updates, volumes, restores, servers…) is reachable with find_operations, then call_operation. Destructive operations need confirm=true after the person said yes.
 For work that takes many calls (copy 12 variables and redeploy what changed), write one run_script.
-Updating Passify itself (call_operation system.update with body {"release":"vX.Y.Z"}) restarts it: ask the person in the conversation first, naming the version, and call it only after they say yes.`,
+Updating Passify itself (call_operation system.update with body {"release":"vX.Y.Z"}) restarts it: ask the person in the conversation first, naming the version and summing up what it changes (system.release, versions), and call it only after they say yes.`,
 }
 
 func (t *tools) guide(_ context.Context, _ *sdk.CallToolRequest, in guideIn) (*sdk.CallToolResult, any, error) {

@@ -8,11 +8,12 @@ import (
 	"net/http"
 	"regexp"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"passify/internal/changelog"
 	"passify/internal/github"
 )
 
@@ -34,7 +35,10 @@ type ReleaseInfo struct {
 	Name      string `json:"name,omitempty"`
 	URL       string `json:"url,omitempty"`
 	Published string `json:"publishedAt,omitempty"`
-	Notes     string `json:"notes,omitempty"`
+	Notes     string `json:"notes,omitempty"` // of Latest alone
+	// Versions are the releases this one can update through, newest first:
+	// everything after Current up to Latest, each with its notes.
+	Versions []ReleaseNotes `json:"versions,omitempty"`
 	// Available: Latest is newer than Current, or Current is a development
 	// build (anything not x.y.z), which any release replaces.
 	Available bool   `json:"available"`
@@ -42,6 +46,14 @@ type ReleaseInfo struct {
 	Asset     string `json:"asset,omitempty"` // the binary for this machine
 	CheckedAt string `json:"checkedAt"`
 	Error     string `json:"error,omitempty"`
+}
+
+// ReleaseNotes is one published version and what it changed.
+type ReleaseNotes struct {
+	Version   string `json:"version"`
+	URL       string `json:"url,omitempty"`
+	Published string `json:"publishedAt,omitempty"`
+	Notes     string `json:"notes"` // Markdown; "" when none were written
 }
 
 type releaseCache struct {
@@ -80,10 +92,7 @@ func (s *Server) checkRelease(ctx context.Context, fresh bool) ReleaseInfo {
 		info.Error = err.Error()
 	} else {
 		info.Latest, info.Name, info.URL, info.Published = strings.TrimPrefix(r.Tag, "v"), r.Name, r.URL, r.PublishedAt
-		info.Notes = r.Notes
-		if len(info.Notes) > 4000 {
-			info.Notes = info.Notes[:4000] + "…"
-		}
+		info.Notes = cleanNotes(r.Notes)
 		for _, a := range r.Assets {
 			if a.Name == assetName() {
 				info.Asset = a.Name
@@ -94,11 +103,67 @@ func (s *Server) checkRelease(ctx context.Context, fresh bool) ReleaseInfo {
 		} else {
 			info.Available = newerVersion(info.Latest, s.version)
 		}
+		if info.Available {
+			info.Versions = s.releasesUpTo(ctx, repo, r)
+		}
 	}
 	s.rel.mu.Lock()
 	s.rel.info, s.rel.at = &info, time.Now()
 	s.rel.mu.Unlock()
 	return info
+}
+
+// releasesUpTo lists what an update to latest brings: its notes and those of
+// every release in between. When GitHub can't list them, latest's alone.
+func (s *Server) releasesUpTo(ctx context.Context, repo string, latest github.Release) []ReleaseNotes {
+	notes := func(r github.Release) ReleaseNotes {
+		return ReleaseNotes{Version: strings.TrimPrefix(r.Tag, "v"), URL: r.URL, Published: r.PublishedAt, Notes: cleanNotes(r.Notes)}
+	}
+	out := []ReleaseNotes{notes(latest)}
+	if _, ok := changelog.Number(s.version); !ok {
+		return out // a build that doesn't say what it was made from
+	}
+	// Releases are listed by date, and an old line can get a fix after a
+	// newer one: read on until a whole page brings nothing new.
+	for page := 1; page <= 5; page++ {
+		rs, more, err := s.gh.Releases(ctx, repo, page)
+		if err != nil {
+			s.log.Warn("couldn't list the releases in between", "repo", repo, "err", err)
+			break
+		}
+		found := false
+		for _, r := range rs {
+			if changelog.Newer(r.Tag, s.version) && changelog.Newer(latest.Tag, r.Tag) {
+				out = append(out, notes(r))
+				found = true
+			}
+		}
+		if !more || !found {
+			break
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ReleaseNotes) int {
+		switch {
+		case changelog.Newer(a.Version, b.Version):
+			return -1
+		case changelog.Newer(b.Version, a.Version):
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// cleanNotes drops the comparison link GitHub adds to releases published
+// without notes of their own; it says nothing to the person updating.
+func cleanNotes(md string) string {
+	var keep []string
+	for _, l := range strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(l, "**Full Changelog**:") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.TrimSpace(strings.Join(keep, "\n"))
 }
 
 func (s *Server) getRelease(w http.ResponseWriter, r *http.Request) error {
@@ -183,36 +248,20 @@ func (s *Server) releaseSourceFor(ctx context.Context, which, arch string) (io.R
 
 // semver parses x.y.z (a leading v is fine); ok=false for anything else.
 func semver(v string) ([3]int, bool) {
-	var out [3]int
-	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
-	if len(parts) != 3 {
-		return out, false
+	if strings.Contains(v, "-") {
+		return [3]int{}, false
 	}
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return out, false
-		}
-		out[i] = n
-	}
-	return out, true
+	return changelog.Number(v)
 }
 
 // newerVersion: latest is a release newer than current, or current is a
 // development build.
 func newerVersion(latest, current string) bool {
-	l, ok := semver(latest)
-	if !ok {
+	if _, ok := semver(latest); !ok {
 		return false
 	}
-	c, ok := semver(current)
-	if !ok {
+	if _, ok := semver(current); !ok {
 		return true
 	}
-	for i := range l {
-		if l[i] != c[i] {
-			return l[i] > c[i]
-		}
-	}
-	return false
+	return changelog.Newer(latest, current)
 }

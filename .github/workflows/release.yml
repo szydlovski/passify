@@ -26,6 +26,11 @@ jobs:
           # ~2 GB download and (on tags) a 17+ min upload.
           cache: false
 
+      # The release's text is its section in CHANGELOG.md, which Passify also
+      # shows before and after an update. Without one, nothing is built.
+      - name: Release notes
+        run: go run ./scripts/release-notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -91,7 +96,7 @@ jobs:
         with:
           name: Passify ${{ env.VERSION }}
           files: dist/*
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/release-notes.md
           fail_on_unmatched_files: true
 
       # Rebuild the website so its version badge shows this release. A
