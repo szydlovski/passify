@@ -16,13 +16,14 @@
 - A sign-in to a protected domain counts for that host only. Under a wildcard domain, people sign in on each host once.
 - A host by name keeps its own certificate when another service adds a wildcard domain that covers it.
 - Header values of static sites are sent exactly as written.
-- A compose stack that sets a network driver other than `bridge` on its `default` network, or names the bridge of a network, needs **Allow host access**, as other networks already did.
+- More of a compose file needs **Allow host access** now, because it reaches past the stack: a network driver other than `bridge` on the `default` network too, a bridge by name, another stack's network as `network_mode`, a subnet that is public or in use by the server, `provider`, privileged hooks, and builds that are privileged, use the server's network, or read or write files outside the checkout.
 
-**To do by hand:** a stack that uses such a network needs **Allow host access** before its next deploy. Otherwise nothing.
+**To do by hand:** a stack that uses one of these needs **Allow host access** on its Compose tab before its next deploy; the error names what it found. Otherwise nothing.
 
 **Decisions**
 - A rollback keeps today's protection: going back to a revision from before a domain was protected doesn't open it.
 - One visitor password per service, not per domain.
+- A wildcard domain's sign-in leaves out a host that another service has by name, even if that service only takes some of its paths. To protect the rest of such a host, list it by name.
 - `allow` works on top of `access`; `open` paths skip both.
 - All entries of a service for one host need the same protection.
 - Redirects are temporary unless marked permanent.

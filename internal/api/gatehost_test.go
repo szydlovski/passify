@@ -31,11 +31,10 @@ func (f *full) check(id, host string, cookies []*http.Cookie) int {
 // answers, and what it is traded for opens that host alone.
 func TestSigninStaysOnTheServicesHosts(t *testing.T) {
 	f := fullServer(t)
-	id := protectedApp(t, f, map[string]any{"host": "*.acme.dev", "access": "signin"})
+	id := protectedApp(t, f, map[string]any{"host": "*.acme.dev", "access": "signin"},
+		map[string]any{"host": "own.acme.dev", "port": 80, "paths": []string{"/files/*/raw"}})
 	addApp(t, f, "all", map[string]any{"host": "all.acme.dev"})
 	addApp(t, f, "part", map[string]any{"host": "part.acme.dev", "paths": []string{"/blog"}})
-	addApp(t, f, "sly", map[string]any{"host": "sly.acme.dev", "paths": []string{"/__passify"}})
-	addApp(t, f, "glob", map[string]any{"host": "glob.acme.dev", "paths": []string{"/*/access"}})
 	if err := f.st.SetSetting(context.Background(), "system.panelHost", []byte("panel.acme.dev")); err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +43,12 @@ func TestSigninStaysOnTheServicesHosts(t *testing.T) {
 		rec := f.raw("GET", "/api/v1/previews/signin?host="+host+"&return=/&service="+id, "tok_full", nil, nil)
 		return rec.Code, rec.Header().Get("Location")
 	}
-	for _, h := range []string{"all.acme.dev", "ALL.acme.dev", "sly.acme.dev", "glob.acme.dev", "panel.acme.dev"} {
-		if code, loc := hop(h); code != 404 || loc != "" {
+	for _, h := range []string{"all.acme.dev", "ALL.acme.dev", "part.acme.dev", "panel.acme.dev", "a.acme.dev:x@example.com"} {
+		if code, loc := hop(h); code != 404 && !strings.HasPrefix(loc, "https://a.acme.dev/") {
 			t.Errorf("%s, another service's host: %d %s", h, code, loc)
 		}
 	}
-	for _, h := range []string{"shop.acme.dev", "part.acme.dev"} {
+	for _, h := range []string{"shop.acme.dev", "own.acme.dev"} {
 		code, loc := hop(h)
 		if code != 302 || !strings.HasPrefix(loc, "https://"+h+accessPath) {
 			t.Fatalf("%s: %d %s", h, code, loc)
@@ -71,20 +70,24 @@ func TestSigninStaysOnTheServicesHosts(t *testing.T) {
 	}
 }
 
-// On a host two services share, nobody but Passify answers /__passify.
+// On a host services share, nobody but Passify answers /__passify: whatever
+// paths they list, over HTTPS and plain HTTP alike.
 func TestCaddyGatePagesBelongToPassify(t *testing.T) {
 	f := fullServer(t)
 	id := protectedApp(t, f, map[string]any{"paths": []string{"/admin"}, "access": "password"})
-	addApp(t, f, "other", map[string]any{"host": "web.acme.dev", "paths": []string{"/", accessPath + "/" + id + "/auth"}})
+	plain := addApp(t, f, "aaa", map[string]any{"host": "web.acme.dev", "paths": []string{"/zz"}, "access": "password", "https": false})
+	addApp(t, f, "other", map[string]any{"host": "web.acme.dev", "paths": []string{"/", "/_**", accessPath + "/" + id + "/auth"}})
 	rs, err := f.eng.Routes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := newRig(t, f.h, "web.acme.dev", rs)
-	if got := r.get("web.acme.dev", accessPath+"/"+id+"/auth"); strings.Contains(got, "APP uri") || !strings.Contains(got, "Passify") {
-		t.Errorf("sign-in page: %.200s", got)
+	for _, svc := range []string{id, plain} {
+		if got := r.get("web.acme.dev", accessPath+"/"+svc+"/auth"); strings.Contains(got, "APP uri") || !strings.Contains(got, "Passify") {
+			t.Errorf("sign-in page: %.200s", got)
+		}
 	}
-	if got := r.get("web.acme.dev", "/"); !strings.Contains(got, "APP") {
+	if got := r.get("web.acme.dev", "/"); !strings.Contains(got, "APP uri") {
 		t.Errorf("the other service: %.200s", got)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"passify/internal/engine"
 	"passify/internal/proxy"
 	"passify/internal/spec"
 	"passify/internal/store"
@@ -66,10 +67,16 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 	gates := map[string]gate{}
 	var extra []proxy.Route
 	up := s.eng.ProxyUpstream()
-	has := map[string]bool{}
+	// One route for Passify's own pages per host, for HTTPS and for plain
+	// HTTP each.
+	type side struct {
+		host string
+		tls  bool
+	}
+	has := map[side]bool{}
 	for _, r := range routes {
 		if r.ServiceID == PreviewRouteID {
-			has[r.Host] = true
+			has[side{r.Host, r.TLS}] = true
 		}
 	}
 	// One check per host and service, so routes that ask for different things
@@ -121,20 +128,30 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		}
 		gates[r.Host+" "+r.ServiceID] = g
 		r.Before = []map[string]any{forwardAuth(up, g.base)}
-		if !has[r.Host] {
-			has[r.Host] = true
+		if at := (side{r.Host, r.TLS}); !has[at] {
+			has[at] = true
 			extra = append(extra, gateRoute(*r, up))
 		}
 	}
-	taken := map[string]bool{strings.ToLower(s.eng.PanelHost(ctx)): true}
+	// Which service each host by name belongs to, "" for several.
+	owners := map[string]string{strings.ToLower(s.eng.PanelHost(ctx)): engine.PanelServiceID}
 	for _, r := range routes {
-		if r.ServiceID != PreviewRouteID && !strings.HasPrefix(r.Host, "*") && claimsGatePath(r.Paths) {
-			taken[strings.ToLower(r.Host)] = true
+		h := strings.ToLower(r.Host)
+		if r.ServiceID == PreviewRouteID || strings.HasPrefix(h, "*") {
+			continue
+		}
+		if o, ok := owners[h]; !ok {
+			owners[h] = r.ServiceID
+		} else if o != r.ServiceID {
+			owners[h] = ""
 		}
 	}
+	s.previews.mu.Lock()
+	s.previews.owners = owners
+	s.previews.mu.Unlock()
 	if !failed { // else the gates known so far keep working
 		s.previews.mu.Lock()
-		s.previews.gates, s.previews.taken = gates, taken
+		s.previews.gates = gates
 		s.previews.mu.Unlock()
 	}
 	return append(routes, extra...)
@@ -146,26 +163,10 @@ var bcrypts = make(chan struct{}, 4)
 // header or a sign-in link isn't a name under it.
 var hostLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)
 
-// claimsGatePath reports whether a route with these paths may answer
-// requests under gatePath itself.
-func claimsGatePath(paths []string) bool {
-	if len(paths) == 0 {
-		return true
-	}
-	for _, p := range paths {
-		p = strings.ToLower(strings.TrimRight(p, "*"))
-		if strings.Trim(p, "/") == "" || strings.ContainsAny(p, "*?[\\{%") ||
-			strings.HasPrefix(p+"/", gatePath) || strings.HasPrefix(gatePath+"/", strings.TrimSuffix(p, "/")+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 // accessGate is the gate of one service on a host, and only on that host:
 // its codes and cookies are good nowhere else. A wildcard's gate doesn't
-// count for a host by name that another route answers, since that service
-// would receive them.
+// count for a host another service has by name, on whatever paths: that
+// service would share the host's cookies and pages.
 func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	if s.previews == nil {
 		return gate{}, false
@@ -176,7 +177,10 @@ func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	if g, ok := s.previews.gates[host+" "+serviceID]; ok {
 		return g.on(host), true
 	}
-	if label, rest, ok := strings.Cut(host, "."); ok && hostLabel.MatchString(label) && !s.previews.taken[host] {
+	if label, rest, ok := strings.Cut(host, "."); ok && hostLabel.MatchString(label) {
+		if o, named := s.previews.owners[host]; named && o != serviceID {
+			return gate{}, false
+		}
 		if g, ok := s.previews.gates["*."+rest+" "+serviceID]; ok {
 			return g.on(host), true
 		}

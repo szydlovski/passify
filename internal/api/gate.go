@@ -260,7 +260,7 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 // one-time code for the preview or protected domain; anyone else signs in
 // first.
 func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
-	host := strings.ToLower(r.URL.Query().Get("host"))
+	host := hostOnly(r.URL.Query().Get("host"))
 	ret := r.URL.Query().Get("return")
 	if !localPath(ret) {
 		ret = "/"
@@ -276,7 +276,7 @@ func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
 		if !ok {
 			return errf(404, "not_found", "", "%s is not a preview", host)
 		}
-		g = s.previewGate(ph).on(hostOnly(host))
+		g = s.previewGate(ph).on(host)
 	}
 	if _, ok := s.identify(r, false); !ok {
 		http.Redirect(w, r, "/preview-signin?"+r.URL.RawQuery, http.StatusFound)
