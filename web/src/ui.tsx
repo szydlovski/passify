@@ -215,7 +215,7 @@ export function kindBadge(s: Pick<Service, "kind"> & { spec?: Service["spec"] })
 export function sourceLine(s: Service): string {
   const sp = s.spec;
   if (!sp) return s.kind === "database" ? "Database" : s.kind === "compose" ? "Compose" : s.kind === "static" ? "Static site" : s.kind === "bucket" ? "Bucket" : "App";
-  if (sp.kind === "bucket") return `S3 bucket · ${sp.bucket?.name ?? s.name}`;
+  if (sp.kind === "bucket") return sp.bucket?.shared ? "S3 bucket · shared" : `S3 bucket · ${sp.bucket?.name ?? s.name}`;
   if (sp.kind === "database" && sp.database?.shared) return `${ENGINE.postgres} ${sp.database.version.replace(/-alpine$/, "")} · shared`;
   if (sp.kind === "database") return `${ENGINE[sp.database?.engine ?? "postgres"]} ${sp.database?.version}`;
   if (sp.kind === "compose") return sp.compose?.inline ? "Compose · inline file" : `Compose · ${repoName(sp.git?.repo)} · ${sp.compose?.path}`;

@@ -396,6 +396,9 @@ func keepValues(cur, sp *spec.Service) {
 		sp.Build.Secrets = cur.Build.Secrets
 	}
 	if cur.Bucket != nil && sp.Bucket != nil {
+		if cur.Bucket.Shared && sp.Bucket.Shared {
+			sp.Bucket.Name, sp.Bucket.AccessKey, sp.Bucket.SecretKey = cur.Bucket.Name, cur.Bucket.AccessKey, cur.Bucket.SecretKey
+		}
 		if sp.Bucket.AccessKey == "" {
 			sp.Bucket.AccessKey = cur.Bucket.AccessKey
 		}
@@ -563,7 +566,7 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 		}
 		if b := sp.Bucket; b != nil {
 			b.AccessKey, b.SecretKey = "", ""
-			if b.Name == n.Name {
+			if b.Name == n.Name || b.Shared {
 				b.Name = ""
 			}
 			if b.Version == spec.GarageVersion {

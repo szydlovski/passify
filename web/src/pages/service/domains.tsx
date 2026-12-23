@@ -28,7 +28,7 @@ export function DomainsTab({ s, e }: { s: Service; e: Edit }) {
   const hasPlatform = rows.some((d) => d.platform);
   const platformSaved = (s.spec?.domains ?? []).some((d) => !d.host);
   const aliases = (s.urls ?? []).filter((u) => platform && new URL(u).host.endsWith("." + platform) && !(platformSaved && new URL(u).host === generated));
-  const ports = s.kind !== "static" && (
+  const ports = s.kind !== "static" && !s.spec?.bucket?.shared && (
     <PortsCard s={s} value={e.draft.ports ?? []} saved={s.spec?.ports ?? []} onChange={(p) => e.set((d) => ({ ...d, ports: p }))} />
   );
   if (s.kind === "database") return <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>{ports}</div>;

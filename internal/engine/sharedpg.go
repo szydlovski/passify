@@ -236,12 +236,16 @@ func (e *Engine) deployShared(ctx context.Context, rep *ops.Reporter, s store.Se
 // joinSharedPG connects the shared server to an environment's network
 // under the shared host name, once.
 func (e *Engine) joinSharedPG(ctx context.Context, envID string) error {
+	return e.joinShared(ctx, envID, SharedPGName, spec.SharedPostgresHost)
+}
+
+func (e *Engine) joinShared(ctx context.Context, envID, ctr, host string) error {
 	e = e.main
 	net := envNetwork(envID)
 	if err := e.ensureNetwork(ctx, net); err != nil {
 		return err
 	}
-	c, err := e.docker.ContainerInspect(ctx, SharedPGName, client.ContainerInspectOptions{})
+	c, err := e.docker.ContainerInspect(ctx, ctr, client.ContainerInspectOptions{})
 	if err != nil {
 		return err
 	}
@@ -250,18 +254,20 @@ func (e *Engine) joinSharedPG(ctx context.Context, envID string) error {
 			return nil
 		}
 	}
-	_, err = e.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: SharedPGName,
-		EndpointConfig: &network.EndpointSettings{Aliases: []string{spec.SharedPostgresHost}}})
+	_, err = e.docker.NetworkConnect(ctx, net, client.NetworkConnectOptions{Container: ctr,
+		EndpointConfig: &network.EndpointSettings{Aliases: []string{host}}})
 	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return fmt.Errorf("connect the shared Postgres server to the environment: %w", err)
+		return fmt.Errorf("connect the shared server to the environment: %w", err)
 	}
 	return nil
 }
 
-// leaveSharedPG disconnects the shared server from an environment's
+// leaveShared disconnects the shared servers from an environment's
 // network, so the network can be removed.
-func (e *Engine) leaveSharedPG(ctx context.Context, envID string) {
-	_, _ = e.main.docker.NetworkDisconnect(ctx, envNetwork(envID), client.NetworkDisconnectOptions{Container: SharedPGName, Force: true})
+func (e *Engine) leaveShared(ctx context.Context, envID string) {
+	for _, ctr := range []string{SharedPGName, SharedStorageName} {
+		_, _ = e.main.docker.NetworkDisconnect(ctx, envNetwork(envID), client.NetworkDisconnectOptions{Container: ctr, Force: true})
+	}
 }
 
 // sharedLogin turns a shared database's login on or off. Off also ends
@@ -300,7 +306,8 @@ func (e *Engine) sharedRunning(ctx context.Context) bool {
 	return err == nil && c.Container.State.Running
 }
 
-// IsSharedDeploy reports whether a live image is a shared database's.
+// IsSharedDeploy reports whether a live image is a shared database's or
+// bucket's.
 func IsSharedDeploy(image string) bool { return strings.HasPrefix(image, "shared:") }
 
 // ---- lifecycle of a shared database service ----

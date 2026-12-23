@@ -13,7 +13,7 @@ import { BackupSettings } from "../backups";
 import { ServersSettings } from "../server";
 import { Domains } from "../domains";
 import { Agents } from "../agents";
-import { SharedPostgresCard } from "./servers";
+import { SharedPostgresCard, SharedStorageCard } from "./servers";
 import { Connect, Connected } from "./github";
 import { SignInCard, ReadOnlyTokenCard, SessionsCard } from "./access";
 import { CopyField } from "./copyField";
@@ -97,6 +97,7 @@ export function Settings() {
     servers: <>
       <ServersSettings />
       <SharedPostgresCard />
+      <SharedStorageCard />
     </>,
   };
 
