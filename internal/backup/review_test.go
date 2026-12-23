@@ -271,3 +271,51 @@ func TestDeletedServiceLeavesNoJob(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A kill leaves unpacked databases behind; the next start removes them, and
+// backups and drills put theirs nowhere else.
+func TestKilledBackupLeavesNoDatabase(t *testing.T) {
+	sys := t.TempDir()
+	t.Setenv("TMPDIR", sys)
+	w := twoTargets(t, true)
+	ctx := context.Background()
+	dir := filepath.Join(w.m.dataDir, "backups")
+	for _, d := range []string{".snap-1", ".snap-2", ".fetch"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, d, "passify.db"), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.reopen(t)
+	w.hook()
+	clean := func(when string) {
+		t.Helper()
+		for _, g := range []string{".snap-*", ".fetch/*"} {
+			if left, _ := filepath.Glob(filepath.Join(dir, g)); len(left) > 0 {
+				t.Errorf("%s: %v", when, left)
+			}
+		}
+	}
+	clean("after the restart")
+
+	if _, err := w.m.RunNow(ctx, System, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	clean("after a backup")
+	if ents, _ := os.ReadDir(sys); len(ents) != 0 {
+		t.Errorf("in the system's folder: %v", ents)
+	}
+	if d, err := w.m.StartDrill("test"); err != nil {
+		t.Fatal(d, err)
+	}
+	eventually(t, "the drill", func() bool {
+		ds, _ := w.m.Drills(ctx)
+		return len(ds) > 0 && ds[0].State != "running"
+	})
+	clean("after a drill")
+	if ents, _ := os.ReadDir(sys); len(ents) != 0 {
+		t.Errorf("in the system's folder after a drill: %v", ents)
+	}
+}

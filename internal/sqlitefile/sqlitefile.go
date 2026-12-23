@@ -116,11 +116,11 @@ type Contents struct {
 	Rows   int64
 }
 
-// Check unpacks a dump to a temporary file, runs SQLite's integrity check
+// Check unpacks a dump to a temporary folder .snap-* in tmpDir, runs SQLite's integrity check
 // on it and counts its tables and rows.
-func Check(ctx context.Context, r io.Reader) (Contents, error) {
+func Check(ctx context.Context, r io.Reader, tmpDir string) (Contents, error) {
 	var c Contents
-	dir, err := os.MkdirTemp("", "passify-sqlite-")
+	dir, err := os.MkdirTemp(tmpDir, ".snap-")
 	if err != nil {
 		return c, err
 	}

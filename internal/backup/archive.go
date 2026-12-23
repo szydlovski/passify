@@ -36,9 +36,9 @@ func skip(rel string, dir bool) bool {
 const KeyFile = "backup.key"
 
 // WriteDataArchive writes the archive of dataDir to w. snapshot writes a
-// consistent copy of the database to the path it is given.
-func WriteDataArchive(ctx context.Context, w io.Writer, dataDir string, snapshot func(ctx context.Context, path string) error) error {
-	tmp, err := os.MkdirTemp(filepath.Join(dataDir, "backups"), ".snap-")
+// consistent copy of the database to the path it is given, in tmpDir.
+func WriteDataArchive(ctx context.Context, w io.Writer, dataDir, tmpDir string, snapshot func(ctx context.Context, path string) error) error {
+	tmp, err := os.MkdirTemp(tmpDir, snapPrefix)
 	if err != nil {
 		return err
 	}
