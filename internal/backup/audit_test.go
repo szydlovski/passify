@@ -134,7 +134,7 @@ func TestRetentionAcrossNames(t *testing.T) {
 // Copies of a service with a long rule of its own keep it when the service
 // or its backup job goes.
 func TestLongRuleOutlivesPolicy(t *testing.T) {
-	for _, how := range []string{"service deleted", "policy removed"} {
+	for _, how := range []string{"service deleted", "policy removed", "usual places again"} {
 		w := twoTargets(t, true)
 		ctx := context.Background()
 		p := Policy{ServiceID: w.app, Enabled: true, Volumes: []string{"uploads"}, Targets: []Target{{Storage: w.nasID, KeepDays: 14, KeepMonths: 24}}}
@@ -163,26 +163,56 @@ func TestLongRuleOutlivesPolicy(t *testing.T) {
 			if err := w.st.DeleteService(ctx, w.app); err != nil {
 				t.Fatal(err)
 			}
-		} else if _, err := w.m.SetPolicy(ctx, Policy{ServiceID: w.app}); err != nil {
-			t.Fatal(err)
+		} else {
+			n := Policy{ServiceID: w.app}
+			if how == "usual places again" {
+				n = p
+				n.Targets = nil
+			}
+			if _, err := w.m.SetPolicy(ctx, n); err != nil {
+				t.Fatal(err)
+			}
 		}
 		w.m.RunNow(ctx, Apps, "test", nil)
 		w.reopen(t) // it is saved, too
 		w.hook()
 		w.m.RunNow(ctx, Apps, "test", nil)
-		if after := count(); after != before || before < 12 {
+		after := count()
+		if how == "usual places again" {
+			after -= 2 // it is still backed up
+		}
+		if after != before || before < 12 {
 			t.Errorf("%s: %d copies before, %d after", how, before, after)
 		}
 		// It holds the location no longer than the others do.
 		if slices.Contains(w.m.UsedBy(ctx, w.cloudID), System) {
 			t.Error("unexpected use")
 		}
-		if how == "policy removed" {
-			p.Targets = nil // back, with the usual rule
-			c, err := w.m.SetPolicy(ctx, p)
-			if err != nil || len(c.Retired) != 0 {
-				t.Errorf("%v %+v", err, c.Retired)
-			}
+		if how == "service deleted" {
+			continue
+		}
+		p.Targets = nil // with the usual rule; the old copies keep theirs
+		if _, err := w.m.SetPolicy(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		had := count()
+		w.m.RunNow(ctx, Apps, "test", nil)
+		if n := count(); n != had+1 {
+			t.Errorf("%s, then the usual rule: %d copies, %d before", how, n, had)
+		}
+		// Copies made since then go by the usual rule.
+		c, _ := w.m.AppConfig(ctx)
+		c.RetiredUntil[w.app] = time.Now().UTC().AddDate(0, 0, -31*6-1)
+		if err := w.m.saveApps(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		w.m.RunNow(ctx, Apps, "test", nil)
+		if n := count(); n != had+2-6 {
+			t.Errorf("%s: %d copies are left, want %d", how, n, had+2-6)
+		}
+		p.Targets = []Target{{Storage: w.nasID, KeepDays: 14}} // a new rule is for all
+		if c, err := w.m.SetPolicy(ctx, p); err != nil || len(c.Retired)+len(c.RetiredUntil) != 0 {
+			t.Errorf("%v %+v", err, c)
 		}
 	}
 }
@@ -499,6 +529,47 @@ func TestRetentionIgnoresCutCopies(t *testing.T) {
 	for k := range good {
 		if !slices.Contains(w.nas.names(), k) {
 			t.Errorf("%s was removed, though newer ones are cut short", k)
+		}
+	}
+}
+
+// The only storage location was away during a drill: its copies are gone, and
+// drills say so, until it is back. Then the next drill counts them again.
+func TestOnlyLocationBack(t *testing.T) {
+	w := twoTargets(t, false)
+	ctx := context.Background()
+	if _, err := w.m.SetAppDestination(ctx, Destination{Local: false, Targets: []Target{{Storage: w.nasID, KeepDays: 30}}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := w.m.RunNow(ctx, Apps, "test", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := w.nas.files
+	w.nas.set(func() { w.nas.files = map[string][]byte{} })
+	for range 2 {
+		if d, _ := w.m.RunDrill(ctx, "test"); d.State != "failed" {
+			t.Errorf("with the disk away: %s %s", d.State, d.Error)
+		}
+		if ok, _ := w.m.DrillGate(ctx); ok {
+			t.Error("Passify may update itself without a backup")
+		}
+	}
+	w.nas.set(func() { w.nas.files = files })
+	d, err := w.m.RunDrill(ctx, "test")
+	if d.State != "passed" || len(d.Checks) == 0 {
+		t.Errorf("with the disk back: %s %v, %d restored", d.State, err, len(d.Checks))
+	}
+	runs, _ := w.m.Runs(ctx, Apps)
+	for _, r := range runs {
+		for _, it := range r.Items {
+			rc, _, err := w.m.OpenFrom(ctx, Apps, r.ID, it.Name, "")
+			if err != nil {
+				t.Errorf("%s/%s: %v", r.ID, it.Name, err)
+				continue
+			}
+			rc.Close()
 		}
 	}
 }

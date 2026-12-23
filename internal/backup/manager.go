@@ -149,6 +149,9 @@ type AppConfig struct {
 	// their own and are no longer backed up: their copies stay as long as
 	// was asked for, not as long as the usual ones.
 	Retired map[string][]Target `json:"retired,omitempty"`
+	// RetiredUntil is when such a service went over to the usual storage
+	// locations: only its copies from before keep the old rules.
+	RetiredUntil map[string]time.Time `json:"retiredUntil,omitempty"`
 }
 
 // DefaultAppConfig keeps 2 runs here and 14 days in S3, with no policies.
@@ -487,7 +490,16 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 	}
 	if !p.Empty() {
 		out = append(out, p)
-		delete(c.Retired, p.ServiceID)
+		switch {
+		case p.Targets != nil || len(c.Retired[p.ServiceID]) == 0:
+			delete(c.Retired, p.ServiceID)
+			delete(c.RetiredUntil, p.ServiceID)
+		case c.RetiredUntil[p.ServiceID].IsZero():
+			if c.RetiredUntil == nil {
+				c.RetiredUntil = map[string]time.Time{}
+			}
+			c.RetiredUntil[p.ServiceID] = time.Now().UTC()
+		}
 	}
 	c.Policies = out
 	return c, m.saveApps(ctx, c)
@@ -502,6 +514,7 @@ func (c *AppConfig) retire(p Policy) {
 		c.Retired = map[string][]Target{}
 	}
 	c.Retired[p.ServiceID] = p.Targets
+	delete(c.RetiredUntil, p.ServiceID)
 }
 
 // DropGone removes the policies of services that were deleted: their backups

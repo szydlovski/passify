@@ -43,6 +43,9 @@ New to it? [Try your NAS](/docs/try-your-nas/) takes ten minutes.
 - **Keep** says how long copies stay in a place: every backup of the last days,
   then the last one of each week, then of each month. The three newest and the
   newest good one always stay.
+- When a service goes back from its own places to the usual ones, or isn't
+  backed up any more, the copies it already has keep the rule they were made
+  under.
 
 ## When a place is down
 

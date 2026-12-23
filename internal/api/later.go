@@ -71,8 +71,8 @@ func (s *Server) saveWaiting(ctx context.Context, all map[string]string) error {
 	return s.st.SetSetting(ctx, laterKey, b)
 }
 
-// runLater starts the waiting deploys whose services are free. It runs when
-// an operation ends, and every few seconds (WatchUpgrades).
+// runLater starts the waiting deploys whose services are free and whose
+// servers answer. It runs when an operation ends, and every few seconds (WatchUpgrades).
 func (s *Server) runLater(ctx context.Context) {
 	s.laterMu.Lock()
 	defer s.laterMu.Unlock()
@@ -83,6 +83,9 @@ func (s *Server) runLater(ctx context.Context) {
 	}
 	for id, who := range all {
 		if s.runner.Busy(id) != "" {
+			continue
+		}
+		if v, err := s.st.Service(ctx, id); err == nil && s.eng.DeployMustWait(ctx, v) {
 			continue
 		}
 		op, err := s.startDeployAs(ctx, store.Service{ID: id}, who)

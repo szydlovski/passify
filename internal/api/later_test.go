@@ -195,3 +195,29 @@ func TestDomainSaveDeploysEarlierChanges(t *testing.T) {
 		t.Errorf("a domain alone: %s", b)
 	}
 }
+
+// A waiting deploy isn't used up while the server it is for is away.
+func TestWaitingDeployWaitsForItsServer(t *testing.T) {
+	f := fullServer(t)
+	_, far := deadServer(t, f)
+	ctx := context.Background()
+	release := f.hold(far.ID)
+	if _, err := f.s.deployLater(ctx, far, "GitHub push"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	f.s.runLater(ctx)
+	if all, _ := f.s.waitingDeploys(ctx); all[far.ID] != "GitHub push" {
+		t.Fatalf("lost: %v", all)
+	}
+	// Meant for a server that answers, it runs.
+	v, _ := f.st.Service(ctx, far.ID)
+	v.Spec.Server = ""
+	if _, err := f.st.UpdateSpec(ctx, far.ID, 0, "you", v.Spec); err != nil {
+		t.Fatal(err)
+	}
+	f.s.runLater(ctx)
+	if all, _ := f.s.waitingDeploys(ctx); len(all) != 0 || f.runner.Busy(far.ID) == "" {
+		t.Errorf("not started: %v", all)
+	}
+}

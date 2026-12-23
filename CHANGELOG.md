@@ -4,9 +4,9 @@ One section per version, newest first. Passify shows these notes before and
 after an update, and a release can't be published without its section. Pieces
 of work that aren't released yet are in `changes/`.
 
-## 2.0.0 (2026-12-26)
+## 2.0.0 (2026-12-23)
 
-Settings, services and history are taken over. Nothing to do after the update, unless a compose stack uses a GPU or another rare option (see Works differently). The first deploy of an app without a Dockerfile builds everything once more.
+Settings, services and history are taken over. There is nothing to do, unless a compose stack uses a GPU or another rare option (see Works differently). The next deploy of an app without a Dockerfile builds everything again.
 
 ### New
 
@@ -30,12 +30,9 @@ Settings, services and history are taken over. Nothing to do after the update, u
 - **Faster rebuilds.** Changing a variable no longer installs an app's packages again. If the packages need a new variable, choose Rebuild from scratch.
 - **Better on a phone.** Solid bars, bigger buttons, dialogs that stay above the keyboard.
 - Idle databases use less CPU, from their next deploy.
-- Apps without a Dockerfile also build on servers whose Docker was first installed before version 29.
-- A failed deploy whose old version still runs is shown calmly, with the container's last lines.
+- Apps without a Dockerfile also build where Docker was first installed before version 29.
 - Services on a server that can't be reached can be deleted.
-- A stack whose migration finished well shows Running.
-- Compose files with an old `version` line, or a variable without a value, deploy.
-- **Raw .env keeps every value.** If you used it before, check values with quotes, backslashes or line breaks: older versions added backslashes.
+- **Raw .env keeps every value.** Check values with quotes, backslashes or line breaks: older versions added backslashes.
 - Two people can edit at once without undoing each other.
 - Deploying and copying work when you open the panel by the server's address, without HTTPS.
 
@@ -45,7 +42,7 @@ Settings, services and history are taken over. Nothing to do after the update, u
 - A domain listed by name always wins over a wildcard that covers it.
 - `passify.json` refuses unknown fields inside `domains`, so a typo can't leave a domain open.
 - Backups kept on this server are counted for each database or volume, not for each run.
-- A compose stack that uses a GPU, its own container runtime or a custom security profile needs **Allow host access** on its Compose tab before its next deploy. So do a few rarer options; the error names what it found. Until then the running version stays up.
+- A compose stack with a GPU, its own runtime or security profile, or a few rarer options needs **Allow host access** on its Compose tab before its next deploy. The error names what it found, and the running version stays up.
 - A server can't be removed while something still runs on it.
 - **Going back to 1.6.4 opens protected domains to everyone**, because it doesn't know passwords, sign-ins and address lists. Passify says so and asks first. Don't save backup or storage settings there: it would drop the new places.
 
