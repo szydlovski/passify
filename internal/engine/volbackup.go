@@ -39,10 +39,10 @@ func (e *Engine) ServiceVolumes(ctx context.Context, s store.Service) (map[strin
 		if s.Spec.Database == nil || s.Spec.Database.HasDatabases() {
 			return out, nil
 		}
-		out["data"] = volumeName(s.ID, "data")
-		for _, v := range s.Spec.Volumes {
-			if v.External != "" && v.Target == s.Spec.Database.DataDir() {
-				out["data"] = v.External
+		out["data"] = volumeName(s.ID, s.Spec.Database.DataVolume())
+		if i := s.Spec.DataVolume(); i >= 0 {
+			if v := dockerVolume(s.ID, s.Spec.Volumes[i]); v != "" {
+				out["data"] = v
 			}
 		}
 		return out, nil

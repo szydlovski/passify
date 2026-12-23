@@ -104,6 +104,9 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
 	e := x.main // builds, routes and files stay on the main server
 	var err error
+	if err := x.sameData(ctx, s, sp); err != nil {
+		return err
+	}
 	if err := x.comingBack(ctx, rep, s); err != nil {
 		return err
 	}
@@ -341,7 +344,8 @@ func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Servic
 	if failed != "" {
 		_, _ = e.docker.ContainerRemove(bg, failed, client.ContainerRemoveOptions{Force: true})
 	}
-	if old != "" {
+	if old != "" && ctx.Value(otherDataKey{}) == nil { // else the upgrade puts it back
+
 		if sp.Stateful() {
 			if _, err := e.docker.ContainerStart(bg, old, client.ContainerStartOptions{}); err != nil {
 				rep.Logf("could not restart the previous container %s: %v", old, err)
@@ -723,6 +727,9 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 	if live == "" {
 		return fmt.Errorf("%w: deploy it first", errNoLive)
 	}
+	if err := e.upgradePending(ctx, s.ID); err != nil {
+		return err
+	}
 	// Something else may have started on its volume while it was stopped.
 	if err := e.checkExternal(ctx, s, sp); err != nil {
 		return err
@@ -762,6 +769,9 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 	if live == "" {
 		return errNoLive
 	}
+	if err := e.upgradePending(ctx, s.ID); err != nil {
+		return err
+	}
 	rep.Step("Restart container")
 	t := 30
 	if _, err := e.docker.ContainerRestart(ctx, live, client.ContainerRestartOptions{Timeout: &t}); err != nil {
@@ -776,6 +786,25 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // service's server can't be reached, it fails unless force is set: then
 // the service is let go now and cleaned up there when the server is back.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
+	if purge {
+		if err := e.purgeUpgrade(ctx, s); err != nil {
+			return err
+		}
+	}
+	if err := e.remove(ctx, rep, s, sp, purge, force); err != nil || !purge {
+		return err
+	}
+	for _, k := range e.KeptCopies(ctx, s.ID) {
+		if err := e.main.dropKept(ctx, k); err != nil {
+			rep.Logf("an old copy of the data (%s) goes later: %v", k.Label, err)
+		} else {
+			rep.Logf("deleted the old copy of the data (%s)", k.Label)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
 	if sp.IsShared() {
 		return e.main.removeShared(ctx, rep, sp, purge)
 	}
@@ -783,7 +812,7 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 		srv := e.Placement(s.ID)
 		x, err := e.on(ctx, srv)
 		if err == nil {
-			err = x.Remove(ctx, rep, s, sp, purge, force)
+			err = x.remove(ctx, rep, s, sp, purge, force)
 		}
 		if err != nil {
 			_, down := e.on(ctx, srv)
@@ -816,6 +845,11 @@ func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 	e.setLive(s.ID, "")
 	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
 		return err
+	}
+	if sp.Kind == spec.KindDatabase {
+		if err := e.abandonUpgrade(ctx, s.ID); err != nil {
+			return err
+		}
 	}
 	if !e.Remote() {
 		e.removeFiles(s.ID)

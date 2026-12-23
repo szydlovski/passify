@@ -670,6 +670,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) error {
 			"%s has a passify.json, so %s.%s should follow it instead of getting services one by one", repo, p.Name, envName)
 	}
 	keepSecrets(nil, body.Spec)
+	_ = s.dataSwitch(r.Context(), nil, body.Spec)
 	if err := validSpec(body.Spec, body.Name); err != nil {
 		return err
 	}
@@ -750,7 +751,7 @@ func (s *Server) planService(w http.ResponseWriter, r *http.Request) error {
 	}
 	gitAutoDeploy(raw, v.Spec, body.Spec)
 	keepSecrets(v.Spec, body.Spec)
-	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+	if err := s.dataSwitch(r.Context(), &v, body.Spec); err != nil {
 		return err
 	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
@@ -799,6 +800,47 @@ func sharedSwitch(old, new *spec.Service) error {
 	}
 	return errf(422, "invalid_spec", "create a new database service, then restore a backup of this one into it",
 		"a database can't switch between shared and dedicated after it is created")
+}
+
+// dataSwitch refuses changes that would part a database from its data, and
+// keeps the name of the volume it is in, which only an upgrade changes.
+// v is nil for a new service.
+func (s *Server) dataSwitch(ctx context.Context, v *store.Service, new *spec.Service) error {
+	if v == nil {
+		if new != nil && new.Database != nil {
+			new.Database.Volume = ""
+		}
+		return nil
+	}
+	if err := sharedSwitch(v.Spec, new); err != nil {
+		return err
+	}
+	if new == nil || new.Database == nil || v.Spec == nil || v.Spec.Database == nil {
+		return nil
+	}
+	if s.eng != nil && s.eng.UpgradePending(ctx, v.ID) {
+		return errf(409, "upgrading", "try again when it is done", "this database is being upgraded")
+	}
+	new.Database.Volume = v.Spec.Database.Volume
+	if v.DeployedRevision == 0 {
+		return nil // no data yet
+	}
+	was, err := s.st.Spec(ctx, v.ID, v.DeployedRevision)
+	if err != nil {
+		return err
+	}
+	if was.Database != nil {
+		new.Database.Volume = was.Database.Volume // where the data is
+	}
+	new.Upgrade()
+	if err := engine.OtherVersion(was, new); err != nil {
+		hint := "if it was upgraded, set the new version where these settings come from (passify.json); to go back, use the old copy under Databases (services.kept)"
+		if e := (*engine.ErrOtherVersion)(nil); errors.As(err, &e) && spec.CompareSeries(e.To, e.From) > 0 {
+			hint = "upgrade it with services.database.upgrade first; then set the new version here (or in passify.json) as well"
+		}
+		return errf(422, "other_data_version", hint, "%v", err)
+	}
+	return nil
 }
 
 // keepSecrets lets clients omit database passwords they never saw: an
@@ -1000,7 +1042,7 @@ func (s *Server) putSpec(w http.ResponseWriter, r *http.Request) error {
 		return errf(422, "invalid_spec", "create a new service instead", "kind cannot change from %s to %s", v.Kind, body.Spec.Kind)
 	}
 	keepSecrets(v.Spec, body.Spec)
-	if err := sharedSwitch(v.Spec, body.Spec); err != nil {
+	if err := s.dataSwitch(r.Context(), &v, body.Spec); err != nil {
 		return err
 	}
 	if err := validSpec(body.Spec, v.Name); err != nil {
@@ -1285,6 +1327,14 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	old.KeepAccess(v.Spec)
+	if err := s.dataSwitch(r.Context(), &v, old); err != nil {
+		return err
+	}
+	if old.Kind == spec.KindDatabase { // its data volume may have another name now
+		if err := validSpec(old, v.Name); err != nil {
+			return err
+		}
+	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
 		label += " @ " + c
