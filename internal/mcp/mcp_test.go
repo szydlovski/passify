@@ -6,12 +6,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"passify/internal/spec"
 )
 
 // fakeAPI records requests and answers a tiny slice of Passify's API.
@@ -518,5 +521,33 @@ func TestBackupStorageByName(t *testing.T) {
 	}
 	if _, err := tl.backupTargets(t.Context(), []string{"Tape"}, nil); err == nil || !strings.Contains(err.Error(), "NAS, Cloud") {
 		t.Error(err)
+	}
+}
+
+// Response headers aren't secret, whatever their name, and a placeholder is
+// never saved as a value.
+func TestHiddenNeverSaved(t *testing.T) {
+	src := `{"kind":"static","domains":[{"host":"a.dev","headers":{"X-CSRF-Token-Mode":"strict"}}],"static":{"headers":{"X-Secret-Santa":"yes"}}}`
+	if out := string(RedactJSON([]byte(src))); strings.Contains(out, Hidden) {
+		t.Errorf("headers are hidden: %s", out)
+	}
+	var next map[string]any
+	_ = json.Unmarshal([]byte(`{"domains":[{"host":"a.dev","headers":{"X-A":"<hidden>"}}]}`), &next)
+	if err := RestoreHidden(next, map[string]any{}); err == nil || !strings.Contains(err.Error(), "domains[0].headers.X-A") {
+		t.Errorf("a placeholder with nothing behind it: %v", err)
+	}
+}
+
+func TestGuideNamesRealEngines(t *testing.T) {
+	list := regexp.MustCompile(`engine: ([a-z|]+), version`).FindStringSubmatch(guideTopics["databases"])
+	if list == nil {
+		t.Fatal("the guide lists no engines")
+	}
+	for _, e := range strings.Split(list[1], "|") {
+		sp := spec.Service{Kind: spec.KindDatabase, Database: &spec.DB{Engine: e, Version: "8"}}
+		sp.Normalize("db")
+		if err := sp.Validate(); err != nil {
+			t.Errorf("%s: %v", e, err)
+		}
 	}
 }

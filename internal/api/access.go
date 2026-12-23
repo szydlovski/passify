@@ -329,18 +329,13 @@ func (s *Server) checkRedirects(ctx context.Context, selfID string, sp *spec.Ser
 	if !slices.ContainsFunc(sp.Domains, func(d spec.Domain) bool { return !d.Serves() }) {
 		return nil
 	}
-	all, err := s.st.Services(ctx, store.ServiceFilter{})
+	all, err := s.st.OtherServices(ctx, selfID)
 	if err != nil {
 		return err
 	}
 	ds := slices.Clone(sp.Domains)
 	for _, o := range all {
-		if o.ID == selfID {
-			continue
-		}
-		if osp, err := s.st.Spec(ctx, o.ID, o.Revision); err == nil && osp != nil {
-			ds = append(ds, osp.Domains...)
-		}
+		ds = append(ds, o.Spec.Domains...)
 	}
 	if h := spec.RedirectLoop(ds); h != "" {
 		return &apiError{Status: 409, Code: "redirect_loop", Message: h + " would redirect in a circle",

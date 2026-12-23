@@ -71,11 +71,12 @@ Everyday:
   db upgrade <database> <version>
                              move a Postgres, MySQL or MariaDB to a new major
                              version with its data (--image when it runs one of
-                             its own); it is unavailable during the copy
+                             its own); it is unavailable during the copy,
+                             so it needs --yes
   db old <service>           old copies of its data, left by an upgrade or a
                              move, and until when they stay
   db back <database>         run on the newest old copy again (--copy <id>)
-  db forget <service> <id>   delete an old copy now
+  db forget <service> <id>   delete an old copy now (needs --yes)
   db move <stack> <service> [name]
                              move a compose stack's database, with its data,
                              into a database service of its own; shows what

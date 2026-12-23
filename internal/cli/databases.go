@@ -24,7 +24,7 @@ type keptCopy struct {
 // cmdDB upgrades a database to a new major version and looks after the old
 // copies of its data that upgrades leave.
 func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
-	const use = "usage: passify db upgrade <database> <version> [--image <ref>] | db old <service> | db back <database> [--copy <id>] [--yes] | db forget <service> <id> | db move <stack> <service> [name] [--file <path>] [--yes] | db move <stack> <service> --cancel"
+	const use = "usage: passify db upgrade <database> <version> [--image <ref>] [--yes] | db old <service> | db back <database> [--copy <id>] [--yes] | db forget <service> <id> [--yes] | db move <stack> <service> [name] [--file <path>] [--yes] | db move <stack> <service> --cancel"
 	fs := flag.NewFlagSet("db", flag.ContinueOnError)
 	image := fs.String("image", "", "")
 	which := fs.String("copy", "", "")
@@ -56,8 +56,14 @@ func (a *app) cmdDB(ctx context.Context, c *mcp.Client, args []string) error {
 		}
 		return a.moveDatabase(ctx, c, path, body, *file, *yes, !*noWait)
 	case pos[0] == "upgrade" && len(pos) == 3:
+		if !*yes {
+			return fmt.Errorf("%s can't be used while its data is copied to version %s, and what uses it fails meanwhile; the old data stays for 7 days. Run it again with --yes", pos[1], pos[2])
+		}
 		return a.startOp(ctx, c, svc+"/database/upgrade", nil, map[string]any{"version": pos[2], "image": *image}, !*noWait)
 	case pos[0] == "forget" && len(pos) == 3:
+		if !*yes {
+			return fmt.Errorf("this deletes the old copy %s for good: %s can't go back to it afterwards. Run it again with --yes", pos[2], pos[1])
+		}
 		if err := c.JSON(ctx, "DELETE", svc+"/kept/"+url.PathEscape(pos[2]), nil, nil, nil); err != nil {
 			return err
 		}

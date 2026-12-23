@@ -540,6 +540,56 @@ func (s *Store) UpdateSpec(ctx context.Context, id string, expectRev int, actor 
 
 var ErrStale = errors.New("stale revision")
 
+// EditSpec saves what edit makes of a service's newest spec. When somebody
+// saves another one meanwhile, edit gets that one, so neither is lost. edit
+// must not change the service it is given.
+func (s *Store) EditSpec(ctx context.Context, id, actor string, edit func(Service) (*spec.Service, error)) (Service, error) {
+	for try := 0; ; try++ {
+		cur, err := s.Service(ctx, id)
+		if err != nil {
+			return cur, err
+		}
+		sp, err := edit(cur)
+		if err != nil {
+			return cur, err
+		}
+		v, err := s.UpdateSpec(ctx, id, cur.Revision, actor, sp)
+		if !errors.Is(err, ErrStale) || try == 20 {
+			return v, err
+		}
+	}
+}
+
+type planned struct{}
+
+// WithPlanned makes OtherServices answer as if these services were saved
+// already: a file that changes several is checked as a whole. One without an
+// entry in the database has an ID of the caller's.
+func WithPlanned(ctx context.Context, list []Service) context.Context {
+	return context.WithValue(ctx, planned{}, list)
+}
+
+// OtherServices lists every service with its newest spec but selfID.
+func (s *Store) OtherServices(ctx context.Context, selfID string) ([]Service, error) {
+	all, err := s.Services(ctx, ServiceFilter{})
+	if err != nil {
+		return nil, err
+	}
+	all, err = s.WithSpecs(ctx, all, func(v Service) int { return v.Revision })
+	if err != nil {
+		return nil, err
+	}
+	plan, _ := ctx.Value(planned{}).([]Service)
+	for _, p := range plan {
+		if i := slices.IndexFunc(all, func(v Service) bool { return v.ID == p.ID }); i >= 0 {
+			all[i].Spec = p.Spec
+		} else {
+			all = append(all, p)
+		}
+	}
+	return slices.DeleteFunc(all, func(v Service) bool { return v.ID == selfID || v.Spec == nil }), nil
+}
+
 // Service returns a service with its current spec.
 // RenameService changes a service's name; ErrConflict when its environment
 // has one by that name already.

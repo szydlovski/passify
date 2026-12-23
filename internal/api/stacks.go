@@ -54,6 +54,8 @@ type stackPlan struct {
 	Unmanaged []string      `json:"unmanaged"` // services the file doesn't name
 	Problems  []string      `json:"problems,omitempty"`
 	file      *stack.File
+	// again plans change i anew against the service as it is now.
+	again func(ctx context.Context, i int) error
 }
 
 type stackSource struct {
@@ -138,11 +140,18 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 	if id, ok := engine.UploadID(src.Repo); ok {
 		source = stack.Source{Repo: engine.UploadPrefix + id}
 	}
-	for _, name := range f.Names() {
-		c := stackChange{Service: name}
+	// First what every service becomes, then whether they fit together: the
+	// file may give a domain of one to another.
+	id := func(c *stackChange) string {
+		if c.cur != nil {
+			return c.cur.ID
+		}
+		return "new:" + c.Service
+	}
+	become := func(name string, v *store.Service) stackChange {
+		c := stackChange{Service: name, cur: v}
 		var cur *spec.Service
-		if v, ok := byName[name]; ok {
-			c.cur = &v
+		if v != nil {
 			cur = v.Spec
 		}
 		sp, fields, err := stack.Overlay(cur, f.Services[name], source, mapHost)
@@ -152,32 +161,60 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 				err = validSpec(sp, name)
 			}
 		}
-		if err == nil {
-			selfID := ""
-			if c.cur != nil {
-				selfID = c.cur.ID
-			}
-			err = s.domainClash(ctx, selfID, sp)
-		}
 		if err != nil {
 			c.Action, c.Error = "error", errorText(err)
-			plan.Changes = append(plan.Changes, c)
-			continue
+			return c
 		}
 		c.sp, c.Fields = sp, fields
-		switch {
-		case cur == nil:
-			c.Action = "create"
-		default:
-			d := spec.Diff(cur, sp)
-			if d.Effect == "none" {
-				c.Action = "unchanged"
-			} else {
-				d.Warnings = s.moveWarnings(ctx, *c.cur, sp)
-				c.Action, c.Plan = "update", &d
+		return c
+	}
+	check := func(ctx context.Context, c *stackChange) {
+		if c.Action == "error" {
+			return
+		}
+		var all []store.Service
+		for i := range plan.Changes {
+			if o := &plan.Changes[i]; o.sp != nil {
+				all = append(all, store.Service{ID: id(o), Name: o.Service, Project: p.Name, Environment: env.Name, Spec: o.sp})
 			}
 		}
-		plan.Changes = append(plan.Changes, c)
+		if err := s.domainClash(store.WithPlanned(ctx, all), id(c), c.sp); err != nil {
+			c.Action, c.Error = "error", errorText(err)
+			return
+		}
+		if c.cur == nil {
+			c.Action = "create"
+			return
+		}
+		d := spec.Diff(c.cur.Spec, c.sp)
+		if d.Effect == "none" {
+			c.Action = "unchanged"
+			return
+		}
+		d.Warnings = s.moveWarnings(ctx, *c.cur, c.sp)
+		c.Action, c.Plan = "update", &d
+	}
+	for _, name := range f.Names() {
+		var cur *store.Service
+		if v, ok := byName[name]; ok {
+			cur = &v
+		}
+		plan.Changes = append(plan.Changes, become(name, cur))
+	}
+	for i := range plan.Changes {
+		check(ctx, &plan.Changes[i])
+	}
+	plan.again = func(ctx context.Context, i int) error {
+		v, err := s.st.Service(ctx, plan.Changes[i].cur.ID)
+		if err != nil {
+			return err
+		}
+		plan.Changes[i] = become(v.Name, &v)
+		check(ctx, &plan.Changes[i])
+		if c := plan.Changes[i]; c.Action == "error" {
+			return errf(422, "invalid_stack", "fix the stack file and apply it again", "%s: %s", c.Service, c.Error)
+		}
+		return nil
 	}
 	ev, err := s.st.EnvVars(ctx, env.ID)
 	if err != nil {
@@ -271,7 +308,15 @@ func (s *Server) applyStack(ctx context.Context, p store.Project, env store.Envi
 			}
 			res.Changed = append(res.Changed, v)
 		case "update":
-			v, err := s.st.UpdateSpec(ctx, c.cur.ID, 0, who, c.sp)
+			v, err := s.st.UpdateSpec(ctx, c.cur.ID, c.cur.Revision, who, c.sp)
+			for try := 0; errors.Is(err, store.ErrStale) && try < 20; try++ {
+				// Saved by somebody else meanwhile: keep that as well.
+				if err = plan.again(ctx, i); err != nil {
+					break
+				}
+				c = plan.Changes[i]
+				v, err = s.st.UpdateSpec(ctx, c.cur.ID, c.cur.Revision, who, c.sp)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", c.Service, err)
 			}
@@ -466,6 +511,21 @@ func (s *Server) stackFor(r *http.Request, req stackRequest) (store.Project, sto
 	return p, env, plan, err
 }
 
+// otherFile refuses a file sent by hand where the environment follows
+// another one: the next push would undo it, or never come again.
+func otherFile(env store.Environment, req stackRequest) error {
+	st := lockedEnv(env)
+	if st == nil {
+		return nil
+	}
+	_, folder := engine.UploadID(st.Repo)
+	inline := len(req.File) > 0 && string(req.File) != "null"
+	if req.Upload == "" && !inline || req.Upload != "" && folder {
+		return nil
+	}
+	return errf(409, fileLockCode, fileHint(st), "%s follows %s, so another file can't be applied to it", env.Name, fileSource(st))
+}
+
 func (s *Server) planStackHandler(w http.ResponseWriter, r *http.Request) error {
 	var req stackRequest
 	if r.ContentLength != 0 {
@@ -473,9 +533,12 @@ func (s *Server) planStackHandler(w http.ResponseWriter, r *http.Request) error 
 			return err
 		}
 	}
-	_, _, plan, err := s.stackFor(r, req)
+	_, env, plan, err := s.stackFor(r, req)
 	if err != nil {
 		return err
+	}
+	if err := otherFile(env, req); err != nil {
+		plan.Problems = append(plan.Problems, errorText(err))
 	}
 	writeJSON(w, 200, plan)
 	return nil
@@ -490,6 +553,9 @@ func (s *Server) applyStackHandler(w http.ResponseWriter, r *http.Request) error
 	}
 	p, env, plan, err := s.stackFor(r, req)
 	if err != nil {
+		return err
+	}
+	if err := otherFile(env, req); err != nil {
 		return err
 	}
 	res, err := s.applyStack(r.Context(), p, env, plan, req.Values, actor(r))
@@ -811,36 +877,33 @@ func (s *Server) previewExtraServices(ctx context.Context, env store.Environment
 		if inBase[name] {
 			continue
 		}
-		var cur *spec.Service
+		overlay := func(cur *store.Service) (*spec.Service, error) {
+			var old *spec.Service
+			if cur != nil {
+				old = cur.Spec
+			}
+			sp, _, err := stack.Overlay(old, ps.file.Services[name], ps.src, previewHosts(hosts))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			sp.AutoDeploy = false
+			keepSecrets(old, sp)
+			if err := s.dataSwitch(ctx, cur, sp); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			if err := validSpec(sp, name); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			return sp, nil
+		}
 		v, exists := byName[name]
 		if exists {
-			full, err := s.st.Service(ctx, v.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			cur = full.Spec
-		}
-		sp, _, err := stack.Overlay(cur, ps.file.Services[name], ps.src, previewHosts(hosts))
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
-		}
-		sp.AutoDeploy = false
-		keepSecrets(cur, sp)
-		var has *store.Service
-		if exists {
-			v.Spec = cur
-			has = &v
-		}
-		if err := s.dataSwitch(ctx, has, sp); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if err := validSpec(sp, name); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if exists {
-			v, err = s.st.UpdateSpec(ctx, v.ID, 0, who, sp)
+			v, err = s.st.EditSpec(ctx, v.ID, who, func(cur store.Service) (*spec.Service, error) { return overlay(&cur) })
 		} else {
-			v, err = s.st.CreateService(ctx, env.ID, name, who, sp)
+			var sp *spec.Service
+			if sp, err = overlay(nil); err == nil {
+				v, err = s.st.CreateService(ctx, env.ID, name, who, sp)
+			}
 		}
 		if err != nil {
 			return nil, nil, err
