@@ -338,6 +338,30 @@ func TestSFTPBadConnection(t *testing.T) {
 	}
 }
 
+// The client reads a small file as a whole before the server has any of it:
+// what counts as progress is what the server confirms.
+func TestSFTPSlowEnd(t *testing.T) {
+	t.Parallel()
+	s := startSSH(t)
+	link := startLink(t, s.addr.String())
+	cfg := s.config(t.TempDir())
+	cfg.Port = link.port
+	tg := newSFTP(cfg)
+	tg.stall = time.Second
+	defer tg.Close()
+	if err := tg.prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	link.set(func() { link.rate = 80 * time.Millisecond })
+	start := time.Now()
+	if err := tg.Put(context.Background(), testFile, localFile(t, 1<<20)); err != nil {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	if time.Since(start) < 2*tg.stall {
+		t.Fatalf("not slow enough to prove anything: %s", time.Since(start))
+	}
+}
+
 func TestSFTPConfig(t *testing.T) {
 	_, key := newKey(t)
 	ok := SFTPConfig{Host: "nas.example.com", Port: 22, User: "u", Password: "p", Path: "backups/passify"}

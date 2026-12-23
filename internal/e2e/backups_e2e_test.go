@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"crypto/ed25519"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"passify/internal/backup"
 	"passify/internal/engine"
@@ -45,13 +49,22 @@ func startStandIns(t *testing.T) standIns {
 	rm := func() { _ = exec.Command("docker", "rm", "-f", "-v", s.nas, s.bucket).Run() }
 	rm()
 	t.Cleanup(rm)
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", s.keyFile).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v %s", err, out)
-	}
-	pub, err := os.ReadFile(s.keyFile + ".pub")
+	pubKey, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.keyFile, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshKey, err := ssh.NewPublicKey(pubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := ssh.MarshalAuthorizedKey(sshKey)
 	s.nasPort, s.bucketPort = "18522", "18539"
 	docker(t, "run", "-d", "--name", s.nas, "-p", "127.0.0.1:"+s.nasPort+":2222", "-e", "PASSWORD_ACCESS=true", "-e", "USER_NAME=backup",
 		"-e", "USER_PASSWORD="+nasPassword, "-e", "PUBLIC_KEY="+strings.TrimSpace(string(pub)), nasImage)

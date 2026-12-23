@@ -7,7 +7,7 @@ import { api, type Service } from "./api";
 import { pickedNames, PolicyRow, Runs, RunState } from "./pages/backups";
 import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
 import { Waiting } from "./loading";
-import { TargetProblems } from "./backupTargets";
+import { ofService, TargetProblems } from "./backupTargets";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 
@@ -120,12 +120,11 @@ export function ProjectBackups({ project, services }: { project: string; service
             const p = j.policy;
             const on = active.includes(j);
             const last = lastFor(j.serviceId);
-            const bad = last?.items.some((it) => it.serviceId === j.serviceId && it.error && !it.error.endsWith("not backed up"));
             return (
               <tr key={j.serviceId}>
                 <td><Link to={`/p/${project}/${env}/${name}/backups`} className="svc-name">{name}</Link><div className="svc-sub">{env}</div></td>
                 <td>{on ? <>Daily {hh(p!.hour)} <span className="faint">· {pickedNames(p).join(", ")}</span></> : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
-                <td>{last ? <><RunState r={bad ? { ...last, state: "failed" } : last} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
+                <td>{last ? <><RunState r={ofService(last, j.serviceId)} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
               </tr>
             );
           })}

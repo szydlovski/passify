@@ -344,6 +344,25 @@ func (m *Manager) settleRun(ctx context.Context, r runRef) {
 	}
 }
 
+// Files that a storage location still misses stay here beyond the usual
+// number, for so long and while the disk has so much room.
+const (
+	waitFor  = 14 * 24 * time.Hour
+	waitRoom = 10 << 30
+)
+
+// waits reports whether a storage location still misses a run's file.
+func waits(r Run, name string) bool {
+	if it := r.item(name); it != nil && it.good() {
+		for _, c := range it.Copies {
+			if !c.OK {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pruneLocal keeps the newest keep copies of every item on this server. It
 // runs after a backup, upTo, and leaves alone what newer ones are making.
 func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int, now time.Time) {
@@ -386,6 +405,8 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int,
 			series[f.Name()] = append(series[f.Name()], file{id, at})
 		}
 	}
+	free, ok := freeSpace(m.Dir(k))
+	room := !ok || free > waitRoom
 	for name, files := range series {
 		times := make([]time.Time, len(files))
 		for i, f := range files {
@@ -400,7 +421,7 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int,
 			}
 		}
 		for i, gone := range localExpired(times, keep, elsewhere, now) {
-			if gone {
+			if gone && !(room && now.Sub(files[i].at) < waitFor && waits(known[files[i].id], name)) {
 				_ = os.Remove(filepath.Join(m.runDir(k, files[i].id), name))
 			}
 		}

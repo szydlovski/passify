@@ -463,6 +463,27 @@ func (m *Manager) SetPolicy(ctx context.Context, p Policy) (AppConfig, error) {
 	return c, m.saveApps(ctx, c)
 }
 
+// DropGone removes the policies of services that were deleted: their backups
+// would fail every night, and their storage locations count as used.
+func (m *Manager) DropGone(ctx context.Context) (AppConfig, error) {
+	c, err := m.AppConfig(ctx)
+	if err != nil {
+		return c, err
+	}
+	left := []Policy{}
+	for _, p := range c.Policies {
+		if _, err := m.st.Service(ctx, p.ServiceID); errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		left = append(left, p)
+	}
+	if len(left) == len(c.Policies) {
+		return c, nil
+	}
+	c.Policies = left
+	return c, m.saveApps(ctx, c)
+}
+
 // Backupable is what of a service can be backed up.
 type Backupable struct {
 	Databases []string
@@ -736,6 +757,9 @@ func (m *Manager) make(ctx context.Context, r Run, only []string) Run {
 		cfg, err := m.AppConfig(ctx)
 		if err != nil {
 			return broken(err)
+		}
+		if n, err := m.DropGone(ctx); err == nil {
+			cfg = n
 		}
 		for _, p := range cfg.Policies {
 			if (len(only) == 0 && !p.Enabled) || (len(only) > 0 && !slices.Contains(only, p.ServiceID)) {

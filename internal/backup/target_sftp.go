@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -178,6 +179,7 @@ type sftpTarget struct {
 	stall time.Duration
 	conn  *sshConn
 	c     *sftp.Client
+	watch atomic.Pointer[watchdog] // of the call that runs now
 }
 
 func newSFTP(c SFTPConfig) *sftpTarget { return &sftpTarget{cfg: c, stall: stallAfter} }
@@ -241,7 +243,7 @@ func (t *sftpTarget) connect(ctx context.Context) error {
 	}
 	// Opening the file channel can hang like anything else.
 	_ = conn.raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
-	c, err := sftp.NewClient(conn.Client, sftp.UseConcurrentWrites(true))
+	c, err := t.openSFTP(conn.Client)
 	if err != nil {
 		conn.Close()
 		return &targetError{code: codeDenied, msg: "the server lets the user in but offers no SFTP; turn it on there", err: err}
@@ -249,6 +251,42 @@ func (t *sftpTarget) connect(ctx context.Context) error {
 	_ = conn.raw.SetDeadline(time.Time{})
 	t.conn, t.c = conn, c
 	return nil
+}
+
+// openSFTP is sftp.NewClient, except that every answer of the server counts as
+// progress. What was read from the file doesn't tell: the client reads 2 MB
+// ahead, which take a slow line minutes. Nor does traffic on the connection:
+// a server whose disk hangs still answers keepalives.
+func (t *sftpTarget) openSFTP(conn *ssh.Client) (*sftp.Client, error) {
+	s, err := conn.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	in, err := s.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.RequestSubsystem("sftp"); err != nil {
+		return nil, err
+	}
+	return sftp.NewClientPipe(answers{out, &t.watch}, in, sftp.UseConcurrentWrites(true))
+}
+
+type answers struct {
+	io.Reader
+	watch *atomic.Pointer[watchdog]
+}
+
+func (a answers) Read(b []byte) (int, error) {
+	n, err := a.Reader.Read(b)
+	if w := a.watch.Load(); n > 0 && w != nil {
+		w.alive()
+	}
+	return n, err
 }
 
 func (t *sftpTarget) Close() error {
@@ -268,6 +306,7 @@ func (t *sftpTarget) begin(ctx context.Context) (w *watchdog, end func(error) er
 	}
 	conn := t.conn
 	w = newWatchdog(t.stall, func() { conn.Close() })
+	t.watch.Store(w)
 	unhook := context.AfterFunc(ctx, func() { conn.Close() })
 	return w, func(err error) error {
 		unhook()
@@ -403,7 +442,7 @@ func (t *sftpTarget) put(p string, src *os.File, size int64, w *watchdog) (err e
 	for left := size; left > 0 && err == nil; {
 		// Flushed in parts: one flush of a huge file is a long silence.
 		var n int64
-		n, err = f.ReadFrom(&io.LimitedReader{R: progressReader{src, w}, N: min(left, sftpFlushEvery)})
+		n, err = f.ReadFrom(&io.LimitedReader{R: src, N: min(left, sftpFlushEvery)})
 		w.touch()
 		if err == nil && n == 0 {
 			err = errors.New("the backup got shorter while it was sent")

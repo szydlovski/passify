@@ -10,7 +10,7 @@ export interface BackupItem {
 }
 
 // BackupCopy is one file in one storage location.
-export interface BackupCopy { storage: string; name: string; ok: boolean; size?: number; at?: string; error?: string }
+export interface BackupCopy { storage: string; name: string; ok: boolean; assumed?: boolean; size?: number; at?: string; error?: string }
 
 export interface BackupRun {
   id: string; kind: BackupKind; trigger: string; state: "running" | "copying" | "succeeded" | "partial" | "failed"; startedAt: string; finishedAt?: string;

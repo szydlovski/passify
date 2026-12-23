@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type BackupItem, type BackupKind, type BackupRun, type BackupPolicy, type Backups as BackupsInfo, type TargetInput } from "../api";
-import { Places, RestoreFrom, sameTargets, targetInputs, TargetProblems, TargetsEditor } from "../backupTargets";
+import { ofService, Places, RestoreFrom, sameTargets, targetInputs, TargetProblems, TargetsEditor } from "../backupTargets";
 import { RestoreDrills } from "../drills";
 import { bytes } from "../metrics";
 import { ago, Crumbs, describeError, Dialog, Help, Icon, useToast } from "../ui";
@@ -31,7 +31,7 @@ export function Backups() {
       {!d ? <Waiting q={q} what="the backups" skel={<SkelRows />} /> : (
         <div style={{ maxWidth: 960, display: "flex", flexDirection: "column", gap: 16 }}>
           <TargetProblems info={d} />
-          {hereOnly(d.system.targets.length, d.system.warning) && <div className="error-box">{capitalize(d.system.warning!)}. <Link to="/settings/backups">Add a storage location</Link></div>}
+          {d.system.warning && !d.system.warning.includes("has taken no copies") && <div className="error-box">{capitalize(d.system.warning)}. <Link to="/settings/backups">{d.system.targets.length ? "Backup settings" : "Add a storage location"}</Link></div>}
           {d.apps.warning && !d.apps.warning.includes("has taken no copies") && <div className="error-box">{capitalize(d.apps.warning)}.</div>}
           <JobList info={d} />
           <RestoreDrills />
@@ -50,6 +50,10 @@ export function Backups() {
   );
 }
 
+// keyOf starts a form afresh when its settings changed elsewhere.
+const keyOf = (s: BackupsInfo["system"] | BackupsInfo["apps"]) =>
+  JSON.stringify([s.local, s.keepLocal, targetInputs(s.targets), "hour" in s ? [s.enabled, s.hour] : 0]);
+
 // BackupSettings is Settings → Backups: where backups go, the key that opens
 // them, Passify's own schedule, and how to restore on a new server.
 export function BackupSettings() {
@@ -60,8 +64,8 @@ export function BackupSettings() {
       <StorageCard />
       {!d ? <Waiting q={q} what="the backup schedule" /> : (
         <>
-          <SystemSchedule info={d} />
-          <AppDestination info={d} />
+          <SystemSchedule key={keyOf(d.system)} info={d} />
+          <AppDestination key={"a" + keyOf(d.apps)} info={d} />
         </>
       )}
       <KeyCard />
@@ -71,7 +75,6 @@ export function BackupSettings() {
 }
 
 const isBusy = (d?: BackupsInfo) => !!d && (!!d.system.running || !!d.apps.running || [d.system.runs[0], d.apps.runs[0]].some((r) => r?.state === "copying"));
-const hereOnly = (targets: number, warning?: string) => targets === 0 && !!warning;
 
 // JobList is the summary: Passify's own job first, then one row per
 // service job, each linking to where it is configured.
@@ -105,7 +108,7 @@ function JobList({ info }: { info: BackupsInfo }) {
                 <td><Link to={`/p/${pr}/${en}/${nm}/backups`} className="svc-name">{pr} / {nm}</Link>
                   <div className="svc-sub">{[...[...(p?.databases ?? []), ...(p?.sqlite ?? [])].map((x) => "db " + x), ...(p?.volumes ?? []).map((x) => "vol " + x)].join(", ") || "Nothing picked"} · {en}</div></td>
                 <td>{on ? `Daily ${hh(p!.hour)}` : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
-                <td>{last ? <><RunState r={{ ...last, state: last.items.some((it) => it.serviceId === svc.serviceId && it.error && !it.error.endsWith("not backed up")) ? "failed" : last.state }} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
+                <td>{last ? <><RunState r={ofService(last, svc.serviceId)} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
                 <td className="muted">{last ? bytes(sizeOf(last, svc.serviceId)) : ""}</td>
                 <td style={{ textAlign: "right" }}><Link to={`/p/${pr}/${en}/${nm}/backups`} className="btn sm">Configure</Link></td>
               </tr>
@@ -172,7 +175,8 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
     setMore("busy");
     try {
       const { runs: next } = await api.backupRuns(kind, last!.id, serviceId);
-      setOlder([...older, ...next]);
+      // With what is newest now: later backups push some of it out.
+      setOlder([...older, ...newest.filter((r) => !older.some((o) => o.id === r.id)), ...next].sort((a, b) => (a.id < b.id ? 1 : -1)));
       setMore(next.length < PAGE ? "end" : "");
     } catch (e) {
       toast({ ...describeError(e), bad: true });
@@ -180,16 +184,20 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
     }
   };
   const runs = [...newest, ...older.filter((r) => !newest.some((n) => n.id === r.id))]
-    .map((r) => (serviceId ? { ...r, items: r.items.filter((it) => it.serviceId === serviceId) } : r))
+    .map((r) => (serviceId ? ofService(r, serviceId) : r))
     .filter((r) => !serviceId || r.items.length > 0);
+  const olderButton = newest.length >= PAGE && more !== "end" && (
+    <button type="button" className="btn sm" disabled={more === "busy"} onClick={loadOlder}>{more === "busy" ? <><span className="spinner" /> Loading…</> : "Show older"}</button>
+  );
   if (runs.length === 0) {
     return (
       <div className="card card-pad">
-        <div className="card-title">No backups yet</div>
+        <div className="card-title">{olderButton ? "No recent backups" : "No backups yet"}</div>
         <div className="muted" style={{ fontSize: 13 }}>
           {kind === "system" && info.system.enabled ? `The first runs tonight at ${hh(info.system.hour)}, server time. ` : ""}
           Use “Back up now” to make one right away and check it works.
         </div>
+        {olderButton && <div style={{ marginTop: 10 }}>{olderButton}</div>}
       </div>
     );
   }
@@ -231,9 +239,7 @@ export function Runs({ kind, info, serviceId }: { kind: BackupKind; info: Backup
           ))}
         </tbody>
       </table>
-      {newest.length >= PAGE && more !== "end" && (
-        <div style={{ padding: "10px 20px 14px" }}><button type="button" className="btn sm" disabled={more === "busy"} onClick={loadOlder}>{more === "busy" ? <><span className="spinner" /> Loading…</> : "Show older"}</button></div>
-      )}
+      {olderButton && <div style={{ padding: "10px 20px 14px" }}>{olderButton}</div>}
       {restore && isDump(restore.item) && <RestoreDatabase run={restore.run} item={restore.item} info={info} onClose={() => setRestore(null)} />}
       {restore && (restore.item.kind === "volume" || restore.item.kind === "sqlite") && <RestoreVolume run={restore.run} item={restore.item} onClose={() => setRestore(null)} />}
     </div>
@@ -541,7 +547,7 @@ function AppDestination({ info }: { info: BackupsInfo }) {
     <div className="card card-pad">
       <div className="card-head">
         <div>
-          <div className="card-title">Where app backups go <Help>On this server, in storage locations, or both. Without a local copy, files stay here only until every location has them. What each service backs up, and when, is set on its Backups tab, where it can also have places of its own.</Help></div>
+          <div className="card-title">Where app backups go <Help>On this server, in storage locations, or both. Without a local copy, files stay here only until every location has them, 14 days at most. What each service backs up, and when, is set on its Backups tab, where it can also have places of its own.</Help></div>
         </div>
       </div>
       <TargetsEditor value={targets} onChange={setTargets} empty="Copies stay on this server only." />

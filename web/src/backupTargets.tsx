@@ -16,9 +16,12 @@ export const sameTargets = (a: TargetInput[], b: TargetInput[]) => JSON.stringif
 const NEW: Omit<TargetInput, "storage"> = { keepDays: 14, keepWeeks: 0, keepMonths: 0 };
 
 function Keep({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null); // while typing
+  const fit = (s: string) => Math.min(max, Math.max(min, Math.round(+s) || min));
   return (
     <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <input className="input" type="number" min={min} max={max} value={value} onChange={(e) => onChange(Math.min(max, Math.max(min, Math.round(+e.target.value) || min)))} /> {label}
+      <input className="input" type="number" min={min} max={max} value={text ?? value}
+        onChange={(e) => { setText(e.target.value); if (e.target.value !== "") onChange(fit(e.target.value)); }} onBlur={() => setText(null)} /> {label}
     </label>
   );
 }
@@ -70,6 +73,17 @@ export function TargetsEditor({ value, onChange, empty }: { value: TargetInput[]
   );
 }
 
+// ofService is a run as one service sees it: another's trouble is not its own.
+export function ofService(r: BackupRun, serviceId: string): BackupRun {
+  const items = r.items.filter((it) => it.serviceId === serviceId);
+  if (r.state === "running" || !items.length) return { ...r, items };
+  const failed = items.find((it) => it.error && !it.error.endsWith("not backed up"));
+  const missing = items.flatMap((it) => it.copies ?? []).find((c) => !c.ok);
+  if (failed) return { ...r, items, state: "failed", error: failed.error };
+  if (missing) return { ...r, items, state: r.state === "copying" ? "copying" : "partial", error: missing.error };
+  return { ...r, items, state: "succeeded", error: undefined };
+}
+
 type Mark = { name: string; state: "ok" | "bad" | "wait"; why?: string };
 
 function marksOf(r: BackupRun): Mark[] {
@@ -81,8 +95,8 @@ function marksOf(r: BackupRun): Mark[] {
   for (const [id, name] of names) {
     const cs = made.flatMap((it) => it.copies?.filter((c) => c.storage === id) ?? []);
     const missing = cs.filter((c) => !c.ok);
-    if (!missing.length) out.push({ name, state: "ok", why: "Stored" });
-    else out.push({ name, state: r.state === "copying" ? "wait" : "bad", why: missing.find((c) => c.error)?.error ?? "Not sent yet" });
+    if (!missing.length) out.push({ name, state: "ok", why: cs.some((c) => c.assumed) ? "Sent before 2.0; the next restore drill checks it" : "Stored" });
+    else out.push({ name, state: r.state === "running" || r.state === "copying" && !missing.some((c) => c.error) ? "wait" : "bad", why: missing.find((c) => c.error)?.error ?? "Not sent yet" });
   }
   return out;
 }
@@ -137,7 +151,7 @@ export function TargetProblems({ info }: { info: Backups }) {
             <div>{describeError(new Error(t.status!.error)).title}</div>
             <div style={{ fontSize: 12 }}>New backups are still made. Missing copies are sent when it's back.</div>
           </div>
-          <button type="button" className="btn sm" disabled={!!busy} onClick={() => retry(t)}>{busy === t.storage.id ? <><span className="spinner" /> Trying…</> : "Try now"}</button>
+          <button type="button" className="btn sm ro-hide" disabled={!!busy} onClick={() => retry(t)}>{busy === t.storage.id ? <><span className="spinner" /> Trying…</> : "Try now"}</button>
         </div>
       ))}
     </>

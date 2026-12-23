@@ -47,8 +47,9 @@ then every hour. **Try now** does it at once. When the place is back, the
 missing copies are sent from the files on this server, and you get a second
 message.
 
-With **Keep copies on this server** off, files still wait here until every
-place has them.
+Files that a place still misses wait on this server for up to 14 days, also with
+**Keep copies on this server** off. With less than 10 GB free only the usual
+number stays, so a dead NAS can't fill the disk; older ones then never reach it.
 
 ## Restoring
 

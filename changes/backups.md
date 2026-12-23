@@ -25,6 +25,7 @@
 - A restore checks the whole download before it overwrites anything.
 - A bucket that stops answering is given up after two minutes instead of six
   hours.
+- A deleted service no longer leaves a backup job behind that fails every night.
 - The assistants' backups tool no longer fails while a backup runs.
 
 **To do by hand:** nothing. Settings and history are taken over. To use a NAS,

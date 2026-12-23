@@ -60,8 +60,8 @@ const formOf = (l: StorageLocation | null): Form => ({
 
 function inputOf(f: Form): StorageInput {
   switch (f.type) {
-    case "folder": return { name: f.name, type: f.type, folder: { path: f.path, sameDisk: f.sameDisk } };
-    case "sftp": return { name: f.name, type: f.type, sftp: { host: f.host, port: +f.port || 22, user: f.user, path: f.remotePath, hostKey: f.hostKey,
+    case "folder": return { name: f.name, type: f.type, folder: { path: f.path.trim(), sameDisk: f.sameDisk } };
+    case "sftp": return { name: f.name, type: f.type, sftp: { host: f.host, port: +f.port || 22, user: f.user.trim(), path: f.remotePath.trim(), hostKey: f.hostKey,
       ...(f.auth === "key" ? { privateKey: f.privateKey } : { password: f.password }) } };
     default: return { name: f.name, type: f.type, endpoint: f.endpoint, region: f.region, bucket: f.bucket, prefix: f.prefix, accessKeyId: f.accessKeyId, secretAccessKey: f.secretAccessKey };
   }
@@ -84,12 +84,12 @@ function LocationSheet({ loc, onClose }: { loc: StorageLocation | null; onClose:
   const [seen, setSeen] = useState<{ hostKey: string; fingerprint: string } | null>(null);
   const keepSecret = !!loc?.hasSecret && f.accessKeyId === loc.accessKeyId;
   const sameServer = !!loc?.sftp && f.host === loc.sftp.host && +f.port === loc.sftp.port;
-  const keepLogin = sameServer && f.user === loc!.sftp!.user && (f.auth === "key" ? loc!.sftp!.hasKey : loc!.sftp!.hasPassword);
+  const keepLogin = sameServer && f.user.trim() === loc!.sftp!.user && (f.auth === "key" ? loc!.sftp!.hasKey : loc!.sftp!.hasPassword);
   const ready = !!f.name.trim() && (f.type === "s3" ? !!(f.endpoint && f.bucket && f.accessKeyId && (f.secretAccessKey || keepSecret))
     : f.type === "folder" ? !!f.path
       : !!(f.host && f.user && f.remotePath && ((f.auth === "key" ? f.privateKey : f.password) || keepLogin)));
   const put = (v: Partial<Form>) => { setF({ ...f, ...v }); setErr(null); };
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => put({ [k]: k === "name" || k === "password" ? e.target.value : e.target.value.trim() });
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => put({ [k]: ["name", "password", "path", "remotePath", "user"].includes(k) ? e.target.value : e.target.value.trim() });
   const setServer = (k: "host" | "port") => (e: React.ChangeEvent<HTMLInputElement>) => { setSeen(null); put({ [k]: e.target.value.trim(), hostKey: "", fingerprint: "" }); };
   const look = async () => {
     setBusy("key");
@@ -147,7 +147,7 @@ function LocationSheet({ loc, onClose }: { loc: StorageLocation | null; onClose:
       footer={<>
         {loc && <button type="button" className="btn danger" style={{ marginRight: "auto" }} disabled={!!busy || loc.usedBy.length > 0}
           title={loc.usedBy.length ? "In use by " + loc.usedBy.map((k) => USED[k]).join(" and ") : undefined} onClick={remove}>Remove…</button>}
-        <button type="button" className="btn" disabled={!ready || !!busy} onClick={() => go("test")}>{busy === "test" ? <><span className="spinner" /> Testing…</> : "Test"}</button>
+        <button type="button" className="btn ro-hide" disabled={!ready || !!busy} onClick={() => go("test")}>{busy === "test" ? <><span className="spinner" /> Testing…</> : "Test"}</button>
         <button type="button" className="btn primary" disabled={!ready || !!busy} onClick={() => go("save")}>{busy === "save" ? <><span className="spinner" /> Checking…</> : "Check and save"}</button>
       </>}>
       {!loc && (
@@ -201,7 +201,7 @@ function LocationSheet({ loc, onClose }: { loc: StorageLocation | null; onClose:
             <button type="button" className="btn sm primary" onClick={() => { put({ hostKey: seen.hostKey, fingerprint: seen.fingerprint }); setSeen(null); }}>Yes, trust it</button>
           </div>
         )}
-        {!f.hostKey && !seen && <div><button type="button" className="btn sm" disabled={!f.host || !!busy} onClick={look}>{busy === "key" ? <><span className="spinner" /> Looking…</> : "Show the server's fingerprint"}</button></div>}
+        {!f.hostKey && !seen && <div><button type="button" className="btn sm ro-hide" disabled={!f.host || !!busy} onClick={look}>{busy === "key" ? <><span className="spinner" /> Looking…</> : "Show the server's fingerprint"}</button></div>}
       </>}
       {err && <div className="error-box"><b>{err.title}</b>{err.body && <div>{err.body}</div>}</div>}
     </Sheet>
