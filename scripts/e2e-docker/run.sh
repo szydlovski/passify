@@ -27,7 +27,7 @@ docker run -d --privileged --name "$NAME" --tmpfs /tmp:exec \
 for _ in $(seq 60); do docker exec "$NAME" docker info >/dev/null 2>&1 && break; sleep 1; done
 # What an interrupted run left behind; images stay.
 docker exec "$NAME" sh -c 'docker ps -aq | xargs -r docker rm -f -v; docker volume ls -q | xargs -r docker volume rm -f; docker network prune -f' >/dev/null
-git ls-files -z --cached --others --exclude-standard -- go.mod go.sum cmd internal web/*.go scripts examples |
+git ls-files -z --cached --others --exclude-standard -- go.mod go.sum ':(glob)*.go' CHANGELOG.md cmd internal web/*.go scripts examples |
   tar --null -T - -cf - | docker exec -i "$NAME" sh -c 'mkdir -p /src && tar -C /src -xf -'
 docker exec -w /src -e PASSIFY_E2E_DOCKER=1 "$NAME" \
   go test -p 1 -count=1 -timeout 40m -run "$RUN" -v ./internal/engine/ ./internal/e2e/ | tee /tmp/"$NAME".log
