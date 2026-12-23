@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AlertChannel, type AlertResult, type Alerts, type AlertTest, type EmailSettings, type PushDevice } from "./api";
+import { api, type AlertChannel, type AlertResult, type Alerts, type AlertsInput, type AlertTest, type EmailSettings, type PushDevice } from "./api";
 import { ChatFields, type Chat } from "./chatChannels";
 import { ago, describeError, Icon, useConfirm, useToast } from "./ui";
 import { Waiting } from "./loading";
@@ -50,7 +50,7 @@ export function NotificationsSection() {
   return (
     <>
       <DevicesCard a={q.data} />
-      <ChannelsCard a={q.data} key={JSON.stringify([q.data.email, q.data.webhookUrl, q.data.failedOperations, q.data.diskFreePercent, q.data.cpuPercent, q.data.memoryPercent, q.data.restarts, q.data.discordUrl, q.data.telegram, q.data.serverOffline, q.data.certificates])} />
+      <ChannelsCard a={q.data} />
     </>
   );
 }
@@ -236,7 +236,18 @@ function ThisDevice({ state, label }: { state: PushState; label?: string }) {
   }
 }
 
+const settingsOf = (a: Alerts) => JSON.stringify([a.email, a.webhookUrl, a.failedOperations, a.diskFreePercent, a.cpuPercent, a.memoryPercent, a.restarts, a.discordUrl, a.telegram, a.serverOffline, a.certificates]);
+
+// ChannelsCard starts its form over when the settings changed elsewhere, but
+// not while someone is editing it.
 function ChannelsCard({ a }: { a: Alerts }) {
+  const [base, setBase] = useState(a);
+  const [dirty, setDirty] = useState(false);
+  if (!dirty && settingsOf(a) !== settingsOf(base)) setBase(a);
+  return <ChannelsForm key={settingsOf(base)} a={base} onDirty={setDirty} />;
+}
+
+function ChannelsForm({ a, onDirty }: { a: Alerts; onDirty: (dirty: boolean) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const e0 = a.email;
@@ -268,14 +279,32 @@ function ChannelsCard({ a }: { a: Alerts }) {
     smtp: provider === "smtp" ? { host: host.trim(), port: +port || 0, username: username.trim(), password, security } : undefined,
     resendApiKey: provider === "resend" ? resendKey.trim() : undefined,
   };
-  const dirty = JSON.stringify([provider, from, toList, host, security, port, username, webhookUrl, failed, disk, cpu, mem, restarts]) !==
-    JSON.stringify([e0?.provider ?? "", e0?.from ?? "", e0?.to ?? [], e0?.smtp?.host ?? "", e0?.smtp?.security ?? "starttls", e0?.smtp?.port ? String(e0.smtp.port) : "", e0?.smtp?.username ?? "", a.webhookUrl, a.failedOperations, a.diskFreePercent, a.cpuPercent, a.memoryPercent, a.restarts])
-    || !!password || !!resendKey || JSON.stringify([chat, offline, certs]) !== JSON.stringify([chat0, a.serverOffline, a.certificates]);
+  const was: [string, unknown, unknown][] = [ // setting, here, when the form was opened
+    ["email", [provider, from, toList, host, security, port, username, password, resendKey],
+      [e0?.provider ?? "", e0?.from ?? "", e0?.to ?? [], e0?.smtp?.host ?? "", e0?.smtp?.security ?? "starttls", e0?.smtp?.port ? String(e0.smtp.port) : "", e0?.smtp?.username ?? "", "", ""]],
+    ["webhookUrl", webhookUrl, a.webhookUrl],
+    ["failedOperations", failed, a.failedOperations],
+    ["diskFreePercent", disk, a.diskFreePercent],
+    ["cpuPercent", cpu, a.cpuPercent],
+    ["memoryPercent", mem, a.memoryPercent],
+    ["restarts", restarts, a.restarts],
+    ["discordUrl", chat.discordUrl, chat0.discordUrl],
+    ["telegram", [chat.chat, chat.botToken], [chat0.chat, ""]],
+    ["serverOffline", offline, a.serverOffline],
+    ["certificates", certs, a.certificates],
+  ];
+  const edited = was.filter(([, now, then]) => JSON.stringify(now) !== JSON.stringify(then)).map(([k]) => k);
+  const dirty = edited.length > 0;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
   const save = async () => {
     setBusy("save");
     setErr(null);
     try {
-      qc.setQueryData(["alerts"], await api.setAlerts({ email, webhookUrl, failedOperations: failed, diskFreePercent: disk, cpuPercent: cpu, memoryPercent: mem, restarts, discordUrl: chat.discordUrl, telegram: chat.chat || chat.botToken ? { botToken: chat.botToken || undefined, chat: chat.chat } : null, serverOffline: offline, certificates: certs }));
+      const mine: AlertsInput = { email, webhookUrl, failedOperations: failed, diskFreePercent: disk, cpuPercent: cpu, memoryPercent: mem, restarts, discordUrl: chat.discordUrl, telegram: chat.chat || chat.botToken ? { botToken: chat.botToken || undefined, chat: chat.chat } : null, serverOffline: offline, certificates: certs };
+      // Only what was edited here: someone else may have set the rest since.
+      const saved = await api.setAlerts(Object.fromEntries(Object.entries(mine).filter(([k]) => edited.includes(k))));
+      qc.setQueryData(["alerts"], saved);
+      onDirty(false);
       setPassword("");
       setResendKey("");
       setChat((c) => ({ ...c, botToken: "" }));

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLiveEvents } from "./live";
 import { Icon, useReadOnly, useTableLabels } from "./ui";
+import { drafts } from "./drafts";
 import { AppearanceSync, InstanceMark, useAppearance } from "./appearance";
 import { SearchPalette, useSearchShortcut } from "./search";
 import { HealthBar } from "./loading";
@@ -149,6 +150,7 @@ export function Shell() {
           <button type="button" className="nav-item" style={{ background: "none", border: 0, width: "100%", cursor: "pointer", font: "inherit" }}
             onClick={async () => {
               await api.logout().catch(() => {});
+              drafts.clear();
               qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
               qc.invalidateQueries({ queryKey: ["session"] });
             }}>

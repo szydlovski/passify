@@ -82,12 +82,13 @@ test("a read-only sign-in sees everything, changes nothing and gets no secret", 
   await guest.getByRole("button", { name: "Sign in" }).click();
   await expect(guest.getByText("Read-only access")).toBeVisible();
 
-  const changes = /^(Save|Deploy$|New |Add |Create|Delete|Remove|Restart|Stop|Restore|Back up now|Run |Replace|Turn off|Show key|Review)/;
+  const changes = /^(Save|Deploy$|New |Add |Create|Delete|Remove|Restart|Stop|Restore|Back up now|Run |Replace|Turn off|Show key|Review|Rename|Clean up|Schedule|Install|Choose|change$|Settings$|Wake|Sleep)/;
   const offered: string[] = [];
   for (const path of pages) {
     await look(guest, path);
     for (const b of await guest.locator(".main").getByRole("button", { name: changes }).all())
       if (await b.isVisible() && await b.isEnabled()) offered.push(`${path}: ${await b.innerText() || await b.getAttribute("aria-label")}`);
+    if (path === "/update") for (const c of await guest.locator(".main").locator("input, select").all()) if (await c.isVisible() && await c.isEnabled()) offered.push(`${path}: a field`);
   }
   await expect(dialog(guest)).toHaveCount(0);
   await guest.close(); // ends the answers still streaming, such as logs

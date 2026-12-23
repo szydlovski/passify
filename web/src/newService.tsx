@@ -7,7 +7,6 @@ import { DNSHint } from "./dns";
 import { RepoPicker } from "./repoPicker";
 import { EnvEditor } from "./envEditor";
 
-export { parseEnv } from "./envEditor";
 
 // ---------- what can be made ----------
 type Source = "github" | "static" | "image" | "worker" | "compose" | "database" | "bucket" | `preset:${string}`;
@@ -155,7 +154,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
       if (host.trim()) sp.domains = [{ host: host.trim().toLowerCase(), port: 3902, ...(isLocal(host) ? { https: false } : {}) }];
       return sp;
     }
-    if (Object.keys(env).length) sp.env = env;
+    if (src !== "database" && Object.keys(env).length) sp.env = env;
     if (fromRepo) { sp.git = { repo: repo.trim(), branch: branch.trim() || "main" }; sp.autoDeploy = autoDeploy; }
     if (src === "github" || src === "static" || (src === "worker" && workerFrom === "repo")) {
       sp.build = {
@@ -203,7 +202,7 @@ export function NewServiceDialog({ project, environment, onClose, onCreated, onT
     setError(null);
     try {
       const sp = build();
-      if (server && !sp.database?.shared) sp.server = server;
+      if (server && !sp.database?.shared && !sp.bucket?.shared) sp.server = server;
       // Variables the repository's .env.example lists become required
       // project inputs the service references, filled in once for all.
       let inputs: Record<string, string> | undefined;

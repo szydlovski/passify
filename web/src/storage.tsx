@@ -179,7 +179,7 @@ function LocationSheet({ loc, onClose }: { loc: StorageLocation | null; onClose:
       {f.type === "sftp" && <>
         <div className="row">
           <label className="field" style={{ flex: 1 }}><span>Host</span><input className="input mono" value={f.host} onChange={setServer("host")} placeholder="nas.example.com" /></label>
-          <label className="field" style={{ flex: "0 0 90px" }}><span>Port</span><input className="input mono" inputMode="numeric" value={f.port} onChange={setServer("port")} /></label>
+          <label className="field" style={{ flex: "0 0 90px" }}><span>Port</span><input className="input mono" inputMode="numeric" value={f.port} onChange={(e) => { e.target.value = e.target.value.replace(/\D/g, ""); setServer("port")(e); }} /></label>
         </div>
         <label className="field"><span>User</span><input className="input mono" autoComplete="off" value={f.user} onChange={set("user")} placeholder="passify" /></label>
         <div className="seg sm" style={{ flexShrink: 0 }} role="radiogroup" aria-label="Sign in with">

@@ -67,6 +67,9 @@ func (s *Store) SetEnvVars(ctx context.Context, envID string, expectRev int, act
 	next := EnvVars{EnvID: envID, Revision: cur.Revision + 1, Vars: vars, Actor: actor, UpdatedAt: now()}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO env_vars(env_id,revision,sealed,actor,created_at) VALUES(?,?,?,?,?)`,
 		envID, next.Revision, s.box.Seal(raw), actor, next.UpdatedAt)
+	if isUnique(err) {
+		return cur, ErrStale // somebody else saved this revision just now
+	}
 	return next, err
 }
 

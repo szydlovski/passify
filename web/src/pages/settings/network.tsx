@@ -9,9 +9,16 @@ import { SkelCard, Waiting } from "../../loading";
 // TrafficSettingsCard turns traffic analytics on or off.
 export function TrafficSettingsCard() {
   const qc = useQueryClient();
+  const toast = useToast();
   const q = useQuery({ queryKey: ["traffic-settings"], queryFn: api.trafficSettings });
   if (!q.data) return <Waiting q={q} what="the traffic settings" skel={<SkelCard lines={1} />} />;
-  const set = async (enabled: boolean) => qc.setQueryData(["traffic-settings"], await api.setTrafficSettings(enabled));
+  const set = async (enabled: boolean) => {
+    try {
+      qc.setQueryData(["traffic-settings"], await api.setTrafficSettings(enabled));
+    } catch (e) {
+      toast({ ...describeError(e), bad: true });
+    }
+  };
   return (
     <div className="card card-pad">
       <div className="card-head">

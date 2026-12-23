@@ -71,6 +71,11 @@ func due(expr string, minute time.Time) bool {
 // startJob runs a job as an operation of its own, locked per job: a run
 // still going when the next is due makes the next one skip.
 func (s *Server) startJob(ctx context.Context, v store.Service, j spec.CronJob, who string) (store.Operation, error) {
+	if busy := s.runner.Busy(v.ID); busy != "" {
+		if op, err := s.st.Op(ctx, busy); err == nil && op.Kind == "delete" {
+			return op, &ops.BusyError{Op: op}
+		}
+	}
 	return s.runner.Start(ctx, ops.Request{
 		ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "job:" + j.Name, Actor: who,
 		Revision: v.DeployedRevision, Steps: []string{"Run " + j.Name}, Lock: "job:" + v.ID + ":" + j.Name,
@@ -82,6 +87,14 @@ func (s *Server) startJob(ctx context.Context, v store.Service, j spec.CronJob, 
 		}()
 		return s.eng.RunJob(ctx, rep, v, v.Spec, j)
 	})
+}
+
+// endJobs cancels the running jobs of a service that is being deleted and
+// waits until they are gone: they hold on to its volumes.
+func (s *Server) endJobs(ctx context.Context, serviceID string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	s.runner.EndLocks(ctx, "job:"+serviceID+":")
 }
 
 // JobView is one cron job with its next and latest runs.

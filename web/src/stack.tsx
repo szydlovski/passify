@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Environment, type Service, type Stack, type StackChange, type Template, type TemplateInput } from "./api";
-import { ChangeList } from "./changes";
+import { ChangeList, PlanWarning } from "./changes";
 import { RepoPicker } from "./repoPicker";
 import { ago, describeError, Dialog, Icon, Sheet, useToast } from "./ui";
 import { useProject } from "./queries";
@@ -131,6 +131,7 @@ export function StackPlanSheet({ project, env, onClose }: { project: string; env
                   {actionPill(c)}
                 </div>
                 {c.error && <div className="stack-error">{c.error}</div>}
+                {c.plan?.warnings?.map((w) => <PlanWarning key={w} text={w} />)}
                 {c.plan && c.plan.changes.length > 0 && <ChangeList changes={c.plan.changes} compact />}
               </div>
             ))}

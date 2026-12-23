@@ -104,7 +104,7 @@ func TestE2EStaticAndComposeElsewhere(t *testing.T) {
 	for _, img := range []string{"caddy:2", "nginx:alpine", RegistryImage, volumeHelperImage} {
 		image(t, img)
 	}
-	e.cfg.CaddyImage = "caddy:2"
+	useCaddy(t, e)
 	fleet := &oneDockerFleet{dc: e.docker, relays: map[string][]mesh.Relay{}}
 	e.SetFleet(fleet)
 	st := e.st

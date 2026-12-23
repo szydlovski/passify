@@ -67,4 +67,4 @@ passify new umami stats
 
 ## Without Git
 
-`passify up` packs the current folder, uploads it and applies its `passify.json`. A folder without one deploys as a single service: its Dockerfile (port from `EXPOSE`), a static site if it's only files, else Railpack. See [CLI](/docs/cli/#the-local-loop).
+`passify up` packs the current folder, uploads it and applies its `passify.json`. A folder without one deploys as a single service: its Dockerfile (port from `EXPOSE`), a static site if it's only files, else Railpack. See [CLI](/docs/cli/#the-local-loop). An environment that follows a repository's file refuses `passify up` and any other file; stop following it first.

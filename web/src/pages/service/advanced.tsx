@@ -37,7 +37,13 @@ function JsonCard({ e }: { e: Edit }) {
         onFocus={() => (focused.current = true)} onBlur={() => { focused.current = false; if (!bad) setText(specText); }}
         onChange={(ev) => {
           setText(ev.target.value);
-          try { e.set(() => toDraft(JSON.parse(ev.target.value))); setBad(false); } catch { setBad(true); }
+          try {
+            const next = toDraft(JSON.parse(ev.target.value));
+            // A list or text in the wrong place fails here, not while drawing the page.
+            if (fromDraft(next).kind !== spec.kind) throw new Error("not this service's settings");
+            e.set(() => next);
+            setBad(false);
+          } catch { setBad(true); }
         }} />
       {bad && <div className="error-box"><b>Not valid JSON yet.</b> The draft keeps the last valid version.</div>}
     </details>
@@ -97,21 +103,35 @@ function RenameCard({ s }: { s: Service }) {
   );
 }
 
+// KeptData says where the data of a deleted service stays. Everything but a
+// compose stack's volumes belongs to the one service, not to its name.
+function KeptData({ s }: { s: Service }) {
+  if (s.kind === "compose") return <>Its volumes are kept, so a compose service with the same name gets its data back.</>;
+  const where = s.spec?.bucket?.shared
+    ? <>Its files stay on the shared storage server, in the bucket <code>{s.spec.bucket.name}</code>, which nothing can open any more. You can delete them later under Settings → Servers &amp; updates.</>
+    : s.spec?.database?.shared
+    ? <>Its database <code>{s.spec.database.database}</code> stays on the shared Postgres server (the container <code>passify-postgres</code>), with its login closed.</>
+    : <>Its data stays on the server, in Docker volumes whose names start with <code>pfy_{s.id}_</code>.</>;
+  return <>{where} <b>A new service with the same name starts empty.</b></>;
+}
+
 function DangerZone({ s }: { s: Service }) {
   const [purge, setPurge] = useState(false);
   const nav = useNavigate();
-  const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "database" || s.kind === "compose";
+  const shared = !!(s.spec?.database?.shared || s.spec?.bucket?.shared);
+  const hasData = (s.spec?.volumes ?? []).some((v) => v.name) || s.kind === "database" || s.kind === "compose" || s.kind === "bucket";
+  const data = !shared ? "volumes" : s.kind === "bucket" ? "files" : "database";
   const away = s.status.state === "unreachable";
   return (
     <div className="card card-pad" style={{ borderColor: "var(--bad-line)" }}>
       <div className="card-title">Delete service</div>
       <div className="muted" style={{ fontSize: 13 }}>
-        Removes its containers and routes. {hasData ? "Its data volumes are kept unless you choose otherwise." : ""}
+        Removes its containers and routes. {hasData && <>Its {data} {data === "database" ? "is" : "are"} kept unless you choose otherwise.</>}
       </div>
       {hasData && (
         <label className="check">
           <input type="checkbox" checked={purge} onChange={(ev) => setPurge(ev.target.checked)} />
-          Also delete its volumes (cannot be undone)
+          Also delete its {data} (cannot be undone)
         </label>
       )}
       <div>
@@ -121,8 +141,8 @@ function DangerZone({ s }: { s: Service }) {
             body: away
               ? <>Its server can't be reached. The service goes now; its containers{purge ? <> and <b>volumes</b></> : ""} are removed when the server answers again.</>
               : purge
-              ? <>Its containers, routes and <b>volumes</b> are removed. The data in the volumes cannot be recovered.</>
-              : <>Its containers and routes are removed. Its volumes are kept, so a service with the same name gets its data back.</>,
+              ? <>{shared ? <>Its routes and its <b>{data}</b></> : <>Its containers, routes and <b>volumes</b></>} are removed. The data cannot be recovered.</>
+              : <>Its {shared ? "" : "containers and "}routes are removed. {hasData && <KeptData s={s} />}</>,
           }}
           run={() => api.deleteService(s.id, purge, away)}
           onStarted={() => nav(`/p/${s.project}/${s.environment}`)} />

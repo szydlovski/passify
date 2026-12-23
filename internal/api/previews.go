@@ -104,6 +104,7 @@ type previewAction struct {
 	pr    *github.PullRequest
 	close bool
 	actor string
+	run   func(context.Context) error // instead of opening or closing it
 }
 
 func newPreviewState() *previewState {
@@ -116,11 +117,13 @@ func previewEnvName(n int) string { return "pr-" + strconv.Itoa(n) }
 // queuePreview runs act for a project's pull request, after any action
 // already running for it; only the latest waiting action is kept.
 func (s *Server) queuePreview(projectID string, act previewAction) {
-	key := projectID + "#" + strconv.Itoa(act.pr.Number)
+	key := previewKey(projectID, act.pr.Number)
 	ps := s.previews
 	ps.mu.Lock()
 	if ps.running[key] {
-		ps.pending[key] = act
+		if act.run == nil { // else what runs now changes whether it is wanted
+			ps.pending[key] = act
+		}
 		ps.mu.Unlock()
 		return
 	}
@@ -130,9 +133,12 @@ func (s *Server) queuePreview(projectID string, act previewAction) {
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 			var err error
-			if act.close {
+			switch {
+			case act.run != nil:
+				err = act.run(ctx)
+			case act.close:
 				err = s.closePreview(ctx, projectID, act.pr, act.actor)
-			} else {
+			default:
 				err = s.syncPreview(ctx, projectID, act.pr, act.actor)
 			}
 			cancel()
@@ -151,6 +157,15 @@ func (s *Server) queuePreview(projectID string, act previewAction) {
 			act = next
 		}
 	}()
+}
+
+func previewKey(projectID string, number int) string { return projectID + "#" + strconv.Itoa(number) }
+
+// busy reports whether something runs for a pull request's preview.
+func (ps *previewState) busy(projectID string, number int) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.running[previewKey(projectID, number)]
 }
 
 // projectRepos are the GitHub repositories the base environment builds from.
@@ -292,21 +307,21 @@ func (s *Server) syncPreview(ctx context.Context, projectID string, pr *github.P
 				}
 				s.copyAccess(ctx, b.ID, v.ID)
 			} else {
-				full, err := s.st.Service(ctx, v.ID)
-				if err != nil {
-					return err
-				}
-				// The preview's own variables (edited in the panel, or
-				// secrets left out of the copy and set here) win.
-				for k, val := range full.Spec.Env {
-					if _, copied := sp.Env[k]; !copied {
-						if sp.Env == nil {
-							sp.Env = map[string]string{}
+				v, err = s.st.EditSpec(ctx, v.ID, who, func(cur store.Service) (*spec.Service, error) {
+					// The preview's own variables (edited in the panel, or
+					// secrets left out of the copy and set here) win.
+					next := copySpec(sp)
+					for k, val := range cur.Spec.Env {
+						if _, copied := next.Env[k]; !copied {
+							if next.Env == nil {
+								next.Env = map[string]string{}
+							}
+							next.Env[k] = val
 						}
-						sp.Env[k] = val
 					}
-				}
-				if v, err = s.st.UpdateSpec(ctx, v.ID, 0, who, sp); err != nil {
+					return next, nil
+				})
+				if err != nil {
 					return err
 				}
 			}
@@ -574,7 +589,7 @@ func (s *Server) closePreview(ctx context.Context, projectID string, pr *github.
 		return err
 	}
 	env, ok := findEnv(p, previewEnvName(pr.Number))
-	if !ok || env.Preview == nil {
+	if !ok || env.Preview == nil || !strings.EqualFold(env.Preview.Repo, pr.Base.Repo.FullName) {
 		return nil
 	}
 	return s.dropPreview(ctx, p, env, "Removed: the pull request was "+map[bool]string{true: "merged", false: "closed"}[pr.Merged]+".", who)
@@ -782,7 +797,10 @@ func (s *Server) pullRequestHook(w http.ResponseWriter, r *http.Request, body []
 			continue
 		}
 		if act.close {
-			if e, ok := findEnv(p, previewEnvName(pr.Number)); !ok || e.Preview == nil || !strings.EqualFold(e.Preview.Repo, pr.Base.Repo.FullName) {
+			// One that is being opened may not be there yet: the close waits.
+			e, ok := findEnv(p, previewEnvName(pr.Number))
+			mine := ok && e.Preview != nil && strings.EqualFold(e.Preview.Repo, pr.Base.Repo.FullName)
+			if !mine && !s.previews.busy(p.ID, pr.Number) {
 				continue
 			}
 		} else {
@@ -1203,11 +1221,7 @@ func (s *Server) PreviewLoop(ctx context.Context) {
 
 func (s *Server) tendPreview(ctx context.Context, env store.Environment, boot time.Time) {
 	pv := env.Preview
-	key := env.ProjectID + "#" + strconv.Itoa(pv.Number)
-	s.previews.mu.Lock()
-	busy := s.previews.running[key]
-	s.previews.mu.Unlock()
-	if busy {
+	if s.previews.busy(env.ProjectID, pv.Number) {
 		return
 	}
 	p, err := s.st.Project(ctx, env.ProjectID)
@@ -1219,22 +1233,10 @@ func (s *Server) tendPreview(ctx context.Context, env store.Environment, boot ti
 		return
 	}
 	if t, err := time.Parse(time.RFC3339, pv.ExpiresAt); err == nil && time.Now().After(t) && pv.State != "removing" {
-		s.previews.mu.Lock()
-		s.previews.running[key] = true
-		s.previews.mu.Unlock()
-		go func() {
-			defer func() {
-				s.previews.mu.Lock()
-				delete(s.previews.running, key)
-				s.previews.mu.Unlock()
-			}()
-			c, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer cancel()
+		s.queuePreview(env.ProjectID, previewAction{pr: &github.PullRequest{Number: pv.Number}, run: func(ctx context.Context) error {
 			why := fmt.Sprintf("Removed after %d hours without a push.", cfg.TTLHours)
-			if err := s.dropPreview(c, p, env, why, "preview time limit"); err != nil {
-				s.log.Warn("expire preview", "err", err)
-			}
-		}()
+			return s.dropPreview(ctx, p, env, why, "preview time limit")
+		}})
 		return
 	}
 	if cfg.SleepMinutes <= 0 || pv.State != "ready" {
@@ -1272,6 +1274,11 @@ func (s *Server) sleepPreview(ctx context.Context, envID, who string) error {
 	}
 	mu := s.powerLock(env.ID)
 	mu.Lock()
+	// As it is once a wake that was under way has ended.
+	if env, err = s.st.Environment(ctx, envID); err != nil || env.Preview == nil {
+		mu.Unlock()
+		return err
+	}
 	env.Preview.State, env.Preview.Message = "sleeping", ""
 	s.savePreview(ctx, env.ID, env.Preview)
 	err = s.lifecycleAll(ctx, env.ID, "stop", who)
@@ -1296,8 +1303,8 @@ func (s *Server) wakePreview(envID, who string) {
 		defer cancel()
 		mu := s.powerLock(envID)
 		mu.Lock()
+		defer mu.Unlock() // the state is saved before a sleep begins
 		err := s.lifecycleAll(c, envID, "start", who)
-		mu.Unlock()
 		env, e2 := s.st.Environment(c, envID)
 		if e2 != nil || env.Preview == nil {
 			return

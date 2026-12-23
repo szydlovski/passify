@@ -104,3 +104,37 @@ func TestE2ECancelWhileStopping(t *testing.T) {
 	}
 	staysUp(t, live)
 }
+
+// A cron job that still runs goes with its service, and so does the volume it
+// uses.
+func TestE2EDeleteDuringJob(t *testing.T) {
+	b := openBench(t, t.TempDir(), "deljob")
+	image(t, "alpine:3")
+	s := b.create("web", &spec.Service{Kind: spec.KindApp, Image: "alpine:3", Init: true, Command: []string{"sleep", "1000"},
+		Volumes: []spec.Volume{{Name: "d", Target: "/d"}}, Health: &spec.Health{StableFor: 1}})
+	b.must(s.ID, b.deploying(s))
+	s = b.service(s.ID)
+	job, err := b.runner.Start(context.Background(), ops.Request{ServiceID: s.ID, Kind: "job:work", Lock: "job:" + s.ID + ":work"},
+		func(ctx context.Context, rep *ops.Reporter) error {
+			return b.e.RunJob(ctx, rep, s, s.Spec, spec.CronJob{Name: "work", Command: "sleep 100"})
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; docker(t, "ps", "-q", "--filter", "label="+LabelOneOff+"="+s.ID) == ""; i++ {
+		if i > 100 {
+			t.Fatal("the job never started")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error {
+		return b.e.Remove(ctx, rep, s, s.Spec, true, false)
+	})
+	b.runner.Wait()
+	if op, _ := b.e.st.Op(context.Background(), job.ID); op.State == "running" {
+		t.Error("the job still runs")
+	}
+	if left := docker(t, "volume", "ls", "-q", "--filter", "name="+volumeName(s.ID, "")); left != "" {
+		t.Errorf("volume %s is still there", left)
+	}
+}

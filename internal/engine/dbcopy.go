@@ -587,10 +587,7 @@ func copyMySQL(ctx context.Context, rep *ops.Reporter, from, to dbEnd) error {
 	}
 	if make.Len() > 0 {
 		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(make.String()), io.Discard, "exec "+mysqlClient); err != nil {
-			// The rest of a syntax error quotes the statement, with its
-			// password hash.
-			msg, _, _ := strings.Cut(err.Error(), " near ")
-			return fmt.Errorf("copy the accounts: %s", msg)
+			return fmt.Errorf("copy the accounts: %w", unquoted(err))
 		}
 		rep.Logf("copied %d account(s)", len(accounts)+len(roles))
 	}
@@ -626,13 +623,13 @@ exec "$bin" -uroot -h 127.0.0.1 --default-character-set=utf8mb4 --single-transac
 			env["PFY_HISTORY"] = "1"
 		}
 		if err := pipe(ctx, from, env, dump, to, mysqlEnv(to.d), "exec "+mysqlClient, io.Discard); err != nil {
-			return fmt.Errorf("copy the databases: %w", err)
+			return fmt.Errorf("copy the databases: %w", unquoted(err))
 		}
 		rep.Logf("copied %s", strings.Join(dbs, ", "))
 	}
 	if grants.Len()+defaults.Len() > 0 {
 		if err := to.exec(ctx, mysqlEnv(to.d), strings.NewReader(grants.String()+"FLUSH PRIVILEGES;\n"+defaults.String()), io.Discard, "exec "+mysqlClient); err != nil {
-			return fmt.Errorf("copy the accounts' rights: %w", err)
+			return fmt.Errorf("copy the accounts' rights: %w", unquoted(err))
 		}
 	}
 	// Last, and through the socket: one of them may be how Passify logs in.
@@ -846,4 +843,13 @@ func mysqlMissing(ctx context.Context, from, to dbEnd) error {
 		return fmt.Errorf("these accounts log in a way %s no longer supports; change them first (ALTER USER … IDENTIFIED WITH caching_sha2_password BY …): %s", to.d.Image(), strings.Join(bad, ", "))
 	}
 	return nil
+}
+
+// unquoted drops the rest of a MySQL syntax error, which quotes the
+// statement: it can hold a password hash or data.
+func unquoted(err error) error {
+	if msg, _, quotes := strings.Cut(err.Error(), " near "); quotes {
+		return errors.New(msg)
+	}
+	return err
 }

@@ -143,13 +143,21 @@ func Parse(b []byte) (*File, error) {
 				errs = append(errs, fmt.Errorf("services.%s: unknown field %q", name, k))
 			}
 		}
-		if raw, ok := m["domains"]; ok {
-			// A misspelled "access" would leave a domain open to everyone.
-			var ds []spec.Domain
-			if err := strictUnmarshal(raw, &ds); err != nil {
-				errs = append(errs, fmt.Errorf("services.%s: domains: %w", name, err))
+		// A misspelled setting must not be left out in silence: without its
+		// "access", say, a domain is open to everyone.
+		var wrong []error
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if !specKeys[k] {
 				continue
 			}
+			one, _ := json.Marshal(map[string]json.RawMessage{k: m[k]})
+			if err := strictUnmarshal(one, &spec.Service{}); err != nil {
+				wrong = append(wrong, fmt.Errorf("services.%s: %s: %w", name, k, err))
+			}
+		}
+		if len(wrong) > 0 {
+			errs = append(errs, wrong...)
+			continue
 		}
 		sp, _, err := Overlay(nil, f.Services[name], Source{Repo: "placeholder/repo", Branch: "main"}, nil)
 		if err != nil {
@@ -559,6 +567,10 @@ func Export(name string, svcs []Named, inputs map[string]string) (*File, []strin
 		}
 		if sp.Compose != nil {
 			sp.Compose.Project = ""
+			if sp.Compose.Host {
+				notes = append(notes, n.Name+": host access stays in Passify; allow it on the service in the panel")
+				sp.Compose.Host = false
+			}
 		}
 		for i := range sp.Ports {
 			// Server ports belong to this server; another picks its own.

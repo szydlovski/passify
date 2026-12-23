@@ -152,3 +152,23 @@ func TestGuessStack(t *testing.T) {
 		t.Fatal(q)
 	}
 }
+
+// What a changed server leaves behind is said by every command that plans or
+// applies a stack file.
+func TestStackWarnings(t *testing.T) {
+	f := newFakeAPI(t)
+	const warning = "db is a database: it starts empty on node2."
+	plan := `{"source":{},"inputs":[],"unmanaged":[],"changes":[{"service":"db","action":"update","fields":["server"],
+		"plan":{"summary":"1 change(s). The service will be redeployed.","warnings":["` + warning + `"]}}]}`
+	f.on("POST /projects/acme/environments/production/stack/plan", plan)
+	f.on("POST /projects/acme/environments/production/stack/apply", `{"plan":`+plan+`,"deploying":[]}`)
+	for _, sub := range []string{"plan", "apply"} {
+		_, errOut, err := cli("stack", sub, "--project", "acme", "--env", "production")
+		if err != nil {
+			t.Fatal(err, errOut)
+		}
+		if !strings.Contains(errOut, warning) {
+			t.Errorf("stack %s hides the warning:\n%s", sub, errOut)
+		}
+	}
+}
