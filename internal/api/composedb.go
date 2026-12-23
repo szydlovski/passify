@@ -243,7 +243,7 @@ func (s *Server) moveDatabasePolicy(ctx context.Context, stackID, name, dbID str
 		return err
 	}
 	if adopted || len(was.Volumes) > 0 {
-		if _, err := s.backups.SetPolicy(ctx, backup.Policy{ServiceID: dbID, Enabled: was.Enabled, Hour: was.Hour, Databases: have.Databases}); err != nil {
+		if _, err := s.backups.SetPolicy(ctx, backup.Policy{ServiceID: dbID, Enabled: was.Enabled, Hour: was.Hour, Databases: have.Databases, Targets: was.Targets}); err != nil {
 			return err
 		}
 	}
