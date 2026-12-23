@@ -89,7 +89,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       </>}>
       <label className="field">
         <span>Name</span>
-        <input className="input" autoFocus value={name} placeholder="pipeville-suite"
+        <input className="input" autoFocus value={name} placeholder="my-app"
           onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
           onKeyDown={(e) => e.key === "Enter" && submit()} />
         <small>It starts with a production environment. You can add more later.</small>

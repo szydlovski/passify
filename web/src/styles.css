@@ -959,6 +959,7 @@ img.brand-mark { object-fit: cover; }
 .update-hero-title { font-size: 18px; font-weight: 600; color: var(--text-strong); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .update-notes { border-top: 1px solid var(--line); padding-top: calc(12px * var(--d)); display: flex; flex-direction: column; gap: 8px; }
 .update-notes-body { font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
+.news { max-height: 60vh; overflow: auto; }
 .versions { display: flex; flex-direction: column; }
 .versions details { border-top: 1px solid var(--line); padding: calc(10px * var(--d)) 0; }
 .versions details:first-child { border-top: 0; padding-top: 0; }
@@ -1031,19 +1032,24 @@ body.read-only .ro-hide { display: none !important; }
   .btn.icon-only, .icon-btn, .menu-wrap .btn.icon-only { min-width: 42px; }
   .icon-btn { width: 42px; height: 42px; }
   .seg a, .seg button, .seg.sm a, .seg.sm button { height: 40px; min-width: 40px; justify-content: center; }
-  .tabs a { min-width: 40px; height: 44px; justify-content: center; }
+  .tabs a { flex: none; min-width: 40px; height: 44px; justify-content: center; }
   .section-item { height: 40px; }
-  .check { min-height: 40px; }
+  .check { min-height: 40px; max-width: 100%; white-space: normal; }
   summary, .dom-actions { min-height: 40px; align-content: center; }
   .search { height: 42px; }
   .search input { height: 100%; }
   .env-row .input { height: 42px !important; }
   .versions details { padding: 4px 0; }
+  .news { max-height: none; overflow: visible; }
   .swatch { width: 40px; height: 40px; }
   .swatches { gap: 8px; }
   .range { height: 40px; }
   .menu-pop button { min-height: 42px; }
   .tab { min-height: 44px; }
+  .terminal-head { flex-direction: column; align-items: stretch; }
+  .terminal-head .input { flex: 1 1 120px; width: auto !important; }
+  .card, .card-head > * { min-width: 0; }
+  .field { max-width: 100%; }
   /* Links and marks inside text keep their size; the area around them counts. */
   .link-btn, .linkish, .help-btn { position: relative; }
   .link-btn::after, .linkish::after { content: ""; position: absolute; inset: -11px -4px; }

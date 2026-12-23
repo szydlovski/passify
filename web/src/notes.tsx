@@ -47,7 +47,7 @@ export function WhatsNew() {
         <button type="button" className="btn primary ro-keep" onClick={close}>Got it</button>
       </>
     }>
-      <VersionNotes versions={v.versions} />
+      <div className="news"><VersionNotes versions={v.versions} /></div>
     </Dialog>
   );
 }
