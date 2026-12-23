@@ -217,16 +217,15 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	// Other servers reach the service at its own address in the mesh.
 	if x.meshActive(ctx) {
 		had := x.meshAddrs(ctx)[s.ID]
-		addr, err := x.ensureMeshAddr(ctx, s.ID, x.servicePorts(ctx, sp, image))
-		if err != nil {
-			return err
+		addr, aerr := x.ensureMeshAddr(ctx, s.ID, x.servicePorts(ctx, sp, image))
+		if aerr != nil {
+			return aerr
 		}
 		rep.Logf("mesh address %s", addr)
-		if had.Addr != "" && had.Addr != addr {
+		if had.Addr != addr {
 			defer func() {
-				if err != nil { // it still runs on the other server
-					_ = e.st.SetMeshAddr(context.WithoutCancel(ctx), had)
-					e.SyncMesh(context.WithoutCancel(ctx))
+				if err != nil {
+					x.addrBack(context.WithoutCancel(ctx), s.ID, had)
 				}
 			}()
 		}
@@ -283,15 +282,15 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if sp.Stateful() && old != "" {
 		rep.Step("Stop old container")
 		if err := x.stop(ctx, rep, old, sp.Grace()); err != nil {
-			return x.recover(ctx, rep, sp, old, "", err)
+			return x.recover(ctx, rep, s, sp, old, "", err)
 		}
 	}
 
 	// 3. New container.
 	rep.Step("Start new container")
-	name, err := x.createContainer(ctx, s, sp, rev, image)
+	name, err := x.createContainer(ctx, rep, s, sp, rev, image)
 	if err != nil {
-		return x.recover(ctx, rep, sp, old, "", err)
+		return x.recover(ctx, rep, s, sp, old, name, err)
 	}
 	rep.Logf("container %s", name)
 
@@ -299,7 +298,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	rep.Step("Health check")
 	if err := x.waitHealthy(ctx, rep, name, sp); err != nil {
 		x.tailLogs(ctx, rep, name, 40)
-		return x.recover(ctx, rep, sp, old, name, err)
+		return x.recover(ctx, rep, s, sp, old, name, err)
 	}
 
 	// Extra databases and their owners.
@@ -307,7 +306,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		rep.Step("Create databases")
 		if err := x.ensureDatabases(ctx, rep, name, sp.Database); err != nil {
 			x.tailLogs(ctx, rep, name, 20)
-			return x.recover(ctx, rep, sp, old, name, err)
+			return x.recover(ctx, rep, s, sp, old, name, err)
 		}
 	}
 
@@ -315,7 +314,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		rep.Step("Set up bucket")
 		if err := x.setupBucket(ctx, rep, s, name, sp); err != nil {
 			x.tailLogs(ctx, rep, name, 20)
-			return x.recover(ctx, rep, sp, old, name, err)
+			return x.recover(ctx, rep, s, sp, old, name, err)
 		}
 	}
 
@@ -326,7 +325,7 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if err := e.st.MarkDeployed(ctx, s.ID, rev, image); err != nil {
 		e.setPlaced(s.ID, prevServer)
 		e.setLive(s.ID, prevLive)
-		return x.recover(ctx, rep, sp, old, name, err)
+		return x.recover(ctx, rep, s, sp, old, name, err)
 	}
 	if prevServer != x.server {
 		e.backOnKept(ctx, s.ID, x.server)
@@ -362,23 +361,32 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if err := x.removeOthers(ctx, rep, s.ID, name, sp.Grace()); err != nil {
 		// The new one serves already; the next deploy tries again.
 		rep.Logf("warning: an old container is still there: %v", err)
+		x.settleLater(context.WithoutCancel(ctx), rep, s, sp)
 	}
 	e.pruneFiles(s.ID, rev)
 	return nil
 }
 
 // recover undoes a failed deploy: removes the new container and, for a
-// stateful service, starts the old one again.
-func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Service, old, failed string, cause error) error {
+// stateful service, starts the old one again. What the server didn't answer
+// for is written down, and put right when it does.
+func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, old, failed string, cause error) error {
 	bg := context.WithoutCancel(ctx)
+	unsure := false
 	if failed != "" {
-		_, _ = e.docker.ContainerRemove(bg, failed, client.ContainerRemoveOptions{Force: true})
+		if _, err := e.docker.ContainerRemove(bg, failed, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+			rep.Logf("could not remove the new container %s: %v", failed, err)
+			unsure = true
+		}
 	}
-	if old != "" && ctx.Value(otherDataKey{}) == nil { // else the upgrade puts it back
-
+	if ctx.Value(otherDataKey{}) != nil {
+		return cause // the upgrade or the move puts it right
+	}
+	if old != "" {
 		if sp.Stateful() {
-			if err := e.startSettled(bg, old, sp.Grace()); err != nil {
+			if err := e.startOnly(bg, rep, s.ID, old, sp.Grace()); err != nil {
 				rep.Logf("could not restart the previous container %s: %v", old, err)
+				unsure = true
 			} else {
 				rep.Logf("previous container %s is running again", old)
 			}
@@ -386,10 +394,13 @@ func (e *Engine) recover(ctx context.Context, rep *ops.Reporter, sp *spec.Servic
 			rep.Logf("previous container %s kept serving traffic", old)
 		}
 	}
+	if unsure {
+		e.settleLater(bg, rep, s, sp)
+	}
 	return cause
 }
 
-func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.Service, rev int, image string) (string, error) {
+func (e *Engine) createContainer(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int, image string) (string, error) {
 	cfg, hc, err := e.containerConfig(s, sp, rev, image)
 	if err != nil {
 		return "", err
@@ -409,6 +420,8 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 	for _, n := range sp.Networks {
 		nets[n] = &network.EndpointSettings{Aliases: append([]string{}, sp.Aliases...)}
 	}
+	// From here on the container may exist, also when Docker's answer doesn't
+	// arrive: the caller removes it by its name.
 	res, err := e.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:             name,
 		Config:           cfg,
@@ -416,17 +429,20 @@ func (e *Engine) createContainer(ctx context.Context, s store.Service, sp *spec.
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: nets},
 	})
 	if err != nil {
-		return "", fmt.Errorf("create container: %w", err)
+		return name, fmt.Errorf("create container: %w", err)
 	}
 	if e.Remote() {
 		if err := e.copyFiles(ctx, res.ID, sp); err != nil {
-			_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
-			return "", err
+			return name, err
+		}
+	}
+	if sp.Stateful() {
+		if err := e.onlyOne(ctx, rep, s.ID, name, sp.Grace()); err != nil {
+			return name, err
 		}
 	}
 	if _, err := e.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
-		_, _ = e.docker.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
-		return "", fmt.Errorf("start container: %w", err)
+		return name, fmt.Errorf("start container: %w", err)
 	}
 	return name, nil
 }
@@ -800,6 +816,9 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 		err = e.settleStop(ctx, live, sp.Grace())
 	}
 	if err == nil {
+		err = e.onlyOne(ctx, rep, s.ID, live, sp.Grace())
+	}
+	if err == nil {
 		_, err = e.docker.ContainerStart(ctx, live, client.ContainerStartOptions{})
 	}
 	dockerChanged()
@@ -842,6 +861,9 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 		return err
 	}
 	rep.Step("Restart container")
+	if err := e.onlyOne(ctx, rep, s.ID, live, sp.Grace()); err != nil {
+		return err
+	}
 	t := 30
 	if _, err := e.docker.ContainerRestart(ctx, live, client.ContainerRestartOptions{Timeout: &t}); err != nil {
 		return err

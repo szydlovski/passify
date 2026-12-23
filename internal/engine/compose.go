@@ -122,7 +122,7 @@ func (e *Engine) syncComposeSource(ctx context.Context, rep *ops.Reporter, s sto
 	return nil
 }
 
-func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) (err error) {
 	if s.DeployedRevision > 0 {
 		// Under another project name this would be a second stack, and the
 		// running one would be left behind.
@@ -223,6 +223,16 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		w.Flush()
 		return err
 	}
+	tried := s.DeployedRevision == 0 && e.Placement(s.ID) != target && e.triedOn(ctx, s.ID, e.Placement(s.ID))
+	if e.Placement(s.ID) != target && ctx.Value(otherDataKey{}) == nil { // else the move puts it right
+		had := e.meshAddrs(ctx)[s.ID]
+		defer func() {
+			if err != nil {
+				x.dropTried(ctx, rep, s, sp)
+				x.addrBack(context.WithoutCancel(ctx), s.ID, had)
+			}
+		}()
+	}
 	up := []string{"compose", "-p", proj, "-f", file, "-f", override, "up", "-d", "--build", "--pull", "missing"}
 	if e.Converting(ctx, s.ID) == nil {
 		up = append(up, "--remove-orphans")
@@ -273,7 +283,7 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		rep.Logf("warning: proxy update failed: %v", err)
 	}
 	if prev != target {
-		if s.DeployedRevision > 0 {
+		if s.DeployedRevision > 0 || tried {
 			e.retireStack(ctx, rep, s, prev, file, dir)
 		}
 		if target == "" && !e.meshActive(ctx) {
@@ -294,6 +304,16 @@ func (e *Engine) composeImages(ctx context.Context, dir, file, proj string, env 
 		return nil
 	}
 	return strings.Fields(out)
+}
+
+// triedOn: a first deploy that failed left containers on a server.
+func (e *Engine) triedOn(ctx context.Context, serviceID, serverID string) bool {
+	x, err := e.on(ctx, serverID)
+	if err != nil {
+		return false
+	}
+	cs, err := x.containers(ctx, serviceID)
+	return err == nil && len(cs) > 0
 }
 
 // retireStack takes a stack down on the server it moved away from. Its

@@ -161,6 +161,14 @@ func TestServersLifecycle(t *testing.T) {
 	f.want(200, "PATCH", "/api/v1/servers/"+id, map[string]any{"name": "node2"}, &ren)
 	f.want(201, "POST", "/api/v1/servers", map[string]any{"name": "node3"}, nil)
 	f.want(409, "PATCH", "/api/v1/servers/"+id, map[string]any{"name": "node3"}, nil)
+	// Not while a service is on its way there with its data.
+	if err := f.st.SetSetting(t.Context(), "engine.moves", []byte(`{"svc_x":{"serviceId":"svc_x","to":"`+id+`"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.want(409, "PATCH", "/api/v1/servers/"+id, map[string]any{"name": "edge"}, nil)
+	if err := f.st.SetSetting(t.Context(), "engine.moves", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
 	f.want(200, "PATCH", "/api/v1/servers/"+id, map[string]any{"name": "edge"}, &ren)
 	if ren["name"] != "edge" {
 		t.Errorf("rename %v", ren)
