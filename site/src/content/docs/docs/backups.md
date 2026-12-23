@@ -45,7 +45,7 @@ New to it? [Try your NAS](/docs/try-your-nas/) takes ten minutes.
   newest good one always stay.
 - When a service goes back from its own places to the usual ones, or isn't
   backed up any more, the copies it already has keep the rule they were made
-  under.
+  under. The three newest stay until you delete them there yourself.
 
 ## When a place is down
 

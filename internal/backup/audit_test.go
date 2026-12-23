@@ -573,3 +573,60 @@ func TestOnlyLocationBack(t *testing.T) {
 		}
 	}
 }
+
+// Where no backup goes any more, copies still leave when they are due, and
+// the newest stay. A paused backup's location is left alone.
+func TestUnusedLocationIsPruned(t *testing.T) {
+	for how, want := range map[string]int{"paused": 6, "own places, policy removed": 3, "own places, service deleted": 3, "usual places, policy removed": 3} {
+		t.Run(how, func(t *testing.T) {
+			w := twoTargets(t, true)
+			ctx := context.Background()
+			p := Policy{ServiceID: w.app, Enabled: true, Volumes: []string{"uploads"}}
+			cloud := []Target{{Storage: w.cloudID, KeepDays: 7}}
+			usual := []Target{{Storage: w.nasID, KeepDays: 7}}
+			if strings.HasPrefix(how, "usual") {
+				usual = cloud
+				if _, err := w.m.SetPolicy(ctx, Policy{ServiceID: w.db}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				p.Targets = cloud
+			}
+			if _, err := w.m.SetAppDestination(ctx, Destination{Local: true, KeepLocal: 2, Targets: usual}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.m.SetPolicy(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := w.m.RunNow(ctx, Apps, "test", []string{w.app})
+			it := r.Items[0]
+			for d := 60; d < 65; d++ {
+				at := time.Now().UTC().AddDate(0, 0, -d)
+				id := at.Format(runIDFormat)
+				w.cloud.files["apps/"+id+"/"+it.Name] = w.cloud.files["apps/"+r.ID+"/"+it.Name]
+				w.m.saveRun(ctx, Run{ID: id, Kind: Apps, State: "succeeded", StartedAt: at, Items: []Item{it}})
+			}
+			nas := len(w.nas.names())
+			var err error
+			switch {
+			case how == "paused":
+				p.Enabled = false
+				_, err = w.m.SetPolicy(ctx, p)
+			case strings.HasSuffix(how, "deleted"):
+				err = w.st.DeleteService(ctx, w.app)
+			default:
+				_, err = w.m.SetPolicy(ctx, Policy{ServiceID: w.app})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.m.pruneUnused(ctx)
+			if n := w.cloud.names(); len(n) != want || !slices.Contains(n, "apps/"+r.ID+"/"+it.Name) {
+				t.Errorf("%d copies are left, want %d: %v", len(n), want, n)
+			}
+			if n := len(w.nas.names()); n != nas {
+				t.Errorf("another location: %d copies, %d before", n, nas)
+			}
+		})
+	}
+}
