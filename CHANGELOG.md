@@ -30,6 +30,7 @@ Nothing to do after the update: settings, services and history are taken over. T
 - **Faster rebuilds.** Changing a variable no longer installs an app's packages again. If the packages need a new variable, choose Rebuild from scratch.
 - **Better on a phone.** Solid bars, bigger buttons, dialogs that stay above the keyboard.
 - Idle databases use less CPU, from their next deploy.
+- Apps without a Dockerfile also build on servers whose Docker was first installed before version 29.
 - A failed deploy whose old version still runs is shown calmly, with the container's last lines.
 - Services on a server that can't be reached can be deleted.
 - A stack whose migration finished well shows Running.

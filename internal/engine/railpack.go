@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/moby/moby/client"
+
 	"passify/internal/ops"
 	"passify/internal/spec"
 )
@@ -173,14 +175,22 @@ func (e *Engine) railpackBuild(ctx context.Context, rep *ops.Reporter, appDir, w
 	if err != nil {
 		return err
 	}
-	if next, secrets, ok := steadyPlan(raw, env); ok {
+	own := raw
+	if next, secrets, ok := steadyPlan(own, env); ok {
+		own, env = next, secrets
+	}
+	if !e.canMerge(ctx) {
+		if next, ok := unmergedPlan(own); ok {
+			own = next
+		}
+	}
+	if !bytes.Equal(own, raw) {
 		// Beside Railpack's own, which belongs to its container's root: a
 		// Passify that doesn't run as root can read that, not change it.
 		plan = filepath.Join(work, "steady.json")
-		if err := os.WriteFile(plan, next, 0o600); err != nil {
+		if err := os.WriteFile(plan, own, 0o600); err != nil {
 			return err
 		}
-		env = secrets
 	}
 	args := []string{"build", "--progress", "plain",
 		"--build-arg", "BUILDKIT_SYNTAX=" + RailpackImage,
@@ -297,6 +307,70 @@ func steadyPlan(raw []byte, env map[string]string) (plan []byte, secrets map[str
 	p["secrets"] = sortedKeys(secrets)
 	plan, err := json.Marshal(p)
 	return plan, secrets, err == nil
+}
+
+// canMerge reports whether this Docker's builds can merge layers: only with
+// the containerd image store. A Docker that was installed before version 29
+// and updated since still has the older one.
+func (e *Engine) canMerge(ctx context.Context) bool {
+	res, err := e.docker.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return true
+	}
+	return mergesLayers(res.Info.DriverStatus)
+}
+
+func mergesLayers(status [][2]string) bool {
+	for _, s := range status {
+		if s[0] == "driver-type" && strings.HasPrefix(s[1], "io.containerd.snapshotter") {
+			return true
+		}
+	}
+	return false
+}
+
+// noFiles matches nothing in any image.
+const noFiles = "/.passify-no-such-file-*"
+
+// unmergedPlan makes Railpack copy files from step to step instead of merging
+// layers. It has no setting for that, but it copies when two inputs overlap:
+// each list of inputs gets two that are the same and bring no files.
+func unmergedPlan(raw []byte) ([]byte, bool) {
+	var p map[string]any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if d.Decode(&p) != nil {
+		return nil, false
+	}
+	overlap := func(of map[string]any) {
+		inputs, _ := of["inputs"].([]any)
+		if len(inputs) == 0 {
+			return
+		}
+		last, _ := inputs[len(inputs)-1].(map[string]any)
+		none := map[string]any{"include": []any{noFiles}}
+		for _, k := range []string{"step", "image"} {
+			if v, ok := last[k]; ok {
+				none[k] = v
+			}
+		}
+		if len(none) == 1 {
+			return // the app's own files, which Railpack never merges
+		}
+		of["inputs"] = append(inputs, none, none)
+	}
+	steps, _ := p["steps"].([]any)
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		if inputs, _ := step["inputs"].([]any); len(inputs) > 1 {
+			overlap(step)
+		}
+	}
+	if deploy, ok := p["deploy"].(map[string]any); ok {
+		overlap(deploy) // on top of its base
+	}
+	plan, err := json.Marshal(p)
+	return plan, err == nil
 }
 
 // runStdin runs a command with input on stdin, output to w.

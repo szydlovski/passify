@@ -23,3 +23,12 @@
 - Railpack's own base images can't be downloaded where this was built. The test
   `TestE2ERailpackRebuilds` passed with its real build frontend on stand-in base
   images, for a Node app. It still has to run once where ghcr.io is reachable.
+
+## Docker with the older image store
+
+Railpack merges layers, and a Docker installed before version 29 and updated
+since refuses that ("requested experimental feature mergeop has been
+disabled"). Passify asks Docker which image store it has and, for the older
+one, changes the plan so that Railpack copies the files instead. Checked with
+Railpack 0.46.1's build frontend on a Docker 29 with the older store: the
+untouched plan fails, the changed one builds and runs.
