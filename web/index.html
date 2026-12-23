@@ -18,7 +18,8 @@
       html { background: var(--boot-bg, #0d0e10); }
       body { margin: 0; }
       .boot { height: 100vh; display: grid; place-items: center; }
-      .boot .spinner { box-sizing: border-box; width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(128, 128, 128, .35); border-top-color: rgb(128, 128, 128); animation: spin .8s linear infinite; }
+      .boot .spinner { box-sizing: border-box; width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(128, 128, 128, .35); border-top-color: rgb(128, 128, 128); opacity: 0; animation: spin .8s linear infinite, boot-in .2s .25s forwards; }
+      @keyframes boot-in { to { opacity: 1; } }
       @keyframes spin { to { transform: rotate(360deg); } }
     </style>
   </head>

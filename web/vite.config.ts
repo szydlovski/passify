@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react";
 
 // A stylesheet in the head holds back everything, so on a slow connection the
 // page stays blank until it is there. At the end of the body it only holds
-// back what follows: the loading screen shows at once, and the panel's script
-// still waits for the styles.
+// back what follows: the loading screen shows at once, and main.tsx waits for
+// the styles before it draws the panel.
 const stylesLast: Plugin = {
   name: "styles-last",
   apply: "build",

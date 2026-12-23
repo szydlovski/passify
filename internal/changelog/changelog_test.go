@@ -74,3 +74,10 @@ func TestChangelogFile(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLeavesOutDrafts(t *testing.T) {
+	got := Parse("## 1.6.5 (2026-12-24)\n\n- fix\n\n## 2.0.0 (draft)\n\n- secret\n\n## 1.6.4 (2026-12-18)\n\n- old\n")
+	if len(got) != 2 || got[0].Notes != "- fix" || got[1].Notes != "- old" {
+		t.Errorf("%+v", got)
+	}
+}
