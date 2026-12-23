@@ -10,22 +10,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"passify/internal/routetest"
 )
 
 // TestEveryRouteNeedsSignIn reads the routes Handler registers with h(…)
-// (the authenticated ones) straight from api.go, so a new route is covered
+// (the signed-in ones) straight from the source, so a new route is covered
 // the day it is added, and checks that each refuses a caller with no
 // credentials, a wrong token, a revoked-looking app token, or a session
 // cookie sent from another site.
 func TestEveryRouteNeedsSignIn(t *testing.T) {
-	src, err := os.ReadFile("api.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := regexp.MustCompile(`(?m)^\s*h\("([A-Z]+) ([^"]+)"`).FindAllStringSubmatch(string(src), -1)
-	if len(routes) < 140 {
-		t.Fatalf("found only %d authenticated routes in api.go; did the registration style change?", len(routes))
-	}
+	routes := routetest.SignedIn(t, ".", 159)
 	st := testStore(t)
 	s := New(st, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), "tok_123", "").With(Options{})
 	h := s.Handler()
@@ -35,7 +30,7 @@ func TestEveryRouteNeedsSignIn(t *testing.T) {
 	cookie := sessionOf(t, login)
 
 	for _, m := range routes {
-		method, path := m[1], param.ReplaceAllString(m[2], "x")
+		method, path := m.Method, param.ReplaceAllString(m.Path, "x")
 		for _, c := range []struct {
 			name string
 			set  func(*http.Request)
@@ -54,7 +49,7 @@ func TestEveryRouteNeedsSignIn(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("%s %s with %s: %d, want 401", method, m[2], c.name, rec.Code)
+				t.Errorf("%s %s with %s: %d, want 401", method, m.Path, c.name, rec.Code)
 			}
 		}
 	}
@@ -131,5 +126,39 @@ func TestWebhookDeliveryReplay(t *testing.T) {
 	}
 	if d.seenBefore("abc", now.Add(deliveryWindow+2*time.Minute)) {
 		t.Fatal("a delivery long after is new again")
+	}
+}
+
+// TestPublicRoutesAreListed: a route registered without h(…) answers anyone,
+// so each one is named here on purpose.
+func TestPublicRoutesAreListed(t *testing.T) {
+	public := map[string]bool{
+		"GET /api/v1/health": true, "GET /api/v1/appearance": true, "GET /brand/{file}": true,
+		"GET /manifest.json": true, "/": true, "GET /install.sh": true, // the panel's files and the installer
+		"GET /api/v1/auth/session": true, "POST /api/v1/auth/login": true, "POST /api/v1/auth/logout": true,
+		"GET /api/v1/auth/oidc/start": true, "GET /api/v1/auth/oidc/callback": true, "GET /api/v1/previews/signin": true,
+		"GET /.well-known/oauth-protected-resource": true, "GET /.well-known/oauth-protected-resource/mcp": true,
+		"GET /.well-known/oauth-authorization-server": true, "POST /oauth/register": true, "POST /oauth/token": true, "POST /oauth/revoke": true,
+		`"OPTIONS " + p`: true,
+		// These check a credential of their own.
+		"POST /api/v1/hooks/github": true, "POST /api/v1/agent/report": true, "GET /api/v1/agent/binary": true,
+		"PUT /api/v1/uploads/{token}": true, "POST /api/v1/uploads/{token}": true, "mcpPath": true,
+		// The helpers h and open themselves.
+		"pattern": true,
+	}
+	found := map[string]bool{}
+	for _, r := range routetest.All(t, ".") {
+		if r.SignedIn {
+			continue
+		}
+		found[r.Pattern] = true
+		if !public[r.Pattern] {
+			t.Errorf("%s: %s answers callers who are not signed in; register it with h(…)", r.Pos, r.Pattern)
+		}
+	}
+	for p := range public {
+		if !found[p] {
+			t.Errorf("%s is listed as public but no longer registered", p)
+		}
 	}
 }

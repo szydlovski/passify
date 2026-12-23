@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"passify/internal/routetest"
 	"passify/internal/store"
 )
 
@@ -30,15 +30,11 @@ func newViewerToken(t *testing.T, s *Server, h http.Handler) string {
 	return out.Token
 }
 
-// TestReadOnlyRefusesEveryWrite reads every authenticated route from
-// api.go and checks a read-only token and a read-only session can't make
+// TestReadOnlyRefusesEveryWrite reads every signed-in route from
+// the source and checks a read-only token and a read-only session can't make
 // any change, whatever the route.
 func TestReadOnlyRefusesEveryWrite(t *testing.T) {
-	src, err := os.ReadFile("api.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := regexp.MustCompile(`(?m)^\s*h\("([A-Z]+) ([^"]+)"`).FindAllStringSubmatch(string(src), -1)
+	routes := routetest.SignedIn(t, ".", 159)
 	st := testStore(t)
 	s := New(st, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), "tok_123", "").With(Options{})
 	h := s.Handler()
@@ -47,17 +43,17 @@ func TestReadOnlyRefusesEveryWrite(t *testing.T) {
 	param := regexp.MustCompile(`\{[^}]+\}`)
 	writes := 0
 	for _, m := range routes {
-		pattern := m[1] + " " + m[2]
-		if m[1] == "GET" && !viewerReadDenied[pattern] || viewerWrites[pattern] {
+		pattern := m.Pattern
+		if m.Method == "GET" && !viewerReadDenied[pattern] || viewerWrites[pattern] {
 			continue
 		}
 		writes++
-		path := param.ReplaceAllString(m[2], "x")
+		path := param.ReplaceAllString(m.Path, "x")
 		for name, set := range map[string]func(*http.Request){
 			"token":   func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok) },
 			"session": func(r *http.Request) { r.AddCookie(cookie) },
 		} {
-			req := httptest.NewRequest(m[1], path, strings.NewReader("{}"))
+			req := httptest.NewRequest(m.Method, path, strings.NewReader("{}"))
 			set(req)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)

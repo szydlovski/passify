@@ -1,0 +1,30 @@
+package catalog
+
+// edgeRoutes: domains, DNS, certificates, published ports and traffic.
+var edgeRoutes = []Route{
+	{"traffic.settings.get", "GET", "/api/v1/system/traffic", "Whether traffic analytics are collected (on by default).", false},
+	{"traffic.settings.set", "PUT", "/api/v1/system/traffic", `Turn traffic analytics on or off. Body {"enabled"}. Off: the proxy stops logging requests (previews still log for idle detection) and nothing new is counted; history stays until it ages out.`, false},
+	{"system.ports.get", "GET", "/api/v1/system/ports", "Published TCP ports: settings (IPv4 port ranges Passify picks from, with the NAT's external numbers), the server's addresses, and every published port with its service, IPv4/IPv6 ports, external port and whether it is listening.", false},
+	{"system.ports.set", "PUT", "/api/v1/system/ports", `Set the IPv4 port ranges published ports come from. Body {"ipv4":[{"from":20000,"to":20019,"external"?:40000}]}; [] = any free port. For a NAT server, list the ports the provider forwards; IPv6 ports are free to choose.`, false},
+	{"proxy.routes", "GET", "/api/v1/routes", "Every proxy route Caddy serves.", false},
+	{"proxy.certificates", "GET", "/api/v1/certificates", "TLS certificates by host: the ones the proxy got itself, and the ones Passify got through DNS (dns: true; state issuing or error says how the last attempt went).", false},
+	{"proxy.certificates.issue", "POST", "/api/v1/certificates", `Get a host's certificate through its connected DNS zone, before the host's DNS points here, so a domain that moves to this server has HTTPS from the first second. Body {"host":"shop.example.com"}. Runs in the background (about a minute): proxy.certificates shows the outcome. Renewed 30 days before it expires while a service routes the host.`, false},
+	{"proxy.certificates.remove", "DELETE", "/api/v1/certificates/{host}", "Forget a certificate Passify got through DNS; the proxy gets its own again while the host is routed.", true},
+	{"platform.get", "GET", "/api/v1/system/platform-domain", "The platform domain: every routed service also answers at <service>-<environment>-<project>.<domain> (custom hosts too, keeping their paths), through one wildcard DNS record and a wildcard certificate Passify gets itself. Returns the domain, the certificate and DNS state, and the generated hosts.", false},
+	{"platform.set", "PUT", "/api/v1/system/platform-domain", `Set the platform domain. Body {"domain":"apps.example.com"}; "" removes it. A connected DNS zone (Cloudflare) for it lets Passify write *.<domain> and get the wildcard certificate: a proxied CNAME to the Cloudflare Tunnel when the tunnel serves that zone (Cloudflare's free certificate covers only one level, so use the zone itself, e.g. example.com, or buy an Advanced Certificate), else DNS-only records at this server. Custom domains under it keep their own records. A static site with no domains answers at its generated host.`, false},
+	{"platform.certificate.renew", "POST", "/api/v1/system/platform-domain/certificate", "Get a new wildcard certificate for the platform domain now (it renews on its own 30 days before expiry).", false},
+	{"system.panel_domain.set", "PUT", "/api/v1/system/panel-domain", `Give the panel its own domain, routed by the proxy (and the tunnel). Body {"host"}; "" removes it.`, false},
+	{"dns.get", "GET", "/api/v1/dns", "DNS overview: provider connections, the public address records point at, and per-host status.", false},
+	{"dns.connections.add", "POST", "/api/v1/dns/connections", `Connect a DNS provider. Body {"provider":"cloudflare","name","token"}.`, false},
+	{"dns.connections.remove", "DELETE", "/api/v1/dns/connections/{id}", "Disconnect a DNS provider. Passify stops managing its records.", true},
+	{"dns.address.set", "PUT", "/api/v1/dns/address", `Set the public IPs records point at. Body {"ipv4","ipv6"}.`, false},
+	{"dns.address.detect", "POST", "/api/v1/dns/address/detect", "Detect this server's public IPs.", false},
+	{"dns.sync", "POST", "/api/v1/dns/sync", "Apply DNS records for every domain now.", false},
+	{"dns.takeover", "POST", "/api/v1/dns/takeover", `DESTRUCTIVE: overwrite an existing DNS record Passify did not create so it points here. Body {"host"}.`, true},
+	{"tunnel.get", "GET", "/api/v1/dns/tunnel", "Cloudflare Tunnel state: status, edge connections, hosts served through it.", false},
+	{"tunnel.create", "POST", "/api/v1/dns/tunnel", `Create a Cloudflare Tunnel for a DNS connection and start cloudflared; that account's domains move to it. Body {"connectionId","name"?}.`, false},
+	{"tunnel.restart_agent", "POST", "/api/v1/dns/tunnel/agent", "Make sure the cloudflared container is running with the current tunnel token.", false},
+	{"tunnel.delete", "DELETE", "/api/v1/dns/tunnel", "Stop cloudflared and delete the tunnel; domains go back to A records (needs the public IP set).", true},
+	{"dns.records.list", "GET", "/api/v1/dns/zones/{zone}/records", "Every DNS record in a connected zone, marking the ones Passify made.", false},
+	{"dns.records.delete", "DELETE", "/api/v1/dns/zones/{zone}/records/{id}", "DESTRUCTIVE: delete one DNS record from a connected zone, even one Passify didn't make.", true},
+}

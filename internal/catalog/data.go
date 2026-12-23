@@ -1,0 +1,19 @@
+package catalog
+
+// dataRoutes: databases, volumes, servers and image registries.
+var dataRoutes = []Route{
+	{"registries.list", "GET", "/api/v1/registries", "Saved logins for private image registries: host and user name, never the password.", false},
+	{"registries.set", "PUT", "/api/v1/registries/{host}", `Save the login for a private registry (ghcr.io, docker.io, registry.example.com:5000), after trying it. Body {"username","password"}; password may be a token. Used for every pull: images, base images of builds, compose stacks.`, false},
+	{"registries.remove", "DELETE", "/api/v1/registries/{host}", "Forget a registry login; private images there can't be pulled any more.", true},
+	{"services.volumes", "GET", "/api/v1/services/{id}/volumes", "A service's Docker volumes.", false},
+	{"servers.list", "GET", "/api/v1/servers", "Machines Passify knows: the local server (id local), then remote servers that run as agents (remote, status online|offline|waiting, lastSeen), each with services (how many specs name it) and mesh (WireGuard: address, endpoint4/endpoint6, handshake seconds, joined, error). A service runs on a remote server when its spec.server names it.", false},
+	{"servers.add", "POST", "/api/v1/servers", `Add a remote server. Body {"name"}. Returns a one-time agent token, the command to run there (passifyd agent -server … -token …) and an install one-liner. The agent reports metrics every 15 s and joins the WireGuard mesh; then services can run there (spec.server).`, false},
+	{"servers.remove", "DELETE", "/api/v1/servers/{id}", "Remove a remote server, its metrics and its place in the mesh; its agent token stops working. Refused while service specs name it.", true},
+	{"servers.rename", "PATCH", "/api/v1/servers/{id}", `Rename a server. Body {"name"}. A remote server's name is what spec.server says: every revision of every service placed there follows the new name, so nothing moves or redeploys. Returns services (how many) and, when a stack file (passify.json) still names the old one, a warning to edit it. id local renames how the main server is shown (any text; "" goes back to its host name).`, false},
+	{"servers.mesh", "PUT", "/api/v1/servers/{id}/mesh", `How other servers reach this one over WireGuard (id local for the main server). Body {"listenPort": UDP port (default 51820), "endpoint4": "host:port" over IPv4 (NAT: the forwarded port), "endpoint6": "[addr]:port", "noIPv6": bool}. Empty endpoints are detected.`, true},
+	{"servers.metrics", "GET", "/api/v1/servers/{id}/metrics", "A server's history (local or a remote server id): CPU %, load, memory, disks, disk and network throughput, and CPU and memory per service. Query: range=1h|6h|24h|7d|30d; up to 360 averaged points, plus the latest sample.", false},
+	{"system.shared_postgres", "GET", "/api/v1/system/shared-postgres", "The shared Postgres server that shared databases live on: whether it runs, its version, how many databases it holds and their size, and which services use it.", false},
+	{"system.prune", "POST", "/api/v1/system/prune", "Remove old built images (keeps the running one and 2 newest per service), dangling images and build cache older than a week. Returns what was removed.", true},
+	{"services.databases", "GET", "/api/v1/services/{id}/databases", "Databases found in a compose stack (official postgres, mysql, mariadb or mongo images): engine, version, their databases, and whether each is adopted for logical backups.", false},
+	{"services.databases.adopt", "PUT", "/api/v1/services/{id}/databases/{name}", `Adopt a compose stack's database service (name = its compose service) for logical backups, or release it. Body {"adopted":true|false}. Adopting adds its databases to the service's daily backup policy as "<name>/<db>" instead of its data volume; the stack itself is not changed.`, false},
+}

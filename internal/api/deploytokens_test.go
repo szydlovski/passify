@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"passify/internal/routetest"
 	"passify/internal/spec"
 	"passify/internal/store"
 )
@@ -54,21 +54,17 @@ func TestDeployTokenOnlyDeploys(t *testing.T) {
 		t.Fatalf("list: %s", rec.Body)
 	}
 
-	src, err := os.ReadFile("api.go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	param, checked := regexp.MustCompile(`\{[^}]+\}`), 0
-	for _, m := range regexp.MustCompile(`(?m)^\s*h\("([A-Z]+) ([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
+	for _, r := range routetest.SignedIn(t, ".", 159) {
 		// Every route, about a service the token doesn't have; then, for
 		// those it may not use at all, about the one it has.
 		for _, id := range []string{other.ID, mine.ID} {
-			if id == mine.ID && deployTokenRoutes[m[1]+" "+m[2]] != "" {
+			if id == mine.ID && deployTokenRoutes[r.Pattern] != "" {
 				continue
 			}
 			checked++
-			if rec := do(m[1], param.ReplaceAllString(m[2], id), made.Token, "{}"); rec.Code != 403 {
-				t.Errorf("%s %s with a deploy token: %d, want 403", m[1], m[2], rec.Code)
+			if rec := do(r.Method, param.ReplaceAllString(r.Path, id), made.Token, "{}"); rec.Code != 403 {
+				t.Errorf("%s %s with a deploy token: %d, want 403", r.Method, r.Path, rec.Code)
 			}
 		}
 	}

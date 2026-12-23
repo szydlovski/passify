@@ -1,9 +1,11 @@
 package catalog
 
 import (
-	"os"
 	"regexp"
+	"strings"
 	"testing"
+
+	"passify/internal/routetest"
 )
 
 func TestSearch(t *testing.T) {
@@ -29,11 +31,6 @@ func TestOperationNames(t *testing.T) {
 
 // TestRoutesMatchAPI keeps the search catalog in step with internal/api.
 func TestRoutesMatchAPI(t *testing.T) {
-	src, err := os.ReadFile("../api/api.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	re := regexp.MustCompile(`(?:h|m\.Handle|m\.HandleFunc)\("((?:GET|POST|PUT|DELETE|PATCH) /api/v1/[^"]*)"`)
 	skip := map[string]bool{ // not for agents: webhooks and cookie sign-in
 		"POST /api/v1/hooks/github": true, "POST /api/v1/auth/login": true, "POST /api/v1/auth/logout": true,
 		"GET /api/v1/auth/oidc/start": true, "GET /api/v1/auth/oidc/callback": true,
@@ -43,9 +40,9 @@ func TestRoutesMatchAPI(t *testing.T) {
 		"POST /api/v1/agent/report": true, "GET /api/v1/agent/binary": true, // other servers' agents, with agent tokens
 	}
 	api := map[string]bool{}
-	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
-		if !skip[m[1]] {
-			api[m[1]] = true
+	for _, r := range routetest.All(t, "../api") {
+		if strings.HasPrefix(r.Path, "/api/v1/") && !skip[r.Pattern] {
+			api[r.Pattern] = true
 		}
 	}
 	ours := map[string]bool{}

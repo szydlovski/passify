@@ -1,0 +1,30 @@
+package api
+
+// edgeRoutes: domains, DNS, certificates, published ports and traffic.
+func (s *Server) edgeRoutes(h handle) {
+	h("GET /api/v1/dns", s.getDNS)
+	h("POST /api/v1/dns/connections", s.addDNSConnection)
+	h("DELETE /api/v1/dns/connections/{id}", s.removeDNSConnection)
+	h("PUT /api/v1/dns/address", s.setDNSAddress)
+	h("POST /api/v1/dns/address/detect", s.detectDNSAddress)
+	h("POST /api/v1/dns/sync", s.syncDNS)
+	h("POST /api/v1/dns/takeover", s.takeOverDNS)
+	h("GET /api/v1/dns/tunnel", s.getTunnel)
+	h("POST /api/v1/dns/tunnel", s.enableTunnel)
+	h("POST /api/v1/dns/tunnel/agent", s.restartTunnelAgent)
+	h("DELETE /api/v1/dns/tunnel", s.disableTunnel)
+	h("GET /api/v1/dns/zones/{zone}/records", s.zoneRecords)
+	h("DELETE /api/v1/dns/zones/{zone}/records/{id}", s.deleteZoneRecord)
+	h("GET /api/v1/system/traffic", s.getTrafficSettings)
+	h("PUT /api/v1/system/traffic", s.putTrafficSettings)
+	h("GET /api/v1/system/ports", s.getPorts)
+	h("PUT /api/v1/system/ports", s.putPorts)
+	h("GET /api/v1/routes", s.routes)
+	h("GET /api/v1/certificates", s.certificates)
+	h("POST /api/v1/certificates", s.issueCertificate)
+	h("DELETE /api/v1/certificates/{host}", s.removeCertificate)
+	h("PUT /api/v1/system/panel-domain", s.setPanelDomain)
+	h("GET /api/v1/system/platform-domain", s.getPlatform)
+	h("PUT /api/v1/system/platform-domain", s.putPlatform)
+	h("POST /api/v1/system/platform-domain/certificate", s.renewPlatformCert)
+}

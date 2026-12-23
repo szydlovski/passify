@@ -1,0 +1,33 @@
+package api
+
+// systemRoutes: sign-in, access tokens, appearance, log history and Passify itself.
+func (s *Server) systemRoutes(h handle) {
+	h("GET /api/v1/auth/sessions", s.listSessions)
+	h("DELETE /api/v1/auth/sessions/{id}", s.revokeSession)
+	h("POST /api/v1/auth/sessions/revoke", s.revokeSessions)
+	h("GET /api/v1/auth/apps", s.listApps)
+	h("DELETE /api/v1/auth/apps/{id}", s.revokeApp)
+	h("GET /api/v1/oauth/authorize", s.authorizeInfo)
+	h("POST /api/v1/oauth/authorize", s.authorize)
+	h("GET /api/v1/auth/viewer-token", s.getViewerToken)
+	h("POST /api/v1/auth/viewer-token", s.createViewerToken)
+	h("DELETE /api/v1/auth/viewer-token", s.deleteViewerToken)
+	h("GET /api/v1/auth/oidc", s.getOIDC)
+	h("PUT /api/v1/auth/oidc", s.putOIDC)
+	h("DELETE /api/v1/auth/oidc", s.deleteOIDC)
+	h("PUT /api/v1/appearance", s.putAppearance)
+	h("PUT /api/v1/appearance/icon", s.putIcon)
+	h("DELETE /api/v1/appearance/icon", s.deleteIcon)
+	h("GET /api/v1/deploy-tokens", s.listDeployTokens)
+	h("POST /api/v1/deploy-tokens", s.createDeployToken)
+	h("DELETE /api/v1/deploy-tokens/{id}", s.deleteDeployToken)
+	h("GET /api/v1/system", s.getSystem)
+	h("POST /api/v1/system/update", s.update)
+	h("GET /api/v1/system/auto-update", s.getAutoUpdate)
+	h("PUT /api/v1/system/auto-update", s.putAutoUpdate)
+	h("GET /api/v1/system/release", s.getRelease)
+	h("PUT /api/v1/system/release-repo", s.setReleaseRepo)
+	h("GET /api/v1/logs", s.getLogsIntegration)
+	h("POST /api/v1/logs", s.setupLogs)
+	h("DELETE /api/v1/logs", s.removeLogs)
+}

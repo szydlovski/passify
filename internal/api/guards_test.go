@@ -11,13 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"passify/internal/routetest"
 	"passify/internal/store"
 )
 
@@ -185,8 +184,8 @@ func TestWebhookSignatureRequired(t *testing.T) {
 	waitFor(t, func() bool { return deploys() > before })
 }
 
-// A read-only sign-in reads every GET route of the API (as listed in
-// api.go, so new routes are covered by themselves) and never sees a
+// A read-only sign-in reads every GET route of the API (as the
+// source registers them, so new routes are covered by themselves) and never sees a
 // secret value: env, build args and secrets, project variables, the
 // database password, storage keys, the backup key, the API token, the
 // GitHub App's key and webhook secret. The reads that would hand one out
@@ -246,14 +245,7 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 		t.Fatal("no operation to read")
 	}
 
-	src, err := os.ReadFile("api.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := regexp.MustCompile(`(?m)^\s*h\("GET ([^"]+)"`).FindAllStringSubmatch(string(src), -1)
-	if len(routes) < 50 {
-		t.Fatalf("only %d GET routes found in api.go", len(routes))
-	}
+	routes := routetest.SignedIn(t, ".", 159)
 	svcIDs := []string{web.Service.ID, built.Service.ID, db.Service.ID, stack.Service.ID}
 	adminSaw := map[string]bool{}
 	read := func(path, tok string) *httptest.ResponseRecorder {
@@ -264,7 +256,10 @@ func TestReadOnlySeesNoSecrets(t *testing.T) {
 		return serve(f.h, r)
 	}
 	for _, m := range routes {
-		pattern := m[1]
+		if m.Method != "GET" {
+			continue
+		}
+		pattern := m.Path
 		var paths []string
 		fill := strings.NewReplacer("{ref}", "acme", "{env}", "production", "{kind}", "system", "{run}", "latest", "{file}", "data.pfyb", "{zone}", "acme.dev")
 		switch {
