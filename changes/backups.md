@@ -26,6 +26,8 @@
 - A bucket that stops answering is given up after two minutes instead of six
   hours.
 - A deleted service no longer leaves a backup job behind that fails every night.
+- A backup that a restart cut short is marked as failed and sends the usual alert;
+  it used to stay "running" for good.
 - The assistants' backups tool no longer fails while a backup runs.
 
 **To do by hand:** nothing. Settings and history are taken over. To use a NAS,

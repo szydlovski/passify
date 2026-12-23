@@ -324,6 +324,7 @@ func (m *Manager) loadKind(ctx context.Context, k Kind) error {
 		r.settle()
 		r.FinishedAt = time.Now().UTC()
 		m.saveRun(ctx, r)
+		m.cutShort = append(m.cutShort, r)
 		for _, it := range r.Items {
 			for _, c := range it.Copies {
 				if !c.OK {

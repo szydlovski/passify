@@ -211,6 +211,7 @@ type Manager struct {
 	key     Key
 	// OnFinish is called after every run (alerts).
 	OnFinish func(Run)
+	cutShort []Run // by the last restart; Loop tells OnFinish
 	// OnTarget is called after every attempt to reach a storage location.
 	OnTarget func(TargetEvent)
 	// OnDrill is called after every restore drill (alerts).
@@ -942,6 +943,12 @@ func verifyTarGz(r io.Reader) error {
 // Loop starts scheduled runs until ctx ends: Passify's own at its hour,
 // and each app policy at its hour.
 func (m *Manager) Loop(ctx context.Context) {
+	for _, r := range m.cutShort {
+		if m.OnFinish != nil {
+			m.OnFinish(r)
+		}
+	}
+	m.cutShort = nil
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
