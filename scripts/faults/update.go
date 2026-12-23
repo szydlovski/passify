@@ -73,23 +73,33 @@ func killUpdate(l *lab) error {
 	if _, err := exec.LookPath("strace"); err != nil {
 		return fmt.Errorf("the swap itself can't be tried without strace: %w", err)
 	} else {
-		for n, what := range []string{"as the old binary is set aside", "as the new binary takes its place"} {
-			when := "update, killed " + what
+		// However many steps the swap has: killed at each, until an update
+		// gets through because there is no further one.
+		for n := 1; ; n++ {
+			when := fmt.Sprintf("update, killed at step %d of the swap", n)
 			pid, err := l.pid()
 			if err != nil {
 				return err
 			}
 			trace := exec.Command("strace", "-f", "-qq", "-o", "/dev/null", "-p", strconv.Itoa(pid),
-				"-P", "/opt/passify/passifyd", "-e", "trace=rename,renameat,renameat2",
-				"-e", fmt.Sprintf("inject=rename,renameat,renameat2:error=EINTR:signal=KILL:when=%d", n+1))
+				"-P", "/opt/passify/passifyd", "-e", "trace=link,linkat,rename,renameat,renameat2",
+				"-e", fmt.Sprintf("inject=link,linkat,rename,renameat,renameat2:error=EINTR:signal=KILL:when=%d", n))
 			if err := trace.Start(); err != nil {
 				return err
 			}
 			time.Sleep(time.Second) // it attaches to every thread
-			l.kills++
 			err = update()
 			_ = trace.Process.Signal(syscall.SIGTERM)
 			_ = trace.Wait()
+			if err == nil && n > 1 {
+				l.say("update: killed at %d steps of the swap", n-1)
+				time.Sleep(time.Second)
+				if err := settled("an update after those"); err != nil {
+					return err
+				}
+				break
+			}
+			l.kills++
 			if now, _ := l.pid(); err == nil || strings.Contains(err.Error(), "the update answers") || now == pid {
 				return fmt.Errorf("%s: nothing was killed (%v)", when, err)
 			}
