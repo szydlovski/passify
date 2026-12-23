@@ -133,9 +133,8 @@ type shared struct {
 	samples cpuSamples
 	liveMu  sync.Mutex // serializes changes to the stored live containers
 
-	started time.Time
-	// stopping: when a container was asked to exit, until it did ("server/name").
-	stopping sync.Map
+	started  time.Time
+	stopping stops
 
 	// moved follows a database's move out of a stack (OnDatabaseMoved).
 	moved func(ctx context.Context, stackID, composeService, db string)
@@ -194,6 +193,9 @@ func (e *Engine) SetRouteHook(fn func(context.Context, []proxy.Route) []proxy.Ro
 // and pushes routes (unless they are held). Safe to run on every boot.
 func (e *Engine) Boot(ctx context.Context) error {
 	e.loadPlacement(ctx)
+	e.stopping.mu.Lock()
+	e.loadStops(ctx)
+	e.stopping.mu.Unlock()
 	if _, err := e.docker.Ping(ctx, client.PingOptions{}); err != nil {
 		return fmt.Errorf("docker is not reachable: %w", err)
 	}

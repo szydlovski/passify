@@ -985,17 +985,8 @@ func (x *Engine) startStopped(ctx context.Context, rep *ops.Reporter, list []sto
 			if o.DB != db {
 				continue
 			}
-			in, err := x.docker.ContainerInspect(ctx, o.ID, client.ContainerInspectOptions{})
-			if err != nil {
+			if err := x.settleStop(ctx, o.ID, grace); err != nil {
 				return err
-			}
-			// Each lost its restart policy right before it was stopped: one
-			// that still has it was never asked to go.
-			h := in.Container.HostConfig
-			if h == nil || h.RestartPolicy.IsNone() || h.RestartPolicy.Name != o.Restart {
-				if err := x.settleStop(ctx, o.ID, grace); err != nil {
-					return err
-				}
 			}
 			if _, err := x.docker.ContainerUpdate(ctx, o.ID, client.ContainerUpdateOptions{RestartPolicy: &container.RestartPolicy{Name: o.Restart, MaximumRetryCount: o.Retries}}); err != nil {
 				return err

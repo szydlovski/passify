@@ -672,7 +672,7 @@ func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace
 	defer dockerChanged()
 	rep.Logf("stopping %s (up to %ds for a clean exit)", name, grace)
 	start := time.Now()
-	e.stopping.Store(e.stopKey(name), start)
+	e.stopAsks(ctx, name, grace)
 	// Docker carries out a stop it was asked for, also when the operation is
 	// cancelled: wait for it, or it would stop what is started again next.
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -683,7 +683,7 @@ func (e *Engine) stop(ctx context.Context, rep *ops.Reporter, name string, grace
 	if _, err := e.docker.ContainerStop(sctx, name, client.ContainerStopOptions{Timeout: &grace}); err != nil {
 		return fmt.Errorf("stop %s: %w", name, err)
 	}
-	e.stopping.Delete(e.stopKey(name))
+	e.stopEnds(ctx, name)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -812,7 +812,7 @@ func (e *Engine) Start(ctx context.Context, rep *ops.Reporter, s store.Service, 
 	}
 	rep.Step("Start container")
 	var err error
-	if _, cut := e.stopping.Load(e.stopKey(live)); cut { // a stop that was cancelled
+	if e.stopNoted(ctx, live) { // a stop that was cancelled
 		err = e.settleStop(ctx, live, sp.Grace())
 	}
 	if err == nil {
@@ -865,9 +865,11 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 		return err
 	}
 	t := 30
+	e.stopAsks(ctx, live, t)
 	if _, err := e.docker.ContainerRestart(ctx, live, client.ContainerRestartOptions{Timeout: &t}); err != nil {
 		return err
 	}
+	e.stopEnds(ctx, live)
 	rep.Step("Health check")
 	return e.waitHealthy(ctx, rep, live, sp)
 }

@@ -238,7 +238,7 @@ func (x *Engine) cleanUpStack(ctx context.Context, rep *ops.Reporter, s store.Se
 	}
 	for _, c := range list {
 		if c.State == container.StateRunning { // or on its way down
-			if err := x.settleStop(ctx, c.ID, 10); err != nil && !cerrdefs.IsNotFound(err) {
+			if err := x.settleCompose(ctx, c.ID, 10); err != nil && !cerrdefs.IsNotFound(err) {
 				return err
 			}
 		}

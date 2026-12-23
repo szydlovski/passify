@@ -52,24 +52,49 @@ func TestE2ECutOffWhileStopping(t *testing.T) {
 	if live == "" {
 		t.Fatal("it wasn't deployed")
 	}
-	stop := exec.Command("docker", "stop", "-t", "4", live)
-	if err := stop.Start(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(time.Second)
+	b.begin(live, 4)
 	n := openBench(t, dir, "stopping") // Passify starts again
 	if err := n.e.discoverLive(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	log := n.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return n.e.CleanUp(ctx, rep, s.ID) })
-	_ = stop.Wait()
 	staysUp(t, live)
 	if !strings.Contains(log, "started "+live+" again") {
 		t.Error(log)
 	}
 }
 
-// The same for a stack.
+// begin has Passify stop a container and returns once Docker is at it.
+func (b *upgradeBench) begin(name string, grace int) {
+	done := make(chan struct{})
+	b.op("other", func(ctx context.Context, rep *ops.Reporter) error {
+		go func() { defer close(done); _ = b.e.stop(context.WithoutCancel(ctx), rep, name, grace) }()
+		time.Sleep(time.Second)
+		return nil
+	})
+	b.Cleanup(func() { <-done })
+}
+
+// What wasn't being stopped when Passify ended isn't waited for.
+func TestE2ECutOffWithoutStop(t *testing.T) {
+	dir := t.TempDir()
+	b := openBench(t, dir, "nostop")
+	s := b.deaf("app")
+	live := b.e.Live(s.ID)
+	b.e.stopEnds(t.Context(), live) // (the bench has no Boot, which reads the stops)
+	n := openBench(t, dir, "nostop")
+	if err := n.e.discoverLive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	n.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return n.e.CleanUp(ctx, rep, s.ID) })
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the clean up took %s", took)
+	}
+	staysUp(t, live)
+}
+
+// The same as above for a stack.
 func TestE2EStackCutOffWhileStopping(t *testing.T) {
 	image(t, "alpine:3")
 	dir := t.TempDir()
