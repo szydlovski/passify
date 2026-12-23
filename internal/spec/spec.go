@@ -310,6 +310,10 @@ type DB struct {
 	// Connections caps how many connections a shared database's login may
 	// open at once. Default SharedConnections.
 	Connections int `json:"connections,omitempty"`
+	// Volume is the named volume the data is in, "" for "data". Only an
+	// upgrade to another major version changes it: the data is copied to a
+	// new volume and the old one kept for a while.
+	Volume string `json:"volume,omitempty"`
 }
 
 // The shared Postgres server: its version, the connection cap a shared
@@ -545,7 +549,10 @@ func (s *Service) Normalize(name string) {
 			db.User, db.Database, db.Databases = "", "", nil
 		}
 		if len(s.Volumes) == 0 {
-			s.Volumes = []Volume{{Name: "data", Target: db.DataDir()}}
+			s.Volumes = []Volume{{Name: db.DataVolume(), Target: db.DataDir()}}
+		}
+		if i := s.DataVolume(); i >= 0 && db.Volume != "" && s.Volumes[i].Name != "" {
+			s.Volumes[i].Name = db.Volume
 		}
 		for i := range db.Databases {
 			d := &db.Databases[i]
@@ -679,6 +686,9 @@ func (s *Service) Validate() error {
 			add("compose: compose.path needs git")
 		}
 	case KindDatabase, KindPostgres:
+		if s.Database != nil && s.Database.Volume != "" && !nameRe.MatchString(s.Database.Volume) {
+			add("database.volume: Passify sets it")
+		}
 		switch {
 		case s.Database == nil || s.Database.Version == "":
 			add("database: database.version is required")

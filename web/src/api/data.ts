@@ -1,5 +1,6 @@
 import { call } from "./client";
 import type { Engine } from "./spec";
+import type { Operation } from "./services";
 
 export interface ServerInfo {
   id: string; name: string; os: string; docker: string; cpus: number; memoryBytes: number;
@@ -37,6 +38,9 @@ export interface MetricSample {
 export interface ServerMetrics { range: string; step: number; points: MetricSample[]; latest: MetricSample | null; services: Record<string, string> }
 export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; registryRemoved: number; registryReclaimed: number; errors?: string[] }
 
+// Kept: an old copy of a service's data, deleted at until.
+export interface Kept { id: string; kind: "upgrade" | "move"; label: string; server?: string; volumes: string[]; external?: boolean; since: string; until: string }
+
 export type SharedPostgres = {
   running: boolean; version: string; databases: number; sizeBytes: number;
   services: { id: string; service: string; database: string; connections: number; deployed: boolean }[];
@@ -48,6 +52,10 @@ export const dataApi = {
   removeRegistry: (host: string) => call<void>("DELETE", `/registries/${encodeURIComponent(host)}`),
   composeDatabases: (id: string) => call<{ databases: ComposeDB[] }>("GET", `/services/${id}/databases`),
   adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
+  upgradeDatabase: (id: string, body: { version: string; image?: string }) => call<Operation>("POST", `/services/${id}/database/upgrade`, body),
+  kept: (id: string) => call<Kept[]>("GET", `/services/${id}/kept`),
+  deleteKept: (id: string, kept: string) => call<void>("DELETE", `/services/${id}/kept/${kept}`),
+  restoreKept: (id: string, kept: string) => call<Operation>("POST", `/services/${id}/kept/${kept}/restore`),
   pruneImages: () => call<PruneReport>("POST", "/system/prune"),
   sharedPostgres: () => call<SharedPostgres>("GET", "/system/shared-postgres"),
   volumes: (id: string, size = false) => call<MountInfo[]>("GET", `/services/${id}/volumes${size ? "?size=1" : ""}`),

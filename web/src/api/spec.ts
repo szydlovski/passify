@@ -32,7 +32,7 @@ export interface Spec {
   };
   static?: { output?: string; spa?: boolean; headers?: Record<string, string> };
   compose?: { path?: string; inline?: string; host?: boolean };
-  database?: { engine: Engine; version: string; database?: string; user?: string; password?: string; databases?: PgDatabase[]; shared?: boolean; connections?: number };
+  database?: { engine: Engine; version: string; image?: string; database?: string; user?: string; password?: string; databases?: PgDatabase[]; shared?: boolean; connections?: number };
   files?: SpecFile[];
   env?: Record<string, string>;
   command?: string[];
