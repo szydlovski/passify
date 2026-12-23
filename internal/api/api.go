@@ -800,8 +800,8 @@ func (s *Server) getSharedStorage(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	type bucket struct {
-		ID       string `json:"id"`
-		Service  string `json:"service"`
+		ID       string `json:"id,omitempty"`
+		Service  string `json:"service,omitempty"`
 		Bucket   string `json:"bucket"`
 		Quota    int    `json:"quota,omitempty"`
 		Deployed bool   `json:"deployed"`
