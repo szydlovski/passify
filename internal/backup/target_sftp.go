@@ -228,7 +228,9 @@ func (t *sftpTarget) connect(ctx context.Context) error {
 		return &targetError{code: codeHostKey, msg: fmt.Sprintf("the server's host key changed: it was %s, now it is %s. If you replaced or reinstalled that server, open the location and confirm the new key; if not, someone may be posing as it", t.cfg.Fingerprint(), changed)}
 	case errors.As(err, &neg) && neg.What == "host key":
 		return &targetError{code: codeHostKey, msg: "the server no longer offers the confirmed host key (" + t.cfg.Fingerprint() + "). If you reinstalled that server, open the location and confirm the new key"}
-	case strings.Contains(err.Error(), "unable to authenticate"):
+	case strings.Contains(err.Error(), "unable to authenticate"),
+		// OpenSSH offers to ask for the password, then turns that down too.
+		strings.Contains(err.Error(), "unexpected message type 51"):
 		return &targetError{code: codeDenied, msg: "the server refused the user, password or key"}
 	case ctx.Err() != nil:
 		return ctx.Err()

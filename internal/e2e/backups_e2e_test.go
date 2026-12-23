@@ -175,6 +175,12 @@ func TestE2EBackupsToSeveralPlaces(t *testing.T) {
 		t.Fatalf("an unconfirmed host key: %d %+v", code, refused)
 	}
 	sftp["hostKey"] = key.HostKey
+	sftp["password"] = "wrong"
+	var denied struct{ Error struct{ Message string } }
+	if d.call("POST", "/api/v1/storage/test", map[string]any{"name": "NAS", "type": "sftp", "sftp": sftp}, &denied); !strings.Contains(denied.Error.Message, "refused the user") {
+		t.Errorf("a wrong password: %+v", denied)
+	}
+	sftp["password"] = nasPassword
 	nas := location(map[string]any{"name": "NAS", "type": "sftp", "sftp": sftp})
 	bucket := location(map[string]any{"name": "Bucket", "endpoint": "http://127.0.0.1:" + s.bucketPort, "region": "us-east-1", "bucket": "backups",
 		"prefix": "passify", "accessKeyId": "GK" + strings.Repeat("12", 12), "secretAccessKey": strings.Repeat("cd", 32)})

@@ -1,0 +1,52 @@
+# Backups in several places
+
+**New**
+
+- Copy backups to several places: S3 buckets, a NAS or server over **SFTP**, or a
+  **mounted folder** (SMB, NFS). Add them under **Settings → Backups**.
+- Every run shows for each place whether it has its copy. One place failing
+  doesn't stop the others; the missing copy is sent when it's back.
+- Keep copies by days, weeks and months, separately for each place.
+- Give a service places of its own, on its Backups tab.
+- Choose which copy a restore reads.
+- The weekly restore drill also checks the copies in every place.
+- Older runs: **Show older** on the Backups page.
+
+**Changed**
+
+- A run can now be **Copying** or **Copy missing**. The backup itself is made in
+  both cases.
+- One alert per place that takes no copies, once a day while it lasts, and one
+  when it works again; before, every failed backup sent one.
+- A scheduled backup that meets a running one starts right after it. Before, it
+  could be skipped for the day.
+- Copies on this server are counted per database or volume, not per run, so
+  backing up one service often no longer pushes out another's last copy.
+- A restore checks the whole download before it overwrites anything.
+- A bucket that stops answering is given up after two minutes instead of six
+  hours.
+- The assistants' backups tool no longer fails while a backup runs.
+
+**To do by hand:** nothing. Settings and history are taken over. To use a NAS,
+follow "Try your NAS".
+
+**Decisions**
+
+- Places are served at the same time, not one after the other. The first one is
+  only the one restores prefer.
+- A place that is merely off doesn't fail a restore drill, so it doesn't hold up
+  automatic updates. A missing or damaged copy does both.
+- The three newest copies in a place always stay, whatever the rule.
+- A folder on the server's own disk is refused unless you allow it.
+- Buckets still need `https`, except on the server itself.
+- Going back to 1.6.4 works: it sees the first bucket and the newest 60 runs, and
+  keeps copies by the longest rule. Don't save storage settings there: 1.6.4
+  doesn't know SFTP and folders and would drop them.
+
+**Not tested**
+
+- Real SMB and NFS mounts and real NAS devices. An SSH server, an SSH-mounted
+  folder and an S3 server in containers stood in, also slow, full, cut off,
+  stuck, read-only and unmounted.
+- Single files over 5 GB in a bucket: most providers refuse them in one piece, as
+  before. SFTP and folders have no such limit.

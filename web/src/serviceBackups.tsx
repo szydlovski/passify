@@ -4,16 +4,17 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Service } from "./api";
-import { pickedNames, PolicyRow, Runs } from "./pages/backups";
+import { pickedNames, PolicyRow, Runs, RunState } from "./pages/backups";
 import { ago, describeError, Empty, ENGINE, useToast } from "./ui";
 import { Waiting } from "./loading";
+import { TargetProblems } from "./backupTargets";
 
 const hh = (h: number) => String(h).padStart(2, "0") + ":00";
 
 export function useBackups() {
   return useQuery({
     queryKey: ["backups"], queryFn: api.backups,
-    refetchInterval: (q) => (q.state.data?.apps.running ? 3000 : 30_000),
+    refetchInterval: (q) => (q.state.data?.apps.running || q.state.data?.apps.runs[0]?.state === "copying" ? 3000 : 30_000),
   });
 }
 
@@ -50,7 +51,8 @@ export function ServiceBackups({ s }: { s: Service }) {
   };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 900 }}>
-      {info.apps.warning && <div className="notice quiet"><span className="muted" style={{ fontSize: 13 }}>{info.apps.warning.charAt(0).toUpperCase() + info.apps.warning.slice(1)}. <Link to="/backups">Storage</Link></span></div>}
+      <TargetProblems info={{ ...info, system: { ...info.system, targets: [] }, apps: { ...info.apps, targets: [], services: [svc] } }} />
+      {svc.targets.length === 0 && info.apps.warning && <div className="notice quiet"><span className="muted" style={{ fontSize: 13 }}>{info.apps.warning.charAt(0).toUpperCase() + info.apps.warning.slice(1)}. <Link to="/backups">Storage</Link></span></div>}
       <div className="card card-pad">
         <div className="card-head">
           <div>
@@ -64,7 +66,7 @@ export function ServiceBackups({ s }: { s: Service }) {
             {starting || info.apps.running ? <><span className="spinner" /> Backing up…</> : "Back up now"}
           </button>
         </div>
-        <PolicyRow key={JSON.stringify(p ?? null)} svc={svc} />
+        <PolicyRow key={JSON.stringify(p ?? null)} svc={svc} usual={info.apps.targets.map((t) => t.storage.name)} />
       </div>
       {stackDbs}
       <Runs kind="apps" info={info} serviceId={s.id} />
@@ -123,7 +125,7 @@ export function ProjectBackups({ project, services }: { project: string; service
               <tr key={j.serviceId}>
                 <td><Link to={`/p/${project}/${env}/${name}/backups`} className="svc-name">{name}</Link><div className="svc-sub">{env}</div></td>
                 <td>{on ? <>Daily {hh(p!.hour)} <span className="faint">· {pickedNames(p).join(", ")}</span></> : <span className="faint">{p && !p.enabled ? "Paused" : "Off"}</span>}</td>
-                <td>{last ? <><span className={"pill " + (bad || last.state === "failed" ? "bad" : last.state === "running" ? "info" : "ok")}>{bad || last.state === "failed" ? "failed" : last.state === "running" ? "running" : "ok"}</span> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
+                <td>{last ? <><RunState r={bad ? { ...last, state: "failed" } : last} /> <span className="muted">{ago(last.startedAt)}</span></> : <span className="faint">—</span>}</td>
               </tr>
             );
           })}
