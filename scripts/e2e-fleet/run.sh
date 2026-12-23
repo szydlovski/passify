@@ -100,12 +100,19 @@ check "node2 reaches an app on main by name, on port 80" within 10 from node2 bu
 
 PROJECT="$(p --json api GET /projects | jq -r '.[] | select(.name=="fleet") | .id')"
 BUILT="$(p --json api GET /services | jq -r '.[] | select(.name=="built") | .id')"
+p api POST /projects --body '{"name":"scratch"}' >/dev/null
+p api POST /services --body '{"project":"scratch","name":"away","spec":{"kind":"app","image":"nginx:alpine","server":"node2"}}' >/dev/null
+p deploy scratch.production.away >/dev/null
+AWAY="$(p --json api GET /services | jq -r '.[] | select(.name=="away") | .id')"
+runs_away() { fleet exec node2 docker ps -q --filter "label=dev.passify.service=$AWAY" | grep -q .; }
+no_away() { [ -z "$(fleet exec node2 docker ps -aq --filter "label=dev.passify.service=$AWAY")" ]; }
+check "a service created through the API runs on node2" within 60 runs_away
 
 # pages: what the panel loads must not wait for a server that doesn't answer.
 pages() {
   local path
   for path in /servers /projects /services "/projects/$PROJECT" "/services/$BUILT"; do
-    check "$1: ${path/$PROJECT/<project>} answers within 2 s" quick 2 "${path/$BUILT/$BUILT}"
+    check "$1: $(sed "s/$PROJECT/<project>/; s/$BUILT/<service there>/" <<<"$path") answers within 2 s" quick 2 "$path"
   done
   check "$1: stats of a service there answer within 10 s" quick 10 "/services/$BUILT/stats"
   check "$1: logs of a service there answer within 10 s" quick 10 "/services/$BUILT/logs?tail=5"
@@ -115,10 +122,19 @@ pages() {
 step "Cutting WireGuard; node2 keeps reporting"
 fleet cut mesh
 pages "cut link"
-check "cut link: a service on main deploys" timeout 60 "$CLI" restart fleet.production.here
+status() { p --json api GET /servers | jq -e --arg s "$1" '.[] | select(.name=="node2") | .status == $s and (($s == "online") or (.problem // "") != "")'; }
+check "cut link: node2 shows as unreachable, with the reason" within 60 status unreachable
+pages "known to be unreachable"
+check "cut link: deleting a service there needs force" bash -c "! '$CLI' api DELETE '/services/$AWAY' >/dev/null 2>&1"
+force_delete() { timeout 20 "$CLI" api DELETE "/services/$AWAY?force=1" >/dev/null; }
+check "cut link: deleting it with force works" force_delete
+deploys() { timeout 60 "$CLI" deploy fleet.production.here >/dev/null; }
+check "cut link: a service on main deploys" deploys
 fleet heal
 fleet mesh-up 90
+check "node2 shows as online again" within 30 status online
 check "the app on node2 answers again after the cut" within 20 says built built-ok
+check "what the deleted service left on node2 is removed" within 60 no_away
 
 step "Freezing node2"
 fleet freeze node2
@@ -146,7 +162,7 @@ within 60 p status || true
 fleet mesh-up 60
 within 30 says built built-ok || true
 touch "$WORK/stop"; wait $W1 $W2
-check "no failed request to the app on main" test ! -s "$WORK/here"
+check "no failed request to the app on main ($(sort "$WORK/here" | uniq -c | xargs))" test ! -s "$WORK/here"
 # The mesh runs in passifyd here (no kernel WireGuard), so requests to node2
 # may break off while it restarts. A 404 would mean the route was dropped.
 check "main never says the app on node2 doesn't exist" bash -c "! grep -q '^404$' '$WORK/built'"
