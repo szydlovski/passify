@@ -403,6 +403,12 @@ func spa(panel fs.FS, index http.HandlerFunc) http.Handler {
 		}
 		p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if st, err := fs.Stat(panel, p); p == "" || err != nil || st.IsDir() {
+			// A tab from before an update may ask for a script this version
+			// doesn't have. The page itself would be a confusing answer.
+			if strings.HasPrefix(p, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
 			index(w, r)
 			return
 		}

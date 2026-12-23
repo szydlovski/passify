@@ -83,6 +83,18 @@ const router = createBrowserRouter([
 
 registerServiceWorker();
 
+// After an update this tab may ask for a part of the panel that the new
+// version no longer has: load the new panel, once.
+window.addEventListener("vite:preloadError", (e) => {
+  const key = "passify.reloaded";
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(key) ?? 0) < 30_000) return;
+    sessionStorage.setItem(key, String(Date.now()));
+  } catch { return; }
+  e.preventDefault();
+  window.location.reload();
+});
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, streamLogs, type Service } from "../../api";
 import { describeError } from "../../ui";
@@ -83,36 +83,60 @@ function LogHistory({ s, switcher }: { s: Service; switcher: React.ReactNode }) 
   );
 }
 
+const KEEP = 3000;
+type Numbered = LogLine & { n: number };
+
+const LiveLine = memo(function LiveLine({ l, color }: { l: LogLine; color: number }) {
+  return (
+    <div className={"log-line " + l.level}>
+      {l.ts && <span className="ts">{l.ts} </span>}
+      {l.src && <span className={"src c" + color}>{l.src} </span>}
+      {l.level && <span className={"lvl " + l.level}>{l.level === "error" ? "ERR" : l.level === "warn" ? "WRN" : l.level === "debug" ? "DBG" : "INF"}</span>}
+      <span className="msg">{l.text}</span>
+    </div>
+  );
+});
+
 function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
-  const [text, setText] = useState("");
+  const [lines, setLines] = useState<Numbered[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [min, setMin] = useState<"all" | "warn" | "error">("all");
   const [find, setFind] = useState("");
   const box = useRef<HTMLDivElement>(null);
-  const buf = useRef("");
+  const got = useRef<Numbered[]>([]);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
+  // Each line is read once, and a chatty service redraws a few times a
+  // second however fast it writes.
   useEffect(() => {
     const ac = new AbortController();
-    buf.current = "";
-    setText("");
+    let rest = "", n = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    got.current = [];
+    setLines([]);
     setErr(null);
     streamLogs(s.id, 500, (chunk) => {
-      buf.current = (buf.current + chunk).slice(-400_000);
-      if (!pausedRef.current) setText(buf.current);
+      const parts = (rest + chunk).split("\n");
+      rest = parts.pop()!;
+      const add = parts.map(parseLine).filter((l) => l.text.trim()).map((l) => ({ ...l, n: n++ }));
+      if (!add.length) return;
+      got.current = [...got.current, ...add].slice(-KEEP);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        if (!pausedRef.current) setLines(got.current);
+      }, 150);
     }, ac.signal).catch((e) => {
       if (!ac.signal.aborted) setErr(describeError(e).title);
     });
-    return () => ac.abort();
+    return () => { ac.abort(); clearTimeout(timer); };
   }, [s.id, s.status.container]);
 
   useEffect(() => {
     if (!paused && box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [text, paused, min, find]);
+  }, [lines, paused, min, find]);
 
-  const lines = useMemo(() => text.split("\n").map(parseLine).filter((l) => l.text.trim()), [text]);
   const counts = useMemo(() => ({ error: lines.filter((l) => l.level === "error").length, warn: lines.filter((l) => l.level === "warn").length }), [lines]);
   const shown = lines.filter((l) =>
     (min === "all" || l.level === "error" || (min === "warn" && l.level === "warn")) &&
@@ -130,19 +154,12 @@ function LiveLogs({ s, switcher }: { s: Service; switcher: React.ReactNode }) {
             <button type="button" className={min === "error" ? "on" : ""} onClick={() => setMin("error")}>Errors{counts.error ? ` · ${counts.error}` : ""}</button>
           </div>
           <input className="input sm" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} style={{ width: 160 }} aria-label="Find in logs" />
-          <button type="button" className="btn sm" onClick={() => { setPaused((p) => !p); if (paused) setText(buf.current); }}>{paused ? "Resume" : "Pause"}</button>
-          <button type="button" className="btn sm" onClick={() => { buf.current = ""; setText(""); }}>Clear</button>
+          <button type="button" className="btn sm" onClick={() => { setPaused((p) => !p); if (paused) setLines(got.current); }}>{paused ? "Resume" : "Pause"}</button>
+          <button type="button" className="btn sm" onClick={() => { got.current = []; setLines([]); }}>Clear</button>
         </span>
       </div>
       <div className="terminal-body log-body" ref={box} style={{ maxHeight: "calc(100vh - 330px)", minHeight: 360 }}>
-        {shown.map((l, i) => (
-          <div key={i} className={"log-line " + l.level}>
-            {l.ts && <span className="ts">{l.ts} </span>}
-            {l.src && <span className={"src c" + (srcs.indexOf(l.src) % 4)}>{l.src} </span>}
-            {l.level && <span className={"lvl " + l.level}>{l.level === "error" ? "ERR" : l.level === "warn" ? "WRN" : l.level === "debug" ? "DBG" : "INF"}</span>}
-            <span className="msg">{l.text}</span>
-          </div>
-        ))}
+        {shown.map((l) => <LiveLine key={l.n} l={l} color={l.src ? srcs.indexOf(l.src) % 4 : 0} />)}
         {lines.length > 0 && shown.length === 0 && <div className="faint">No lines match.</div>}
         {lines.length === 0 && !err && <div className="faint">Waiting for output…</div>}
       </div>
