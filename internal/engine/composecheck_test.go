@@ -114,6 +114,93 @@ networks:
   n:
     name: passify-postgres
 `, "network n"},
+		"a network on the server's own card": {`services:
+  a:
+    image: alpine
+    networks: [n]
+networks:
+  n:
+    driver: macvlan
+    driver_opts: {parent: eth0}
+`, "network n: driver macvlan"},
+		"the default network on the server's own card": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    driver: ipvlan
+    driver_opts: {parent: eth0}
+`, "network default: driver ipvlan"},
+		"a network on a bridge of the server": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    driver_opts: {com.docker.network.bridge.name: br0}
+`, "network default: a bridge by name"},
+		"another project's network by mode": {`services:
+  a:
+    image: alpine
+    network_mode: pfy-other_default
+`, "network_mode pfy-other_default"},
+		"a provider program": {`services:
+  a:
+    provider: {type: ./tool.sh}
+`, "provider"},
+		"a privileged start hook": {`services:
+  a:
+    image: alpine
+    post_start: [{command: [id], privileged: true}]
+`, "privileged hook"},
+		"a privileged stop hook": {`services:
+  a:
+    image: alpine
+    pre_stop: [{command: [id], privileged: true}]
+`, "privileged hook"},
+		"a public subnet": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    ipam: {config: [{subnet: 203.0.113.0/24}]}
+`, "subnet 203.0.113.0/24"},
+		"the server network's subnet": {`services:
+  a:
+    image: alpine
+networks:
+  default:
+    ipam: {config: [{subnet: 10.209.4.0/24}]}
+`, "subnet 10.209.4.0/24"},
+		"a build on the host network": {`services:
+  a:
+    build:
+      context: .
+      network: host
+`, "build network host"},
+		"a privileged build": {`services:
+  a:
+    build:
+      context: .
+      privileged: true
+`, "build privileged"},
+		"a build file elsewhere": {`services:
+  a:
+    build:
+      context: .
+      dockerfile: ../Dockerfile
+`, "build dockerfile"},
+		"a key for the build": {`services:
+  a:
+    build:
+      context: .
+      ssh: [default=/root/.ssh/id_ed25519]
+`, "build ssh"},
+		"a build cache folder": {`services:
+  a:
+    build:
+      context: .
+      cache_to: ['type=local,dest=/srv/x']
+`, "build cache"},
 		"build context outside the checkout": {`services:
   a:
     build: {context: ` + outside + `}
@@ -185,7 +272,9 @@ func TestComposeCheckSafeFiles(t *testing.T) {
 volumes:
   data: {}
 networks:
-  back: {}
+  default: {driver: bridge}
+  back:
+    ipam: {config: [{subnet: 172.31.250.0/24}]}
 secrets:
   s:
     environment: TAG
