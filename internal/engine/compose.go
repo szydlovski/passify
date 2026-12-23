@@ -405,6 +405,18 @@ func (e *Engine) composeOverride(ctx context.Context, s store.Service, dir, file
 }
 
 func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
+	if err := e.composeRun(ctx, rep, s, args...); err != nil {
+		return err
+	}
+	err := e.SyncRoutes(ctx)
+	if err != nil && args[0] == "down" {
+		rep.Logf("warning: proxy update failed: %v", err)
+		return nil
+	}
+	return err
+}
+
+func (e *Engine) composeRun(ctx context.Context, rep *ops.Reporter, s store.Service, args ...string) error {
 	dir, file, err := e.composePaths(s)
 	if err != nil {
 		return err
@@ -418,26 +430,32 @@ func (e *Engine) composeCmd(ctx context.Context, rep *ops.Reporter, s store.Serv
 	if err != nil {
 		return err
 	}
+	// Written down first, so that it is finished when it is cut off.
+	ran := false
+	if want := map[string]string{"stop": "stopped", "start": "running", "restart": "running"}[args[0]]; want != "" {
+		was := s.Desired
+		if now, err := e.st.Service(ctx, s.ID); err == nil {
+			was = now.Desired
+		}
+		if err := e.st.SetDesired(ctx, s.ID, want); err != nil {
+			return err
+		}
+		defer func() {
+			if !ran && was != "" {
+				_ = e.st.SetDesired(context.WithoutCancel(ctx), s.ID, was)
+			}
+		}()
+	}
 	w := rep.Writer()
 	defer w.Flush()
 	if err := run(xctx, w, dir, cliEnvOf(xctx), "docker", append(full, args...)...); err != nil {
 		return err
 	}
+	ran = true
 	if x.Remote() && args[0] != "down" {
 		_ = x.rememberStack(ctx, s) // containers may have been recreated
 	}
-	switch args[0] {
-	case "stop":
-		_ = e.st.SetDesired(ctx, s.ID, "stopped")
-	case "start", "restart":
-		_ = e.st.SetDesired(ctx, s.ID, "running")
-	case "down":
-		if err := e.SyncRoutes(ctx); err != nil {
-			rep.Logf("warning: proxy update failed: %v", err)
-		}
-		return nil
-	}
-	return e.SyncRoutes(ctx)
+	return nil
 }
 
 func writeEnvFile(path string, env map[string]string) error {

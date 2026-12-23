@@ -445,12 +445,12 @@ func (e *Engine) discoverLive(ctx context.Context) error {
 			best[id] = cur
 		} else if b.noted {
 			continue
-		} else if cur.up != b.up {
-			if cur.up {
-				best[id] = cur
-			}
 		} else if cur.ahead != b.ahead {
 			if b.ahead {
+				best[id] = cur
+			}
+		} else if cur.up != b.up {
+			if cur.up {
 				best[id] = cur
 			}
 		} else if cur.rev > b.rev || (cur.rev == b.rev && cur.created > b.created) {

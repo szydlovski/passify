@@ -55,8 +55,9 @@ func (s *Server) upgradeDatabase(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) WatchUpgrades(ctx context.Context) {
 	s.eng.OnDatabaseMoved(s.databaseMoved)
 	type retry struct {
-		at   time.Time
-		wait time.Duration
+		at    time.Time
+		wait  time.Duration
+		tries int
 	}
 	next := map[string]retry{} // service id → when to try again
 	expire := time.Time{}
@@ -82,9 +83,15 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 			s.resume(ctx, id, "finish moving a database", s.eng.ResumeConvert)
 		}
 		for _, id := range s.eng.CutOff(ctx) {
-			if s.runner.Busy(id) == "" {
-				s.resume(ctx, id, cleanUp, s.eng.CleanUp)
+			r := next[id]
+			if s.runner.Busy(id) != "" || time.Now().Before(r.at) || r.tries >= 6 {
+				continue // after an hour or so, the owner has to look at it
 			}
+			r.tries++
+			r.wait = min(max(2*r.wait, time.Minute), time.Hour)
+			r.at = time.Now().Add(r.wait)
+			next[id] = r
+			s.resume(ctx, id, engine.CleanUpKind, s.eng.CleanUp)
 		}
 		s.eng.KeepProxy(ctx)
 		if time.Since(expire) > time.Hour {
@@ -99,9 +106,6 @@ func (s *Server) WatchUpgrades(ctx context.Context) {
 	}
 }
 
-// cleanUp is the kind of the operation that ends what a cut-off one left.
-const cleanUp = "clean up"
-
 func (s *Server) resume(ctx context.Context, id, kind string, job func(context.Context, *ops.Reporter, string) error) {
 	v, err := s.st.Service(ctx, id)
 	name := id
@@ -110,7 +114,7 @@ func (s *Server) resume(ctx context.Context, id, kind string, job func(context.C
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: kind, Actor: "Passify", Revision: v.Revision, Brief: kind == cleanUp},
+	if _, err := s.runner.Start(ctx, ops.Request{ServiceID: id, ProjectID: v.ProjectID, Target: name, Kind: kind, Actor: "Passify", Revision: v.Revision, Brief: kind == engine.CleanUpKind},
 		func(ctx context.Context, rep *ops.Reporter) error { return job(ctx, rep, id) }); err != nil {
 		s.log.Warn(kind, "service", name, "err", err)
 	}

@@ -106,9 +106,8 @@ func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 	return x.deploy(ctx, rep, s, sp, rev)
 }
 
-func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
+func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) (err error) {
 	e := x.main // builds, routes and files stay on the main server
-	var err error
 	if err := x.sameData(ctx, s, sp); err != nil {
 		return err
 	}
@@ -216,6 +215,14 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			return err
 		}
 		rep.Logf("mesh address %s", addr)
+		if had.Addr != "" && had.Addr != addr {
+			defer func() {
+				if err != nil { // it still runs on the other server
+					_ = e.st.SetMeshAddr(context.WithoutCancel(ctx), had)
+					e.SyncMesh(context.WithoutCancel(ctx))
+				}
+			}()
+		}
 		// Its containers may only call what the policy lets them: make
 		// sure the policy knows the service before they start.
 		x.SyncMesh(ctx)

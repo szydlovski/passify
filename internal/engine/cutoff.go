@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
-	"strings"
+	"slices"
+	"strconv"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -13,17 +16,20 @@ import (
 	"passify/internal/store"
 )
 
+// CleanUpKind is the kind of the operation that runs CleanUp.
+const CleanUpKind = "clean up"
+
 // CutOff lists the services whose last operation ended with Passify itself
-// (a crash, a reboot) and that CleanUp can put right now.
+// (a crash, a reboot), or whose CleanUp failed, and that can be put right now.
 func (e *Engine) CutOff(ctx context.Context) []string {
-	list, err := e.st.InterruptedOps(ctx)
+	list, err := e.st.InterruptedOps(ctx, CleanUpKind)
 	if err != nil {
 		e.log.Warn("read interrupted operations", "err", err)
 		return nil
 	}
 	var out []string
 	for _, o := range list {
-		if o.Kind == "delete" || o.Kind == "restore" || strings.HasPrefix(o.Kind, "job:") {
+		if o.Kind == "delete" || o.Kind == "restore" {
 			continue // nothing to go back to: the owner tries again
 		}
 		if _, err := e.at(ctx, o.ServiceID); err != nil {
@@ -36,28 +42,28 @@ func (e *Engine) CutOff(ctx context.Context) []string {
 
 // CleanUp ends what an operation that was cut off left behind: containers
 // that never served go, and the one that did runs, or doesn't, as the owner
-// wants.
+// wants. Nothing is removed before the one that serves is known.
 func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID string) error {
 	e = e.main
 	s, err := e.st.Service(ctx, serviceID)
 	if err != nil {
 		return err
 	}
-	if s.Kind == spec.KindStatic || IsSharedDeploy(s.LiveImage) {
-		return e.SyncRoutes(ctx)
+	sync := func() {
+		if err := e.SyncRoutes(ctx); err != nil {
+			rep.Logf("warning: proxy update failed: %v", err) // the next sync tries again
+		}
 	}
-	if err := e.upgradePending(ctx, s.ID); err != nil {
+	if IsSharedDeploy(s.LiveImage) {
+		sync()
+		return nil
+	}
+	if e.upgradePending(ctx, s.ID) != nil || e.convertPending(ctx, s.ID, nil) != nil {
 		return nil // that puts it right
 	}
 	x, err := e.at(ctx, s.ID)
 	if err != nil {
 		return err
-	}
-	if s.Kind == spec.KindCompose {
-		if e.convertPending(ctx, s.ID, nil) != nil {
-			return nil
-		}
-		return x.cleanUpStack(ctx, rep, s)
 	}
 	sp := s.Spec
 	if s.DeployedRevision > 0 {
@@ -65,87 +71,190 @@ func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID strin
 			return err
 		}
 	}
-	// A deploy to another server may have left one there.
-	if id, err := e.ServerID(ctx, s.Spec.Server); err == nil && id != x.server {
-		if y, err := e.on(ctx, id); err == nil {
-			err = y.removeOthers(ctx, rep, s.ID, "", sp.Grace())
-			if err != nil {
-				return err
-			}
+	var done error
+	switch {
+	case s.DeployedRevision == 0:
+		done = x.removeOthers(ctx, rep, s.ID, "", sp.Grace()) // it never ran
+	case s.Kind == spec.KindCompose:
+		s.Spec = sp
+		done = x.cleanUpStack(ctx, rep, s)
+	case s.Kind == spec.KindStatic && !x.Remote(): // files, no container
+	default:
+		var ok bool
+		if ok, done = x.cleanUpContainers(ctx, rep, s, sp); !ok {
+			return done
 		}
 	}
-	live := e.Live(s.ID)
-	if !sp.Stateful() {
-		// Nothing to save in one that never served: no need for a clean exit.
-		if list, err := x.containers(ctx, s.ID); err == nil {
-			for _, c := range list {
-				if containerName(c) != live && c.State == container.StateRunning {
-					_, _ = x.docker.ContainerKill(ctx, c.ID, client.ContainerKillOptions{Signal: "KILL"})
-				}
-			}
+	if s.DeployedRevision > 0 && x.meshActive(ctx) && (s.Kind != spec.KindStatic || x.Remote()) {
+		// A deploy to another server takes the address along.
+		if err := x.ownAddr(ctx, s, sp); err != nil {
+			done = errors.Join(done, err)
 		}
 	}
-	if err := x.removeOthers(ctx, rep, s.ID, live, sp.Grace()); err != nil {
-		return err
+	// A deploy to another server, or from one, may have left some there.
+	for _, y := range e.allViews(ctx) {
+		if y != x {
+			done = errors.Join(done, y.removeOthers(ctx, rep, s.ID, "", sp.Grace()))
+		}
 	}
+	dockerChanged()
+	sync()
+	return done
+}
+
+// ownAddr makes a service's address in the mesh one of this view's server.
+func (x *Engine) ownAddr(ctx context.Context, s store.Service, sp *spec.Service) error {
+	var ports []int
+	if s.Kind == spec.KindCompose {
+		for p := range StackPorts(sp) {
+			if p > 0 {
+				ports = append(ports, p)
+			}
+		}
+		slices.Sort(ports)
+	} else {
+		ports = x.servicePorts(ctx, sp, s.LiveImage)
+	}
+	_, err := x.ensureMeshAddr(ctx, s.ID, ports)
+	return err
+}
+
+// cleanUpContainers leaves a service the container that served last. ok is
+// false when that one is not known: then nothing was touched.
+func (x *Engine) cleanUpContainers(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service) (ok bool, err error) {
+	if x.Live(s.ID) == "" {
+		if err := x.discoverLive(ctx); err != nil { // its server has just come back
+			return false, err
+		}
+	}
+	live := x.Live(s.ID)
 	if live == "" {
-		if s.DeployedRevision > 0 {
-			return fmt.Errorf("%w: deploy it again", errNoLive)
-		}
-		return nil
+		rep.Logf("no container of it is left: deploy it again")
+		return false, nil
 	}
 	in, err := x.docker.ContainerInspect(ctx, live, client.ContainerInspectOptions{})
 	if err != nil {
+		return false, err
+	}
+	if rev, _ := strconv.Atoi(in.Container.Config.Labels[LabelRevision]); rev > s.DeployedRevision && s.Desired == "running" {
+		// Cut off just when it had taken over.
+		if sp, err = x.st.Spec(ctx, s.ID, rev); err != nil {
+			return false, err
+		}
+		if err := x.st.MarkDeployed(ctx, s.ID, rev, in.Container.Config.Image); err != nil {
+			return false, err
+		}
+	}
+	others := func(running func(container.Summary)) error {
+		list, err := x.containers(ctx, s.ID)
+		for _, c := range list {
+			if containerName(c) != live && c.State == container.StateRunning {
+				running(c)
+			}
+		}
 		return err
+	}
+	if !sp.Stateful() {
+		// Nothing to save in one that never served: no need for a clean exit.
+		_ = others(func(c container.Summary) {
+			_, _ = x.docker.ContainerKill(ctx, c.ID, client.ContainerKillOptions{Signal: "KILL"})
+		})
+	}
+	left := x.removeOthers(ctx, rep, s.ID, live, sp.Grace())
+	if sp.Stateful() && left != nil {
+		// Never two on the same data.
+		busy := false
+		if err := others(func(container.Summary) { busy = true }); err != nil || busy {
+			return true, errors.Join(left, err)
+		}
 	}
 	switch up := in.Container.State.Running || in.Container.State.Restarting; {
 	case up && s.Desired == "stopped":
 		if err := x.stop(ctx, rep, live, sp.Grace()); err != nil {
-			return err
+			return true, err
 		}
 	case !up && s.Desired == "running":
 		if err := x.checkExternal(ctx, s, sp); err != nil {
-			return err
+			return true, err
 		}
 		if _, err := x.docker.ContainerStart(ctx, live, client.ContainerStartOptions{}); err != nil {
-			return err
+			return true, err
 		}
 		rep.Logf("started %s again", live)
 		if err := x.waitHealthy(ctx, rep, live, sp); err != nil {
-			return err
+			rep.Logf("it isn't healthy: %v", err)
 		}
 	default:
 		rep.Logf("%s is as it should be", live)
 	}
-	if err := e.SyncRoutes(ctx); err != nil {
-		rep.Logf("warning: proxy update failed: %v", err) // the next sync tries again
-	}
-	return nil
+	return true, left
 }
 
-// cleanUpStack starts the containers of a stack that were made but not
-// started yet.
+// cleanUpStack finishes what compose had begun: a container that was to
+// replace another goes when that one is still there, and the rest runs, or
+// doesn't, as the owner wants.
 func (x *Engine) cleanUpStack(ctx context.Context, rep *ops.Reporter, s store.Service) error {
 	list, err := x.stackContainers(ctx, s)
 	if err != nil {
 		return err
 	}
-	if s.Desired == "running" {
+	if s.Desired != "running" {
 		for _, c := range list {
-			if c.State != container.StateCreated {
-				continue
+			if c.State == container.StateRunning || c.State == container.StateRestarting {
+				return x.main.composeRun(ctx, rep, s, "stop")
 			}
-			if _, err := x.docker.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
+		}
+		return nil
+	}
+	place := func(c container.Summary) string {
+		return c.Labels[composeServiceLabel] + " " + cmp.Or(c.Labels["com.docker.compose.container-number"], "1")
+	}
+	older := map[string]bool{} // places that have a container which was started
+	replaced := map[string]bool{}
+	oneShots := false
+	for _, c := range list {
+		if c.State != container.StateCreated {
+			older[place(c)] = true
+		}
+		oneShots = oneShots || finished(ctx, x.docker, c)
+	}
+	rest := false
+	for _, c := range list {
+		switch {
+		case c.State == container.StateCreated && older[place(c)]:
+			if _, err := x.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{}); err != nil {
+				return fmt.Errorf("remove %s: %w", containerName(c), err)
+			}
+			replaced[place(c)] = true
+			rep.Logf("removed %s, which was to replace a container that is still there; deploy again to get the new version", containerName(c))
+		case c.State == container.StateCreated, c.State == container.StateExited:
+			rest = true
+		}
+	}
+	if rest && !oneShots {
+		return x.main.composeRun(ctx, rep, s, "start")
+	}
+	// Ones that had done their work must not do it again.
+	for _, c := range list {
+		start := c.State == container.StateCreated && !older[place(c)]
+		if c.State == container.StateExited {
+			in, err := x.docker.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
+			if err != nil {
 				return err
 			}
-			rep.Logf("started %s", containerName(c))
+			p := in.Container.HostConfig.RestartPolicy
+			start = replaced[place(c)] || p.IsAlways() || p.IsUnlessStopped()
 		}
+		if !start {
+			continue
+		}
+		if _, err := x.docker.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
+			return fmt.Errorf("start %s: %w", containerName(c), err)
+		}
+		rep.Logf("started %s", containerName(c))
 	}
-	dockerChanged()
 	if x.Remote() || x.meshActive(ctx) {
-		if err := x.rememberStack(ctx, s); err != nil {
-			return err
-		}
+		return x.rememberStack(ctx, s)
 	}
-	return x.main.SyncRoutes(ctx)
+	return nil
 }

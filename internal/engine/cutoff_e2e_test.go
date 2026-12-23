@@ -137,3 +137,75 @@ func TestE2EStackKeepsItsNetwork(t *testing.T) {
 		}
 	}
 }
+
+// Compose ends in the middle of replacing a container: the old one runs
+// again, never both on the same data.
+func TestE2EStackCutOff(t *testing.T) {
+	image(t, "nginx:alpine")
+	b := openBench(t, t.TempDir(), "stackcut")
+	s, err := b.e.st.CreateService(context.Background(), b.env.ID, "web", "test", &spec.Service{Kind: spec.KindCompose,
+		Compose: &spec.Compose{Inline: "services:\n  db:\n    image: nginx:alpine\n    volumes: [\"data:/data\"]\n  side:\n    image: nginx:alpine\n  once:\n    image: nginx:alpine\n    command: [\"true\"]\nvolumes:\n  data: {}\n"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.Deploy(ctx, rep, s, s.Spec, s.Revision) })
+	s = b.service(s.ID)
+	t.Cleanup(func() {
+		b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error {
+			return b.e.Remove(ctx, rep, s, s.Spec, true, false)
+		})
+	})
+	db, side, once := "stackcut-production-web-db-1", "stackcut-production-web-side-1", "stackcut-production-web-once-1"
+	docker(t, "wait", once)
+	ran := docker(t, "inspect", "-f", "{{.State.StartedAt}}", once)
+	cleanUp := func() {
+		t.Helper()
+		b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.CleanUp(ctx, rep, s.ID) })
+	}
+	up := func(name string) string { return docker(t, "inspect", "-f", "{{.State.Running}}", name) }
+
+	docker(t, "create", "--name", "stackcut-new_db", "--label", LabelService+"="+s.ID, "--label", LabelKind+"=compose", "--label", LabelProject+"=stackcut",
+		"--label", "com.docker.compose.project="+composeProject(s), "--label", composeServiceLabel+"=db", "nginx:alpine")
+	docker(t, "stop", db)
+	cleanUp()
+	if left := docker(t, "ps", "-aq", "--filter", "name=stackcut-new_db"); left != "" {
+		t.Error("the replacement is still there")
+	}
+	if up(db) != "true" || up(side) != "true" {
+		t.Errorf("db runs %s, side runs %s", up(db), up(side))
+	}
+	if now := docker(t, "inspect", "-f", "{{.State.StartedAt}}", once); now != ran {
+		t.Error("a container that had done its work ran again")
+	}
+
+	// A stop that got half way.
+	docker(t, "stop", side)
+	if err := b.e.st.SetDesired(context.Background(), s.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	cleanUp()
+	if up(db) != "false" || up(side) != "false" {
+		t.Errorf("db runs %s, side runs %s after a stop", up(db), up(side))
+	}
+}
+
+// A clean up that doesn't know which container serves touches none.
+func TestE2ECleanUpKnowsNothing(t *testing.T) {
+	image(t, "nginx:alpine")
+	b := openBench(t, t.TempDir(), "cutblind")
+	ctx := context.Background()
+	s, err := b.e.st.CreateService(ctx, b.env.ID, "web", "test", &spec.Service{Kind: spec.KindApp, Image: "nginx:alpine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.Deploy(ctx, rep, s, s.Spec, s.Revision) })
+	good := b.e.Live(s.ID)
+	// As right after a start, for a service on another server.
+	b.e.mu.Lock()
+	delete(b.e.live, s.ID)
+	b.e.mu.Unlock()
+	b.must(s.ID, func(ctx context.Context, rep *ops.Reporter) error { return b.e.CleanUp(ctx, rep, s.ID) })
+	if got := docker(t, "inspect", "-f", "{{.State.Running}}", good); got != "true" || b.e.Live(s.ID) != good {
+		t.Errorf("running %s, live %q", got, b.e.Live(s.ID))
+	}
+}

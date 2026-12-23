@@ -125,12 +125,13 @@ func Open(path string, box *secret.Box) (*Store, error) {
 // interrupted is the error of operations that ended with Passify itself.
 const interrupted = "interrupted: daemon restarted"
 
-// InterruptedOps are the last operations of services, where Passify ended
-// before they did.
-func (s *Store) InterruptedOps(ctx context.Context) ([]Operation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations o WHERE state='failed' AND error=?
-		AND service_id IN (SELECT id FROM services)
-		AND NOT EXISTS (SELECT 1 FROM operations n WHERE n.service_id=o.service_id AND n.created_at>o.created_at)`, interrupted)
+// InterruptedOps are the last operations of services (not counting cron
+// jobs), where Passify ended before they did, or that failed and are of the
+// kind retry.
+func (s *Store) InterruptedOps(ctx context.Context, retry string) ([]Operation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opCols+` FROM operations o WHERE state='failed' AND (error=? OR kind=?)
+		AND kind NOT LIKE 'job:%' AND service_id IN (SELECT id FROM services)
+		AND NOT EXISTS (SELECT 1 FROM operations n WHERE n.service_id=o.service_id AND n.kind NOT LIKE 'job:%' AND n.created_at>o.created_at)`, interrupted, retry)
 	if err != nil {
 		return nil, err
 	}
