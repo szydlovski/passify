@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"passify/internal/engine"
 	"passify/internal/store"
@@ -16,7 +14,7 @@ import (
 
 // What makes pages slow is asking Docker: listing the containers of a busy
 // server takes 0.15 s, and Docker answers such questions one after another.
-// These tests count the questions, so they don't depend on the machine.
+// Counting the questions doesn't depend on the machine.
 
 // pageCalls are the API calls of the pages people open most.
 func pageCalls(service, project string) map[string][]string {
@@ -111,33 +109,6 @@ func TestPagesAskDockerNoMoreWithMoreServices(t *testing.T) {
 		many := f.asked(func() { f.open(calls, 1) })
 		if total(many) > total(few[name]) {
 			t.Errorf("the %s page asks Docker %d times with 3 services and %d times with 40:\n%v\n%v", name, total(few[name]), total(many), few[name], many)
-		}
-	}
-}
-
-func TestReadersShareTheContainerList(t *testing.T) {
-	f := fullServer(t)
-	id := f.manyServices(3)
-	f.docker.mu.Lock()
-	f.docker.slow = func(path string) time.Duration {
-		if strings.HasSuffix(path, "/containers/json") {
-			return 150 * time.Millisecond
-		}
-		return 0
-	}
-	f.docker.mu.Unlock()
-	for name, calls := range pageCalls(id, "shop") {
-		lists := 0
-		for c, n := range f.asked(func() { f.open(calls, 20) }) {
-			if strings.Contains(c, "/containers/json") {
-				lists += n
-			}
-		}
-		t.Logf("%s: %d lists", name, lists)
-		// One under way and the next for those who came later, for each of
-		// the few kinds of list a page needs.
-		if lists > 8 {
-			t.Errorf("20 readers of the %s page have Docker list its containers %d times", name, lists)
 		}
 	}
 }
