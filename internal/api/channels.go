@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 
 	"passify/internal/alert"
+	"passify/internal/mcp"
 )
 
 // channelsView is the chat part of the notification settings. The bot
@@ -29,19 +31,34 @@ func viewChannels(c alert.Channels) channelsView {
 	return v
 }
 
-// keepChannels: settings an older panel or agent doesn't send keep their
-// values.
-func keepChannels(sent map[string]json.RawMessage, cur alert.Channels, req *alert.Channels) {
-	if _, ok := sent["discordUrl"]; !ok {
+// keepAlerts fills req with the current value of every setting the request
+// left out, or sent back hidden as a read-only user sees it.
+func keepAlerts(sent map[string]json.RawMessage, cur alert.Config, req *alert.Config) {
+	given := map[string]bool{}
+	for k := range sent {
+		given[strings.ToLower(k)] = true // encoding/json takes any case
+	}
+	for name, keep := range map[string]func(){
+		"email":            func() { req.Email = cur.Email },
+		"webhookUrl":       func() { req.WebhookURL = cur.WebhookURL },
+		"failedOperations": func() { req.FailedOperations = cur.FailedOperations },
+		"diskFreePercent":  func() { req.DiskFreePercent = cur.DiskFreePercent },
+		"cpuPercent":       func() { req.CPUPercent = cur.CPUPercent },
+		"memoryPercent":    func() { req.MemoryPercent = cur.MemoryPercent },
+		"restarts":         func() { req.Restarts = cur.Restarts },
+		"discordUrl":       func() { req.DiscordURL = cur.DiscordURL },
+		"telegram":         func() { req.Telegram = cur.Telegram },
+		"serverOffline":    func() { req.ServerOffline = cur.ServerOffline },
+		"certificates":     func() { req.Certificates = cur.Certificates },
+	} {
+		if !given[strings.ToLower(name)] {
+			keep()
+		}
+	}
+	if req.WebhookURL == mcp.Hidden {
+		req.WebhookURL = cur.WebhookURL
+	}
+	if req.DiscordURL == mcp.Hidden {
 		req.DiscordURL = cur.DiscordURL
-	}
-	if _, ok := sent["telegram"]; !ok {
-		req.Telegram = cur.Telegram
-	}
-	if _, ok := sent["serverOffline"]; !ok {
-		req.ServerOffline = cur.ServerOffline
-	}
-	if _, ok := sent["certificates"]; !ok {
-		req.Certificates = cur.Certificates
 	}
 }

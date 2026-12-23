@@ -160,10 +160,12 @@ type applyAnswer struct {
 			Action  string `json:"action"`
 			Error   string `json:"error"`
 			Plan    *struct {
-				Summary string `json:"summary"`
+				Summary  string   `json:"summary"`
+				Warnings []string `json:"warnings"`
 			} `json:"plan"`
 		} `json:"changes"`
-		Inputs []struct {
+		Problems []string `json:"problems"`
+		Inputs   []struct {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 			Set         bool   `json:"set"`
@@ -172,6 +174,21 @@ type applyAnswer struct {
 	} `json:"plan"`
 	Deploying []string            `json:"deploying"`
 	Waiting   map[string][]string `json:"waiting"`
+}
+
+// refused is an error when the plan can't be applied, so that a script
+// checking a file with it fails.
+func (r applyAnswer) refused() error {
+	n := len(r.Plan.Problems)
+	for _, ch := range r.Plan.Changes {
+		if ch.Action == "error" {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return errors.New("this file can't be applied until that is fixed")
 }
 
 func (a *app) cmdUp(ctx context.Context, c *mcp.Client, args []string) error {
@@ -229,7 +246,7 @@ func (a *app) cmdUp(ctx context.Context, c *mcp.Client, args []string) error {
 		var res applyAnswer
 		_ = json.Unmarshal([]byte(`{"plan":`+string(plan)+`}`), &res)
 		a.printApply(res, false)
-		return nil
+		return res.refused()
 	}
 	started := time.Now().UTC().Add(-2 * time.Second)
 	var res applyAnswer
@@ -256,6 +273,14 @@ func (a *app) printApply(res applyAnswer, applied bool) {
 			line += ": " + ch.Plan.Summary
 		}
 		fmt.Fprintf(a.err, "  %-16s %s\n", ch.Service, line)
+		if ch.Plan != nil {
+			for _, w := range ch.Plan.Warnings {
+				fmt.Fprintf(a.err, "! %s: %s\n", ch.Service, w)
+			}
+		}
+	}
+	for _, p := range res.Plan.Problems {
+		fmt.Fprintln(a.err, "error:", p)
 	}
 	for _, in := range res.Plan.Inputs {
 		if !in.Set && !in.Generate {
@@ -724,14 +749,16 @@ func (a *app) cmdStack(ctx context.Context, c *mcp.Client, args []string) error 
 			if err := c.JSON(ctx, "POST", at+"/plan", nil, body, &plan); err != nil {
 				return err
 			}
-			if a.json {
-				_, err := a.out.Write(append(plan, '\n'))
-				return err
-			}
 			var res applyAnswer
 			_ = json.Unmarshal([]byte(`{"plan":`+string(plan)+`}`), &res)
+			if a.json {
+				if _, err := a.out.Write(append(plan, '\n')); err != nil {
+					return err
+				}
+				return res.refused()
+			}
 			a.printApply(res, false)
-			return nil
+			return res.refused()
 		}
 		if *noDeploy {
 			body["deploy"] = false

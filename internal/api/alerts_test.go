@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -64,5 +66,53 @@ func TestNotificationsAPI(t *testing.T) {
 	}
 	if rec := call("DELETE", "/api/v1/system/alerts/devices/"+d.ID, "", s.unsubscribePush, d.ID); rec.Code != 404 {
 		t.Fatalf("unsubscribe twice: %d", rec.Code)
+	}
+}
+
+// A request that changes one setting leaves the others alone; an explicit
+// empty value still turns one off.
+func TestAlertSettingsLeftOutAreKept(t *testing.T) {
+	f := fullServer(t)
+	const at = "/api/v1/system/alerts"
+	config := func() alert.Config {
+		t.Helper()
+		c, err := f.s.alerts.Config(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	f.want(200, "PUT", at, map[string]any{
+		"email":      map[string]any{"provider": "resend", "from": "a@example.com", "to": []string{"b@example.com"}, "resendApiKey": "re_1"},
+		"webhookUrl": "https://hooks.example.com/x", "failedOperations": true, "diskFreePercent": 15, "cpuPercent": 80, "memoryPercent": 70, "restarts": true,
+		"discordUrl": "https://discord.com/api/webhooks/1/b", "telegram": map[string]any{"botToken": "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", "chat": "42"}, "certificates": true,
+	}, nil)
+	want := config()
+	f.want(200, "PUT", at, map[string]any{"serverOffline": true}, nil)
+	want.ServerOffline = true
+	if got := config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after changing one setting:\n%+v, want\n%+v", got, want)
+	}
+
+	f.want(200, "PUT", at, map[string]any{"email": nil, "webhookUrl": "", "failedOperations": false, "diskFreePercent": 0}, nil)
+	want.Email, want.WebhookURL, want.FailedOperations, want.DiskFreePercent = nil, "", false, 0
+	if got := config(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after turning four off:\n%+v, want\n%+v", got, want)
+	}
+
+	req := httptest.NewRequest("PUT", at, strings.NewReader(`{"certificates":false}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	f.s.wrap(f.s.putAlerts).ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Errorf("broken JSON: %d %s", rec.Code, rec.Body)
+	}
+
+	// Settings that can't be read are not replaced.
+	if err := f.s.st.SetSetting(context.Background(), "alerts", []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.do("PUT", at, map[string]any{"serverOffline": true}, nil); code < 500 {
+		t.Errorf("saved over unreadable settings: %d", code)
 	}
 }
