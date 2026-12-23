@@ -218,6 +218,6 @@ func (s *Server) installRelease(ctx context.Context, version, who string) error 
 		return fmt.Errorf("download: %w", err)
 	}
 	defer rc.Close()
-	_, err = s.installBinary(dctx, exe, rc, url, sum, who, 10*time.Minute)
+	_, err = s.installBinary(dctx, exe, rc, url, sum, who, 10*time.Minute, false)
 	return err
 }

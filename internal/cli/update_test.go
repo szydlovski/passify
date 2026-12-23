@@ -67,6 +67,22 @@ func TestUpdateUploadsAndWaits(t *testing.T) {
 	if body["release"] != "1.5.1" {
 		t.Errorf("release body %v", body)
 	}
+	// Going back to an older version is said on purpose.
+	asked := ""
+	f.handle("POST /system/update", func(w http.ResponseWriter, r *http.Request) {
+		if asked = r.URL.Query().Get("older"); asked != "1" {
+			w.WriteHeader(409)
+			_, _ = io.WriteString(w, `{"error":{"code":"older_version","message":"Open to everyone: staff.example.com","hint":"passify update --older"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"from":"2.0.0","to":"1.6.4"}`)
+	})
+	if _, _, err := cli("update", "1.6.4"); err == nil || !strings.Contains(err.Error(), "staff.example.com") || !strings.Contains(err.Error(), "--older") {
+		t.Errorf("older, not asked: %v", err)
+	}
+	if _, _, err := cli("update", "1.6.4", "--older", "--no-wait"); err != nil || asked != "1" {
+		t.Errorf("older, asked: %v %q", err, asked)
+	}
 	if _, _, err := cli("update", "1.5.1", "--file", bin); err == nil {
 		t.Error("version and --file together should be refused")
 	}

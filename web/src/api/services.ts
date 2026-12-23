@@ -213,8 +213,8 @@ export const servicesApi = {
     call<{ variables: ProjectVars }>("PUT", `/projects/${project}/inputs/${encodeURIComponent(name)}`, { description }),
   deleteInput: (project: string, name: string) =>
     call<{ variables: ProjectVars }>("DELETE", `/projects/${project}/inputs/${encodeURIComponent(name)}`),
-  updatePassify: async (file: File) => {
-    const res = await fetch("/api/v1/system/update", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+  updatePassify: async (file: File, older = false) => {
+    const res = await fetch("/api/v1/system/update" + (older ? "?older=1" : ""), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const e = data?.error ?? {};
