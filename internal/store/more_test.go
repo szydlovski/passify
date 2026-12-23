@@ -435,3 +435,34 @@ func TestRenameServerKeepsSpecs(t *testing.T) {
 		t.Errorf("unknown: %v", err)
 	}
 }
+
+// A service deleted while a list is being put together is left out of it. One
+// whose spec is missing though it still exists is an error, not an absence.
+func TestWithSpecsLeavesOutTheDeleted(t *testing.T) {
+	st, _ := open(t)
+	ctx := context.Background()
+	p, err := st.CreateProject(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"api", "web"} {
+		if _, err := st.CreateService(ctx, p.Environments[0].ID, name, "you", &spec.Service{Kind: spec.KindApp, Image: "nginx"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := st.Services(ctx, ServiceFilter{})
+	if err != nil || len(list) != 2 {
+		t.Fatalf("%d services, %v", len(list), err)
+	}
+	if err := st.DeleteService(ctx, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	latest := func(v Service) int { return v.Revision }
+	got, err := st.WithSpecs(ctx, list, latest)
+	if err != nil || len(got) != 1 || got[0].Name != "web" || got[0].Spec == nil {
+		t.Errorf("got %+v, %v; want web alone", got, err)
+	}
+	if _, err := st.WithSpecs(ctx, list, func(Service) int { return 7 }); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a missing spec of a service that exists: %v", err)
+	}
+}

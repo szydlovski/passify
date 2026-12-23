@@ -95,7 +95,7 @@ func write(t *testing.T, dir string, files map[string]string) {
 // Commands this file leaves to other tests.
 var cliElsewhere = map[string]string{
 	"update":  "scripts/e2e-fleet/update.py: replaces the running binary",
-	"move":    "scripts/e2e-fleet/run.sh: needs a second server",
+	"move":    "scripts/e2e-fleet/move.sh: needs a second server",
 	"traffic": "internal/cli tests: this Passify collects no traffic",
 	"db":      "TestClientsCLI only lists; upgrades and moves have their own tests in internal/engine",
 }

@@ -533,14 +533,14 @@ func (s *Server) servicesView(ctx context.Context, f store.ServiceFilter) ([]Ser
 			}
 		}
 	}
+	// Lists carry the spec too: the panel shows sources and domains in
+	// tables, and the API is owner-only anyway.
+	if svcs, err = s.st.WithSpecs(ctx, svcs, func(v store.Service) int { return v.Revision }); err != nil {
+		return nil, err
+	}
 	out := make([]ServiceView, 0, len(svcs))
 	urls := s.serviceURLs(ctx)
 	for _, v := range svcs {
-		// Lists carry the spec too: the panel shows sources and domains in
-		// tables, and the API is owner-only anyway.
-		if v.Spec, err = s.st.Spec(ctx, v.ID, v.Revision); err != nil {
-			return nil, err
-		}
 		sv := s.view(v, statuses)
 		sv.URLs = urls[v.ID]
 		out = append(out, sv)

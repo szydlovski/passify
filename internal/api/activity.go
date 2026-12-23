@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -52,6 +53,9 @@ func (s *Server) projectActivity(w http.ResponseWriter, r *http.Request) error {
 		}
 		for _, rv := range revs {
 			cur, err := s.st.Spec(ctx, v.ID, rv.Revision)
+			if errors.Is(err, store.ErrNotFound) {
+				break // deleted just now
+			}
 			if err != nil {
 				return err
 			}

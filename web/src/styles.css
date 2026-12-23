@@ -420,7 +420,7 @@ a.op-progress:hover { background: var(--surface-2); color: inherit; }
 .list-head a { font-size: 13px; color: var(--muted); }
 .list-head a:hover { color: var(--text); }
 .pager { display: flex; justify-content: space-between; align-items: center; gap: calc(12px * var(--d)); padding: calc(10px * var(--d)) calc(16px * var(--d)); border-top: 1px solid var(--line); font-size: 13px; }
-.op-row .top { display: flex; justify-content: space-between; gap: calc(10px * var(--d)); font-size: 13px; }
+.op-row .top { overflow-wrap: anywhere; display: flex; justify-content: space-between; gap: calc(10px * var(--d)); font-size: 13px; }
 .op-row .meta { font: 11px var(--mono); color: var(--faint); }
 
 .terminal { border: 1px solid var(--line); border-radius: var(--radius); background: var(--code-bg); overflow: hidden; }

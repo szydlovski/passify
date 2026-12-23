@@ -354,8 +354,19 @@ func staticResponse(code int, body string) map[string]any {
 }
 
 // Load replaces Caddy's running config. Caddy applies it atomically: on
-// error the old config keeps serving.
+// error the old config keeps serving. The config it already runs changes
+// nothing.
 func (c *Caddy) Load(ctx context.Context, routes []Route) error {
+	return c.load(ctx, routes, false)
+}
+
+// Reload is Load, but starts afresh even with the same config: Caddy lets go
+// of the idle connections it kept to services.
+func (c *Caddy) Reload(ctx context.Context, routes []Route) error {
+	return c.load(ctx, routes, true)
+}
+
+func (c *Caddy) load(ctx context.Context, routes []Route, force bool) error {
 	body, err := json.Marshal(c.Render(routes))
 	if err != nil {
 		return err
@@ -365,6 +376,9 @@ func (c *Caddy) Load(ctx context.Context, routes []Route) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if force {
+		req.Header.Set("Cache-Control", "must-revalidate")
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("caddy admin: %w", err)
