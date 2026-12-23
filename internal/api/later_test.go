@@ -3,11 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"passify/internal/fleet"
 	"passify/internal/ops"
+	"passify/internal/spec"
 	"passify/internal/store"
 )
 
@@ -219,5 +223,30 @@ func TestWaitingDeployWaitsForItsServer(t *testing.T) {
 	f.s.runLater(ctx)
 	if all, _ := f.s.waitingDeploys(ctx); len(all) != 0 || f.runner.Busy(far.ID) == "" {
 		t.Errorf("not started: %v", all)
+	}
+}
+
+// A database of a stack file whose server went away while it was busy holds
+// back none of the file's other services, and is deployed later.
+func TestWaitingDeployHoldsBackNoOthers(t *testing.T) {
+	f := fullServer(t)
+	_, far := deadServer(t, f)
+	defer fleet.SetDial(func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no route to host") })()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	web, _ := f.st.Service(ctx, deployedService(t, f, "web", map[string]any{"kind": "app", "image": "nginx:1"}))
+	far.Kind = spec.KindDatabase // it goes first
+	release := f.hold(far.ID)
+	time.AfterFunc(200*time.Millisecond, release)
+	failed := f.s.deployAll(ctx, []store.Service{far, web}, "GitHub push", nil)
+	if ctx.Err() != nil {
+		t.Error("it waited for the server")
+	}
+	if len(failed) != 1 || !strings.Contains(failed[far.Name], "once it does") {
+		t.Errorf("failed: %v", failed)
+	}
+	f.deploysBy(web.ID, "GitHub push")
+	if all, _ := f.s.waitingDeploys(ctx); all[far.ID] != "GitHub push" {
+		t.Errorf("lost: %v", all)
 	}
 }
