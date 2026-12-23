@@ -26,8 +26,9 @@ func mustWait(err error) bool {
 }
 
 // deployLater notes that v is to be deployed when it is free. The channel
-// gives the operation once it runs, and closes without one when the service
-// is gone or can't be deployed.
+// gives the operation once it runs, or an empty one when its server is away:
+// it still runs later, but that may take days. It closes without any when the
+// service is gone or can't be deployed.
 func (s *Server) deployLater(ctx context.Context, v store.Service, who string) (<-chan store.Operation, error) {
 	ctx = context.WithoutCancel(ctx)
 	ch := make(chan store.Operation, 1)
@@ -85,7 +86,8 @@ func (s *Server) runLater(ctx context.Context) {
 		if s.runner.Busy(id) != "" {
 			continue
 		}
-		if v, err := s.st.Service(ctx, id); err == nil && s.eng.DeployMustWait(ctx, v) {
+		if v, err := s.st.Service(ctx, id); err == nil && (s.eng.MoveMustWait(ctx, id, false) || s.eng.DeployMustWait(ctx, v)) {
+			s.answerLater(id, &store.Operation{})
 			continue
 		}
 		op, err := s.startDeployAs(ctx, store.Service{ID: id}, who)
@@ -106,9 +108,19 @@ func (s *Server) dropWaiting(ctx context.Context, all map[string]string, id stri
 	if err := s.saveWaiting(ctx, all); err != nil {
 		s.log.Warn("waiting deploys", "err", err)
 	}
+	if op.ID != "" {
+		s.answerLater(id, &op)
+	} else {
+		s.answerLater(id, nil)
+	}
+}
+
+// answerLater tells those who wait for a deploy (deployLater) what became of
+// it. The caller holds laterMu.
+func (s *Server) answerLater(id string, op *store.Operation) {
 	for _, ch := range s.laterCh[id] {
-		if op.ID != "" {
-			ch <- op
+		if op != nil {
+			ch <- *op
 		}
 		close(ch)
 	}
