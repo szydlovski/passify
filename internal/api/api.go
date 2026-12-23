@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"passify/internal/alert"
@@ -48,6 +49,8 @@ type Server struct {
 	token   string
 	hookKey string
 	rel     releaseCache
+
+	redeployMu sync.Mutex // redeployKey
 
 	dns      *dns.Manager
 	panel    fs.FS // built panel to serve, if any
@@ -107,6 +110,9 @@ func New(st *store.Store, eng *engine.Engine, runner *ops.Runner, hub *ops.Hub, 
 	}
 	if eng != nil {
 		eng.SetRouteHook(s.routeHook)
+		if runner != nil {
+			runner.Refuse(s.refuseWhileMoving)
+		}
 	}
 	return s
 }

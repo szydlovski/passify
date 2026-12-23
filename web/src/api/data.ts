@@ -44,6 +44,12 @@ export interface MetricSample {
 export interface ServerMetrics { range: string; step: number; points: MetricSample[]; latest: MetricSample | null; services: Record<string, string> }
 export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; registryRemoved: number; registryReclaimed: number; errors?: string[] }
 
+// DataMovePlan: what moving a service to another server with its data does.
+export interface DataMovePlan {
+  from: string; to: string; bytes: number; free: number;
+  volumes: { name: string; volume: string; bytes: number }[]; replaces?: string[]; callers?: string[]; notes?: string[];
+}
+
 // Kept: an old copy of a service's data, deleted at until.
 export interface Kept { id: string; kind: "upgrade" | "move"; label: string; server?: string; volumes: string[]; external?: boolean; since: string; until: string }
 
@@ -68,6 +74,9 @@ export const dataApi = {
   composeDatabases: (id: string) => call<{ databases: ComposeDB[]; moving?: { service: string; name: string; waiting: boolean } | null }>("GET", `/services/${id}/databases`),
   adoptDatabase: (id: string, name: string, adopted: boolean) => call<{ databases: ComposeDB[] }>("PUT", `/services/${id}/databases/${encodeURIComponent(name)}`, { adopted }),
   upgradeDatabase: (id: string, body: { version: string; image?: string }) => call<Operation>("POST", `/services/${id}/database/upgrade`, body),
+  // Measuring the data walks every file.
+  planMove: (id: string, server: string) => call<DataMovePlan>("POST", `/services/${id}/move`, { server, plan: true }, false, 15 * 60_000),
+  moveWithData: (id: string, server: string, replace: boolean) => call<Operation>("POST", `/services/${id}/move`, { server, replace }, false, 15 * 60_000),
   kept: (id: string) => call<Kept[]>("GET", `/services/${id}/kept`),
   deleteKept: (id: string, kept: string) => call<void>("DELETE", `/services/${id}/kept/${kept}`),
   restoreKept: (id: string, kept: string) => call<Operation>("POST", `/services/${id}/kept/${kept}/restore`),

@@ -5,7 +5,7 @@ export interface S3Config { endpoint: string; region: string; bucket: string; pr
 export type BackupKind = "system" | "apps";
 
 export interface BackupItem {
-  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "sqlite" | "volume" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
+  kind: "data" | "postgres" | "mysql" | "mariadb" | "mongo" | "sqlite" | "volume" | "bucket" | "service"; name: string; serviceId?: string; service?: string; database?: string; volume?: string;
   size: number; verified: boolean; uploaded: boolean; local?: boolean; copies?: BackupCopy[]; error?: string;
 }
 
@@ -31,12 +31,12 @@ export type StorageLocation = Omit<S3Config, "secretAccessKey"> & {
   sftp?: Omit<SFTPInput, "password" | "privateKey"> & { fingerprint: string; hasPassword: boolean; hasKey: boolean };
 };
 // targets: null follows the usual places, [] keeps copies on this server only.
-export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[]; sqlite?: string[]; targets: TargetInput[] | null }
+export interface BackupPolicy { serviceId: string; enabled: boolean; hour: number; databases?: string[]; volumes?: string[]; sqlite?: string[]; bucket?: boolean; targets: TargetInput[] | null }
 
 export interface Backups {
   system: BackupDestination & { enabled: boolean; hour: number; running?: string; runs: BackupRun[]; warning?: string };
   apps: BackupDestination & {
-    services: { serviceId: string; service: string; kind: string; databases: string[]; volumes: string[]; policy?: BackupPolicy; targets: BackupTarget[] }[];
+    services: { serviceId: string; service: string; kind: string; databases: string[]; volumes: string[]; bucket?: boolean; policy?: BackupPolicy; targets: BackupTarget[] }[];
     running?: string; runs: BackupRun[]; warning?: string;
   };
 }
@@ -58,7 +58,7 @@ export const backupsApi = {
   backups: () => call<Backups>("GET", "/backups"),
   setSystemBackups: (body: { enabled: boolean; hour: number; keepLocal: number; targets: TargetInput[] }) => call<Backups>("PUT", "/backups/system", body),
   setAppBackups: (body: { local: boolean; keepLocal: number; targets: TargetInput[] }) => call<Backups>("PUT", "/backups/apps", body),
-  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[]; sqlite: string[]; targets: TargetInput[] | null }) =>
+  setBackupPolicy: (service: string, body: { enabled: boolean; hour: number; databases: string[]; volumes: string[]; sqlite: string[]; bucket: boolean; targets: TargetInput[] | null }) =>
     call<Backups>("PUT", `/backups/apps/services/${encodeURIComponent(service)}`, body),
   storage: () => call<{ locations: StorageLocation[] }>("GET", "/storage"),
   saveStorage: (id: string | null, body: StorageInput) => call<StorageLocation>(id ? "PUT" : "POST", id ? `/storage/${id}` : "/storage", body),

@@ -85,6 +85,14 @@ type Runner struct {
 	wg      sync.WaitGroup
 
 	onFinish func(store.Operation)
+	refuse   func(context.Context, Request) error
+}
+
+// Refuse registers fn to say why a request can't start now.
+func (r *Runner) Refuse(fn func(context.Context, Request) error) {
+	r.mu.Lock()
+	r.refuse = fn
+	r.mu.Unlock()
 }
 
 // OnFinish registers fn to run after every operation ends (alerts).
@@ -156,6 +164,11 @@ func (r *Runner) Start(ctx context.Context, req Request, job Job) (store.Operati
 			return cur, err
 		}
 		return cur, &BusyError{Op: cur}
+	}
+	if r.refuse != nil {
+		if err := r.refuse(ctx, req); err != nil {
+			return store.Operation{}, err
+		}
 	}
 	steps := make([]store.Step, len(req.Steps))
 	for i, n := range req.Steps {

@@ -135,6 +135,8 @@ type shared struct {
 
 	// moved follows a database's move out of a stack (OnDatabaseMoved).
 	moved func(ctx context.Context, stackID, composeService, db string)
+	// relocated follows a move to another server (OnMoved).
+	relocated func(ctx context.Context, serviceID string, callers []string)
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
@@ -150,6 +152,7 @@ type shared struct {
 
 	websites   sync.Map     // service id → what its bucket's website was last set to
 	upgradeMu  sync.Mutex   // serializes changes to the stored database upgrades
+	addrMu     sync.Mutex   // serializes picking addresses in the mesh
 	keptMu     sync.Mutex   // serializes changes to the stored old copies
 	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
 	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time

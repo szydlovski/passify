@@ -77,6 +77,9 @@ func deploySteps(sp *spec.Service) []string {
 // server, carried there through the registry.
 func (e *Engine) Deploy(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, rev int) error {
 	e = e.main
+	if err := e.movePending(ctx, s.ID); err != nil {
+		return err
+	}
 	sp, err := e.resolved(ctx, s.EnvID, sp)
 	if err != nil {
 		return err
@@ -174,6 +177,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 			}
 			break
 		}
+		if ctx.Value(otherDataKey{}) != nil && x.imageExists(ctx, image) {
+			break // fetched while the service still ran
+		}
 		w := rep.Writer()
 		var out io.Writer = w
 		if sp.Kind == spec.KindBucket {
@@ -228,7 +234,12 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		// sure the policy knows the service before they start.
 		x.SyncMesh(ctx)
 		if had.Addr != addr {
-			if names := x.staleCallers(ctx, s, time.Now()); len(names) > 0 {
+			names := x.staleCallers(ctx, s, time.Now())
+			if had.Addr != "" { // it had another address before
+				apps, stacks := e.callersOf(ctx, s)
+				names = append(apps, stacks...)
+			}
+			if len(names) > 0 && ctx.Value(otherDataKey{}) == nil {
 				rep.Logf("%s now runs on another server than %s: redeploy them if they call it by name", s.Name, strings.Join(names, ", "))
 			}
 		}
@@ -316,6 +327,9 @@ func (x *Engine) deploy(ctx context.Context, rep *ops.Reporter, s store.Service,
 		e.setPlaced(s.ID, prevServer)
 		e.setLive(s.ID, prevLive)
 		return x.recover(ctx, rep, sp, old, name, err)
+	}
+	if prevServer != x.server {
+		e.backOnKept(ctx, s.ID, x.server)
 	}
 	_ = e.st.SetOpImage(ctx, rep.OpID(), image)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
@@ -823,6 +837,9 @@ func (e *Engine) Restart(ctx context.Context, rep *ops.Reporter, s store.Service
 // service's server can't be reached, it fails unless force is set: then
 // the service is let go now and cleaned up there when the server is back.
 func (e *Engine) Remove(ctx context.Context, rep *ops.Reporter, s store.Service, sp *spec.Service, purge, force bool) error {
+	if err := e.main.abandonMove(ctx, rep, s.ID, force); err != nil {
+		return err
+	}
 	if sp.Kind == spec.KindDatabase {
 		if err := e.convertPending(ctx, s.ID, nil); err != nil {
 			return err

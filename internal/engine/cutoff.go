@@ -56,7 +56,7 @@ func (e *Engine) CleanUp(ctx context.Context, rep *ops.Reporter, serviceID strin
 	}
 	if IsSharedDeploy(s.LiveImage) {
 		sync()
-		return nil
+		return e.cleanUpShared(ctx, rep, s)
 	}
 	if e.upgradePending(ctx, s.ID) != nil || e.convertPending(ctx, s.ID, nil) != nil {
 		return nil // that puts it right
@@ -257,4 +257,28 @@ func (x *Engine) cleanUpStack(ctx context.Context, rep *ops.Reporter, s store.Se
 		return x.rememberStack(ctx, s)
 	}
 	return nil
+}
+
+// cleanUpShared closes a stopped database or bucket on a shared server: a
+// stop that was cut off may have left it open. The next start opens it, and
+// one that runs is opened again the way it was deployed.
+func (e *Engine) cleanUpShared(ctx context.Context, rep *ops.Reporter, s store.Service) error {
+	sp, err := e.st.Spec(ctx, s.ID, s.DeployedRevision)
+	if err != nil {
+		return err
+	}
+	stopped := s.Desired == "stopped"
+	if sp.Kind == spec.KindBucket {
+		if !e.storageRunning(ctx) {
+			return errors.New("the shared storage server isn't running")
+		}
+		if stopped {
+			return e.closeBucket(ctx, s, sp.Bucket)
+		}
+		return e.setupOne(ctx, rep, s, SharedStorageName, sp)
+	}
+	if !e.sharedRunning(ctx) {
+		return errors.New("the shared Postgres server isn't running")
+	}
+	return e.sharedLogin(ctx, sp.Database, !stopped)
 }

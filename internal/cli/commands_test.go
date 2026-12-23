@@ -478,6 +478,25 @@ func TestMachinesAndMove(t *testing.T) {
 	if _, _, err := cli("move", "acme.production.db"); err == nil {
 		t.Error("move without a server")
 	}
+
+	// With its data: the plan first, and older data there needs --replace.
+	const path = "POST /services/acme.production.db/move"
+	f.on(path, `{"bytes":2048,"free":1048576,"volumes":[{"name":"data","bytes":2048}],"callers":["web"],"replaces":["data"]}`)
+	out, _, err = cli("move", "acme.production.db", "main", "--with-data", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "--replace") || f.body(path)["plan"] != true {
+		t.Errorf("older data there: %v %v", err, f.body(path))
+	}
+	contains(t, "plan of a move", out, "to the main server with", "data", "deployed again afterwards: web", "data from before there is deleted")
+	if _, _, err := cli("move", "acme.production.db", "main", "--with-data", "--replace"); err == nil || f.body(path)["plan"] != true {
+		t.Errorf("moved without --yes: %v", err)
+	}
+	mustCLI(t, "move", "acme.production.db", "main", "--with-data", "--replace", "--yes", "--no-wait")
+	if b := f.body(path); b["plan"] != nil || b["replace"] != true || b["server"] != "" {
+		t.Errorf("move sent %v", b)
+	}
+	if _, _, err := cli("move", "acme.production.db", "main", "--replace"); err == nil {
+		t.Error("--replace without --with-data")
+	}
 }
 
 func TestTraffic(t *testing.T) {

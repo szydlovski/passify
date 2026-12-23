@@ -215,6 +215,14 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 			return err
 		}
 	}
+	if ctx.Value(prepareOnlyKey{}) != nil {
+		err := run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "pull", "--ignore-buildable", "--policy", "missing")
+		if err == nil {
+			err = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "build")
+		}
+		w.Flush()
+		return err
+	}
 	up := []string{"compose", "-p", proj, "-f", file, "-f", override, "up", "-d", "--build", "--pull", "missing"}
 	if e.Converting(ctx, s.ID) == nil {
 		up = append(up, "--remove-orphans")
@@ -227,6 +235,11 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 	_ = run(ctx, w, dir, env, "docker", "compose", "-p", proj, "-f", file, "-f", override, "ps", "-a",
 		"--format", "table {{.Service}}\t{{.State}}\t{{.Status}}")
 	w.Flush()
+	if _, moving := e.moves(ctx)[s.ID]; moving {
+		if err := x.stackSettles(ctx, s); err != nil {
+			return err
+		}
+	}
 	if x.Remote() || x.meshActive(ctx) {
 		// Other servers reach the stack at its own address in the mesh.
 		if err := x.rememberStack(ctx, s); err != nil {
@@ -252,6 +265,9 @@ func (e *Engine) deployCompose(ctx context.Context, rep *ops.Reporter, s store.S
 		return err
 	}
 	e.setPlaced(s.ID, target)
+	if prev != target {
+		e.backOnKept(ctx, s.ID, target)
+	}
 	x.convertDeployed(ctx, s.ID, services)
 	if err := e.SyncRoutesLogged(ctx, rep, s.ID); err != nil {
 		rep.Logf("warning: proxy update failed: %v", err)

@@ -59,7 +59,7 @@ export function ServiceBackups({ s }: { s: Service }) {
             <div className="card-title">Backup job</div>
             <div className="muted" style={{ fontSize: 13 }}>
               {picked ? (p!.enabled ? `Daily at ${hh(p!.hour)}, server time.` : "Paused.") : "Off: pick what to back up."}
-              {" "}{s.spec?.database?.engine === "redis" ? "Redis is saved as its data volume." : s.kind === "database" ? "Databases are saved with the engine's own dump tool." : "Volumes are copied file by file; pick a quiet hour. A SQLite database can be copied on its own, safely while the app runs."}
+              {" "}{s.spec?.database?.engine === "redis" ? "Redis is saved as its data volume." : s.kind === "bucket" ? "Files are read while the bucket runs." : s.kind === "database" ? "Databases are saved with the engine's own dump tool." : "Volumes are copied file by file; pick a quiet hour. A SQLite database can be copied on its own, safely while the app runs."}
             </div>
           </div>
           <button type="button" className="btn" disabled={!picked || starting || !!info.apps.running} onClick={run}>
@@ -98,7 +98,7 @@ export function ProjectBackups({ project, services }: { project: string; service
       setStarting(false);
     }
   };
-  if (!jobs.length) return <Empty title="Nothing to back up">No service in this project has a database or a named volume yet.</Empty>;
+  if (!jobs.length) return <Empty title="Nothing to back up">No service in this project has a database, a bucket or a named volume yet.</Empty>;
   return (
     <div className="card table-wrap">
       <div className="card-pad" style={{ paddingBottom: 8 }}>
