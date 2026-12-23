@@ -53,6 +53,13 @@
 - After a failed first move, other services still find the service by name.
 - A new service stays reachable when the agent on its server restarts right
   after the deploy.
+- Rolling back a service that has moved since keeps it on its server, with its
+  data.
+- `passify stack plan`, `stack apply` and `up`, and the panel's plan for a
+  `passify.json`, say when a changed server leaves data behind.
+- A rename that is refused because the service is busy no longer changes the
+  name.
+- Deleting a service ends its running cron jobs, so its volumes go too.
 - The link between servers no longer reopens its port every minute on machines
   without IPv6.
 

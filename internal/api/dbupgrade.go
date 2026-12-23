@@ -27,6 +27,9 @@ func (s *Server) upgradeDatabase(w http.ResponseWriter, r *http.Request) error {
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
+	if err := s.checkServiceLock(r.Context(), v, "to upgrade it, unlink the file, upgrade the database, set the new version in the file, and link the file again", false); err != nil {
+		return err
+	}
 	if busy := s.runner.Busy(v.ID); busy != "" {
 		op, _ := s.st.Op(r.Context(), busy)
 		return &ops.BusyError{Op: op}
@@ -185,6 +188,9 @@ func (s *Server) restoreKept(w http.ResponseWriter, r *http.Request) error {
 		}
 		if k.Kind == "move" {
 			return errf(422, "other_server", "move the service with its current data, or change its server without the data: it then starts on this copy", "this copy is on another server")
+		}
+		if err := s.checkServiceLock(r.Context(), v, "to go back, unlink the file, go back, set the old version in the file, and link the file again", false); err != nil {
+			return err
 		}
 		who := actor(r)
 		op, err := s.runner.Start(r.Context(), ops.Request{

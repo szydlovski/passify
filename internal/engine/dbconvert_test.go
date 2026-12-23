@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -28,5 +31,16 @@ func TestCarryOverVariables(t *testing.T) {
 	}
 	if want := []string{"its variable BACKUP_KEY_FILE, MARIADB_MASTER_HOST, ODD, POSTGRES_INITDB_WALDIR", "its user 999", "its sysctls"}; !slices.Equal(lost, want) {
 		t.Errorf("lost %q", lost)
+	}
+}
+
+// A syntax error quotes the statement, which may hold a password hash.
+func TestUnquoted(t *testing.T) {
+	err := errors.New(`exit status 1: ERROR 1064 (42000) at line 3: You have an error in your SQL syntax near 'THING ON *.* TO app IDENTIFIED BY PASSWORD '*6B4F'' at line 1`)
+	if got := unquoted(err).Error(); strings.Contains(got, "6B4F") || !strings.Contains(got, "ERROR 1064") {
+		t.Errorf("%s", got)
+	}
+	if err := unquoted(context.Canceled); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
 	}
 }

@@ -281,6 +281,30 @@ func (r *Runner) Cancel(opID string) bool {
 	return false
 }
 
+// EndLocks cancels the operations whose lock starts with prefix and waits
+// until they have ended, or ctx has.
+func (r *Runner) EndLocks(ctx context.Context, prefix string) {
+	for {
+		n := 0
+		r.mu.Lock()
+		for lock, id := range r.busy {
+			if strings.HasPrefix(lock, prefix) {
+				r.cancels[id]()
+				n++
+			}
+		}
+		r.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // Busy reports the running operation id for a service, if any.
 func (r *Runner) Busy(serviceID string) string {
 	r.mu.Lock()

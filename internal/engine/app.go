@@ -984,6 +984,12 @@ func (e *Engine) remove(ctx context.Context, rep *ops.Reporter, s store.Service,
 	if err := e.removeOthers(ctx, rep, s.ID, "", sp.Grace()); err != nil {
 		return err
 	}
+	// Cron jobs, which use its volumes too.
+	if jobs, err := e.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", LabelOneOff+"="+s.ID)}); err == nil {
+		for _, c := range jobs.Items {
+			_, _ = e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
+		}
+	}
 	if sp.Kind == spec.KindDatabase {
 		if err := e.abandonUpgrade(ctx, s.ID); err != nil {
 			return err

@@ -160,7 +160,8 @@ type applyAnswer struct {
 			Action  string `json:"action"`
 			Error   string `json:"error"`
 			Plan    *struct {
-				Summary string `json:"summary"`
+				Summary  string   `json:"summary"`
+				Warnings []string `json:"warnings"`
 			} `json:"plan"`
 		} `json:"changes"`
 		Inputs []struct {
@@ -256,6 +257,11 @@ func (a *app) printApply(res applyAnswer, applied bool) {
 			line += ": " + ch.Plan.Summary
 		}
 		fmt.Fprintf(a.err, "  %-16s %s\n", ch.Service, line)
+		if ch.Plan != nil {
+			for _, w := range ch.Plan.Warnings {
+				fmt.Fprintf(a.err, "! %s\n", w)
+			}
+		}
 	}
 	for _, in := range res.Plan.Inputs {
 		if !in.Set && !in.Generate {

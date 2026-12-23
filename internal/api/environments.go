@@ -349,6 +349,7 @@ func (s *Server) removeServices(ctx context.Context, env store.Environment, purg
 		op, err := s.runner.Start(ctx, ops.Request{
 			ServiceID: v.ID, ProjectID: v.ProjectID, Target: target(v), Kind: "delete", Actor: actor,
 		}, func(ctx context.Context, rep *ops.Reporter) error {
+			s.endJobs(ctx, v.ID)
 			if err := s.eng.Remove(ctx, rep, v, v.Spec, purge, force); err != nil {
 				return err
 			}

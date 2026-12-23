@@ -88,7 +88,7 @@ A process running as PID 1 gets no default handling for `SIGTERM`: unless it han
 
 ## Deployments and rollback
 
-The **Deployments** tab lists what each deploy put live: revision, commit, image, who started it and how long it took. Roll back to any of them. When the image is still on the server, rollback is instant: nothing is fetched or built, the earlier image starts, passes its health check and takes the traffic.
+The **Deployments** tab lists what each deploy put live: revision, commit, image, who started it and how long it took. Roll back to any of them. When the image is still on the server, rollback is instant: nothing is fetched or built, the earlier image starts, passes its health check and takes the traffic. The service stays on the server it runs on, with its data, also when the earlier version ran on another one.
 
 Passify keeps the image each service runs plus its two newest, and removes the rest in a daily cleanup.
 
