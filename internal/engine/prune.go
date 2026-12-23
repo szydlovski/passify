@@ -23,6 +23,9 @@ type PruneReport struct {
 	ImagesRemoved  []string `json:"imagesRemoved"`
 	SpaceReclaimed uint64   `json:"spaceReclaimed"`
 	Errors         []string `json:"errors,omitempty"`
+	// The registry that carries images to other servers.
+	RegistryRemoved   int    `json:"registryRemoved"`
+	RegistryReclaimed uint64 `json:"registryReclaimed"`
 }
 
 type builtImage struct {
@@ -52,12 +55,20 @@ func imagesToRemove(images []builtImage, inUse map[string]bool, owned map[string
 		if !owned[repo] {
 			n = 0
 		}
-		kept := 0
+		// An image shipped to another server has a second name here, the
+		// registry's: both stay or go, and count as one.
+		used, kept := map[string]bool{}, map[string]bool{}
 		for _, im := range ims {
+			if inUse[im.Tag] {
+				used[strings.TrimPrefix(im.Tag, mesh.Registry+"/")] = true
+			}
+		}
+		for _, im := range ims {
+			name := strings.TrimPrefix(im.Tag, mesh.Registry+"/")
 			switch {
-			case inUse[im.Tag]:
-			case kept < n:
-				kept++
+			case used[name], kept[name]:
+			case len(kept) < n:
+				kept[name] = true
 			default:
 				out = append(out, im)
 			}
@@ -110,12 +121,10 @@ func (e *Engine) PruneImages(ctx context.Context, keep int) (PruneReport, error)
 	for _, im := range list.Items {
 		for _, tag := range im.RepoTags {
 			i := strings.LastIndex(tag, ":")
-			ok := i > 0 && !strings.Contains(tag[i:], "/")
-			repo := ""
-			if ok {
-				repo = strings.TrimPrefix(tag[:i], mesh.Registry+"/")
+			if i <= 0 || strings.Contains(tag[i:], "/") {
+				continue
 			}
-			if ok && strings.HasPrefix(repo, "passify/") {
+			if repo := strings.TrimPrefix(tag[:i], mesh.Registry+"/"); strings.HasPrefix(repo, "passify/") {
 				built = append(built, builtImage{Tag: tag, Repo: repo, Created: im.Created, Size: im.Size})
 			}
 		}
@@ -143,6 +152,13 @@ func (e *Engine) PruneImages(ctx context.Context, keep int) (PruneReport, error)
 		rep.Errors = append(rep.Errors, "build cache: "+err.Error())
 	} else {
 		rep.SpaceReclaimed += br.Report.SpaceReclaimed
+	}
+	if e == e.main {
+		n, freed, err := e.cleanRegistry(ctx)
+		if err != nil {
+			rep.Errors = append(rep.Errors, "registry: "+err.Error())
+		}
+		rep.RegistryRemoved, rep.RegistryReclaimed = n, freed
 	}
 	e.log.Info("image cleanup", "removed", len(rep.ImagesRemoved), "reclaimed", rep.SpaceReclaimed, "errors", len(rep.Errors))
 	return rep, nil

@@ -119,10 +119,11 @@ type shared struct {
 
 	fleet Fleet // nil: one server
 
-	leftoverMu sync.Mutex // serializes changes to the stored leftovers
-	cleanMu    sync.Map   // server id → *sync.Mutex: one cleanup of leftovers at a time
-	hostCertMu sync.Mutex // serializes changes to the stored host certificates
-	registryMu sync.Mutex // and to the stored registry logins
+	leftoverMu sync.Mutex   // serializes changes to the stored leftovers
+	cleanMu    sync.Map     // server id → *sync.Mutex: one cleanup of leftovers at a time
+	shipMu     sync.RWMutex // images on their way to a server; the registry cleanup takes it alone
+	hostCertMu sync.Mutex   // serializes changes to the stored host certificates
+	registryMu sync.Mutex   // and to the stored registry logins
 }
 
 func New(cfg Config, st *store.Store, caddy *proxy.Caddy, log *slog.Logger) (*Engine, error) {

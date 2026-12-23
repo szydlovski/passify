@@ -71,11 +71,12 @@ function CleanupButton() {
   const qc = useQueryClient();
   const run = () => ask({
     title: "Clean up images?", confirmLabel: "Clean up", busyLabel: "Cleaning up",
-    body: <>Removes built images except the one each service runs and its two newest, images of deleted services, dangling images and build cache unused for a week. This also runs by itself every day.</>,
+    body: <>Removes built images except the one each service runs and its two newest, copies kept for other servers, images of deleted services, dangling images and build cache unused for a week. This also runs by itself every day.</>,
     run: async () => {
       const r = await api.pruneImages();
-      const gb = (r.spaceReclaimed / 1024 ** 3).toFixed(2);
-      toast({ title: `Freed ${gb} GB`, body: `${r.imagesRemoved.length} image${r.imagesRemoved.length === 1 ? "" : "s"} removed${r.errors?.length ? `; ${r.errors.length} couldn't be` : ""}.` });
+      const gb = ((r.spaceReclaimed + r.registryReclaimed) / 1024 ** 3).toFixed(2);
+      const shipped = r.registryRemoved ? `, ${r.registryRemoved} from the registry for other servers (${(r.registryReclaimed / 1024 ** 3).toFixed(2)} GB)` : "";
+      toast({ title: `Freed ${gb} GB`, body: `${r.imagesRemoved.length} image${r.imagesRemoved.length === 1 ? "" : "s"} removed${shipped}${r.errors?.length ? `; ${r.errors.length} couldn't be` : ""}.` });
       qc.invalidateQueries({ queryKey: ["servers"] });
     },
   });

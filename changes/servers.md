@@ -16,3 +16,17 @@
 **New**
 
 - Delete a whole project with its services under Project → Settings.
+- Copies of images kept for sending to other servers are now cleaned up too,
+  by the daily image cleanup and by **Clean up images**. The running image and
+  the two newest per service stay, so a rollback still works.
+
+**Decisions**
+
+- The registry that holds those copies is stopped for the few seconds of its
+  cleanup. A deploy to another server that starts meanwhile waits for it.
+- A server with something still to clean up can only be removed with `force`.
+
+**Not tested**
+
+- A server whose Docker hangs while its mesh link works: calls to it end after
+  a time limit, but the server isn't shown as unreachable.

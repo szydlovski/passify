@@ -35,7 +35,7 @@ export interface MetricSample {
 }
 
 export interface ServerMetrics { range: string; step: number; points: MetricSample[]; latest: MetricSample | null; services: Record<string, string> }
-export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; errors?: string[] }
+export interface PruneReport { imagesRemoved: string[]; spaceReclaimed: number; registryRemoved: number; registryReclaimed: number; errors?: string[] }
 
 export type SharedPostgres = {
   running: boolean; version: string; databases: number; sizeBytes: number;

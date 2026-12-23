@@ -680,6 +680,11 @@ var RegistryImage = "registry:3"
 // 127.0.0.1 only (passifyd lets agents in over the mesh).
 func (e *Engine) ensureRegistry(ctx context.Context) error {
 	m := e.main
+	// A cleanup that Passify didn't live to finish: the registry must not
+	// run next to it.
+	if _, err := m.docker.ContainerInspect(ctx, registryCleanName, client.ContainerInspectOptions{}); err == nil {
+		_, _ = m.docker.ContainerRemove(ctx, registryCleanName, client.ContainerRemoveOptions{Force: true})
+	}
 	if c, err := m.docker.ContainerInspect(ctx, registryName, client.ContainerInspectOptions{}); err == nil {
 		if c.Container.State.Running {
 			return nil
@@ -737,10 +742,15 @@ func (e *Engine) ship(ctx context.Context, rep *ops.Reporter, image string) (str
 		return image, nil
 	}
 	ref := registryRef(image)
-	if !strings.HasPrefix(image, mesh.Registry+"/") || !e.main.imageExists(ctx, ref) {
-		if err := e.ensureRegistry(ctx); err != nil {
-			return "", err
-		}
+	if !e.main.shipMu.TryRLock() {
+		rep.Logf("waiting for the image cleanup")
+		e.main.shipMu.RLock()
+	}
+	defer e.main.shipMu.RUnlock()
+	if err := e.ensureRegistry(ctx); err != nil {
+		return "", err
+	}
+	if !registryHas(ctx, ref) {
 		src := image
 		if !e.main.imageExists(ctx, src) && e.main.imageExists(ctx, ref) {
 			src = ref
