@@ -161,7 +161,14 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 		if *noHTTPS {
 			d["https"] = false
 		}
+		given := d["access"] != nil || d["allow"] != nil || d["open"] != nil
+		for _, x := range doms { // a host has one protection
+			if m, _ := x.(map[string]any); !given && sameServed(m, d) {
+				copyGuard(d, m)
+			}
+		}
 		doms = append(doms, d)
+		shareGuard(doms, d)
 	case "set":
 		if idx < 0 {
 			return fmt.Errorf("%s has no domain %s%s; add it with passify domains add", pos[0], firstOf(host, "(platform address)"), *path)
@@ -183,6 +190,7 @@ func (a *app) cmdDomains(ctx context.Context, c *mcp.Client, args []string) erro
 		if !changed {
 			return errors.New("nothing to change; see the options in passify help")
 		}
+		shareGuard(doms, d)
 	default:
 		if idx < 0 {
 			return fmt.Errorf("%s has no domain %s%s", pos[0], firstOf(host, "(platform address)"), *path)

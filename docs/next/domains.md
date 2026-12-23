@@ -18,7 +18,7 @@ Everything here belongs to one entry of a service's `domains`, is off until you 
 | `access` | `password`, `signin` (a Passify sign-in) or `public` |
 | `allow` | Addresses or ranges, such as `203.0.113.0/24`. Nobody else gets in, on top of `access` |
 | `open` | Path prefixes everyone may use on a protected domain |
-| `headers` | Set on every response |
+| `headers` | Set on every response of the service, not on Passify's own sign-in pages |
 | `strictHttps` | Browsers use only HTTPS there for a year (HSTS, without subdomains) |
 | `uptime` | `{ "path": "/health", "status": 200 }`: ask for the page every minute. Without `status`, any answer below 400 is fine |
 
@@ -36,7 +36,7 @@ passify domains add acme.production.web www.acme.com --redirect acme.com
 - **Passify sign-in:** anyone who can sign in to the panel, read-only users too.
 - **Addresses:** behind Cloudflare's proxy without its tunnel, Passify sees Cloudflare's address instead of the visitor's, and says so when you save.
 
-The service's generated address gets the strictest protection of its domains, so it isn't a way around. To leave it open on purpose, add an entry without a host and with `"access": "public"`. TCP ports you publish are not covered.
+The service's generated address gets the strictest protection of its domains, so it isn't a way around. To leave it open on purpose, add an entry without a host and with `"access": "public"`. A rollback never changes who gets in. TCP ports you publish are not covered.
 
 Every entry with the same host in a service needs the same protection; use `open` for the parts that are public. A path that could be read in two ways (`..`, encoded slashes, `;`) never counts as open.
 

@@ -1227,6 +1227,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
+	old.KeepAccess(v.Spec)
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
 		label += " @ " + c

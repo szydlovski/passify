@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"passify/internal/alert"
+	"passify/internal/mcp"
 )
 
 type smtpView struct {
@@ -146,6 +147,12 @@ func (s *Server) putAlerts(w http.ResponseWriter, r *http.Request) error {
 		}
 		if _, ok := sent["restarts"]; !ok {
 			req.Restarts = cur.Restarts
+		}
+		if req.WebhookURL == mcp.Hidden {
+			req.WebhookURL = cur.WebhookURL
+		}
+		if req.DiscordURL == mcp.Hidden {
+			req.DiscordURL = cur.DiscordURL
 		}
 		keepChannels(sent, cur.Channels, &req.Channels)
 	}

@@ -229,8 +229,8 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 	}
 	msg := ""
 	if r.Method == http.MethodPost {
-		key := g.what + ":" + s.clientIP(r)
-		if wait := s.limit.wait(key); wait > 0 {
+		key := g.what + ":" + g.service + ":" + s.clientIP(r)
+		if wait := s.limit.take(key); wait > 0 {
 			http.Error(w, "Too many wrong passwords. Try again in a minute.", http.StatusTooManyRequests)
 			return
 		}
@@ -240,7 +240,6 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 			http.Redirect(w, r, ret, http.StatusSeeOther)
 			return
 		}
-		s.limit.record(key, false)
 		w.WriteHeader(http.StatusUnauthorized)
 		msg = `<p class="err">That's not the password.</p>`
 	}

@@ -3,7 +3,11 @@ package alert
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -149,5 +153,50 @@ func TestProblems(t *testing.T) {
 	again.Raise(ctx, "site:y", clock, Alert{Title: "down"})
 	if n3 := len(again.Recent()); n2 != n1 || n3 != n1+1 {
 		t.Errorf("tries: %d %d %d", n1, n2, n3)
+	}
+}
+
+// The news that something is over is tried again when the network was part
+// of the outage, and a problem nobody could be told about is raised again.
+func TestUndeliveredProblems(t *testing.T) {
+	old := againAfter
+	againAfter = []time.Duration{10 * time.Millisecond}
+	t.Cleanup(func() { againAfter = old })
+	n := notifier(t)
+	ctx := context.Background()
+	now := time.Now()
+	n.now = func() time.Time { return now }
+	n.Raise(ctx, "site:a", now, Alert{Kind: "site_down", Title: "a is down"}) // nowhere to send it yet
+	var c captured
+	up := make(chan struct{}, 1)
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.CompareAndSwap(true, false) {
+			w.WriteHeader(500)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		c.body = append(c.body, string(b))
+		c.mu.Unlock()
+		if strings.Contains(string(b), "is up") {
+			up <- struct{}{}
+		}
+	}))
+	defer srv.Close()
+	if _, err := n.SetConfig(ctx, Config{WebhookURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(retryAfter + time.Second)
+	n.Raise(ctx, "site:a", now, Alert{Kind: "site_down", Title: "a is down"})
+	if len(c.body) != 1 {
+		t.Fatalf("told %d times once there was a channel", len(c.body))
+	}
+	fail.Store(true)
+	n.Resolve(ctx, "site:a", func(time.Time) Alert { return Alert{Kind: "site_up", Title: "a is up"} })
+	select {
+	case <-up:
+	case <-time.After(5 * time.Second):
+		t.Error("a failed recovery message wasn't sent again")
 	}
 }

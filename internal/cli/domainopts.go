@@ -159,6 +159,29 @@ func addOptionFlags(fs *flag.FlagSet) func(d map[string]any) (bool, error) {
 	}
 }
 
+func sameServed(a, b map[string]any) bool {
+	return a["host"] == b["host"] && a["host"] != "" && a["redirect"] == nil && b["redirect"] == nil
+}
+
+func copyGuard(to, from map[string]any) {
+	for _, k := range []string{"access", "allow", "open"} {
+		v := from[k]
+		if delete(to, k); v != nil {
+			to[k] = v
+		}
+	}
+}
+
+// shareGuard gives the other entries of d's host (its other paths) the same
+// protection: Passify wants one per host.
+func shareGuard(doms []any, d map[string]any) {
+	for _, x := range doms {
+		if m, _ := x.(map[string]any); m != nil && sameServed(m, d) {
+			copyGuard(m, d)
+		}
+	}
+}
+
 // domainNotes are a domain's options in a few words, for the list.
 func domainNotes(d map[string]any) string {
 	var out []string

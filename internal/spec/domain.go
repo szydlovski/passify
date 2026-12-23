@@ -173,6 +173,33 @@ func (s *Service) StrictestGuard() *Guard {
 	return g
 }
 
+// KeepAccess puts cur's protection on an earlier revision of the service,
+// so that going back to it never opens what has been closed since. A host
+// both have keeps its protection of today; any other gets the strictest one
+// on top of its own.
+func (s *Service) KeepAccess(cur *Service) {
+	if cur == nil {
+		return
+	}
+	now := map[string]*Domain{}
+	for i := range cur.Domains {
+		if d := &cur.Domains[i]; d.Serves() && now[strings.ToLower(d.Host)] == nil {
+			now[strings.ToLower(d.Host)] = d
+		}
+	}
+	for i := range s.Domains {
+		d := &s.Domains[i]
+		if !d.Serves() {
+			continue
+		}
+		if c := now[strings.ToLower(d.Host)]; c != nil {
+			d.Access, d.Allow, d.Open = c.Access, c.Allow, c.Open
+		} else {
+			d.SetGuard(d.Guard().Stricter(cur.StrictestGuard()))
+		}
+	}
+}
+
 // SetGuard puts g on the domain.
 func (d *Domain) SetGuard(g *Guard) {
 	d.Access, d.Allow, d.Open = "", nil, nil

@@ -41,7 +41,7 @@ func TestAsk(t *testing.T) {
 		case r.Host != "shop.test":
 			w.WriteHeader(404)
 		case r.URL.Path == "/away":
-			http.Redirect(w, r, "/login", 302)
+			http.Redirect(w, r, "/login", http.StatusFound)
 		case r.URL.Path == "/hang":
 			panic(http.ErrAbortHandler)
 		case r.URL.Path == "/cookie":

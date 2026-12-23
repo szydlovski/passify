@@ -120,3 +120,26 @@ func TestCaddyDomainOptionsLive(t *testing.T) {
 		t.Errorf("guarded without a check: %d %s", res.StatusCode, body)
 	}
 }
+
+// A host by name comes before a wildcard that covers it: Caddy takes the
+// first match, and the name may be protected.
+func TestNameBeforeWildcard(t *testing.T) {
+	s := New(Config{HTTPPort: 80}).Render([]Route{{Host: "*.acme.dev", Upstream: "wild:80"}, {Host: "web.acme.dev", Upstream: "web:80", Guard: &Guard{Mode: "password"}}})
+	b, _ := json.Marshal(s)
+	if i, j := strings.Index(string(b), `"web.acme.dev"`), strings.Index(string(b), `"*.acme.dev"`); i < 0 || j < i {
+		t.Errorf("order: name at %d, wildcard at %d", i, j)
+	}
+}
+
+// Headers for the app stay off Passify's own answers: a cached redirect to
+// the sign-in page would lock people out.
+func TestHeadersComeAfterTheCheck(t *testing.T) {
+	r := Route{Host: "a.dev", Upstream: "web:80", Guard: &Guard{Mode: "password"}, Headers: map[string]string{"Cache-Control": "max-age=60"}}
+	if s := rendered(r); strings.Contains(s, "max-age=60") {
+		t.Errorf("on the refusal: %s", s)
+	}
+	r.Before = []map[string]any{{"handler": "the_check"}}
+	if s := rendered(r); strings.Index(s, "max-age=60") < strings.Index(s, "the_check") {
+		t.Errorf("before the check: %s", s)
+	}
+}

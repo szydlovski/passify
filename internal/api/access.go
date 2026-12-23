@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -71,6 +72,16 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 			has[r.Host] = true
 		}
 	}
+	// One check per host and service, so routes that ask for different things
+	// (an entry for the generated address and the copies of other domains)
+	// all get the strictest of them.
+	guards := map[string]*spec.Guard{}
+	for _, r := range routes {
+		if r.Guard != nil && len(r.Before) == 0 {
+			k := r.Host + " " + r.ServiceID
+			guards[k] = guards[k].Stricter(&spec.Guard{Mode: r.Guard.Mode, Allow: r.Guard.Allow, Open: r.Guard.Open})
+		}
+	}
 	secrets := map[string]accessSecret{}
 	failed := false
 	for i := range routes {
@@ -78,6 +89,8 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		if r.Guard == nil || len(r.Before) > 0 || up == "" {
 			continue // open, or a preview with protection of its own
 		}
+		all := guards[r.Host+" "+r.ServiceID]
+		r.Guard = &proxy.Guard{Mode: all.Mode, Allow: all.Allow, Open: all.Open}
 		sec, ok := secrets[r.ServiceID]
 		if !ok {
 			var err error
@@ -98,6 +111,8 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 		if g.mode == spec.AccessPassword {
 			g.scope += ":" + sec.Version
 			g.password = func(_ context.Context, got string) bool {
+				bcrypts <- struct{}{} // guesses can't take every core
+				defer func() { <-bcrypts }()
 				return bcrypt.CompareHashAndPassword([]byte(sec.Hash), []byte(got)) == nil
 			}
 			if sec.Hash == "" {
@@ -119,6 +134,12 @@ func (s *Server) accessRoutes(ctx context.Context, routes []proxy.Route) []proxy
 	return append(routes, extra...)
 }
 
+var bcrypts = make(chan struct{}, 4)
+
+// hostLabel is what a wildcard host stands for. Anything else in a Host
+// header or a sign-in link isn't a name under it.
+var hostLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)
+
 // accessGate is the gate of one service on a host.
 func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	if s.previews == nil {
@@ -130,7 +151,7 @@ func (s *Server) accessGate(host, serviceID string) (gate, bool) {
 	if g, ok := s.previews.gates[host+" "+serviceID]; ok {
 		return g, true
 	}
-	if _, rest, ok := strings.Cut(host, "."); ok {
+	if label, rest, ok := strings.Cut(host, "."); ok && hostLabel.MatchString(label) {
 		if g, ok := s.previews.gates["*."+rest+" "+serviceID]; ok {
 			return g, true
 		}

@@ -18,10 +18,10 @@ func domainOptions(r proxy.Route, s store.Service, d spec.Domain) proxy.Route {
 	if d.Redirect != nil {
 		r.Redirect = &proxy.Redirect{URL: d.Redirect.URL(), Permanent: d.Redirect.Permanent}
 	}
-	if d.Platform() && d.Access == "" && len(d.Allow) == 0 && s.Spec != nil {
+	if d.Platform() && d.Access == "" && s.Spec != nil {
 		// The generated address is one more way to the same app: unless its
 		// own access is set, it is as protected as the other domains.
-		r.Guard = guard(s.Spec.StrictestGuard())
+		r.Guard = guard(d.Guard().Stricter(s.Spec.StrictestGuard()))
 	} else {
 		r.Guard = guard(d.Guard())
 	}
@@ -43,7 +43,14 @@ func domainOptions(r proxy.Route, s store.Service, d spec.Domain) proxy.Route {
 // that when it starts.
 func (e *Engine) shutPreviews(ctx context.Context, svcs []store.Service, routes []proxy.Route) []proxy.Route {
 	envs, err := e.st.Previews(ctx)
-	if err != nil || len(envs) == 0 {
+	if err != nil {
+		// Which ones are previews isn't known, only that they all have
+		// generated addresses.
+		for i := range routes {
+			if routes[i].Generated {
+				routes[i].Handle, routes[i].Before = proxy.Refuse(), nil
+			}
+		}
 		return routes
 	}
 	preview := map[string]bool{}

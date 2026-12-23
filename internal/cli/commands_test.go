@@ -348,6 +348,21 @@ func TestDomainsCommand(t *testing.T) {
 	f.on("GET /services/acme.production.web", `{"revision":7,"urls":["https://web.acme.dev","https://web-production-acme.example.net"],
 	 "spec":{"kind":"app","image":"nginx","domains":[{"host":"web.acme.dev","port":8080},{"host":"","port":8080,"paths":["/api","/v2"],"https":false}]}}`)
 
+	// A host has one protection, whatever its paths.
+	f.on("GET /services/acme.production.web", `{"revision":7,"urls":[],"spec":{"kind":"app","domains":[
+	 {"host":"web.acme.dev","port":80},{"host":"web.acme.dev","paths":["/api"],"port":81},{"host":"b.dev","port":80}]}}`)
+	mustCLI(t, "domains", "set", "acme.production.web", "web.acme.dev", "--path", "/api", "--access", "password")
+	if d := sent(); d[0].(map[string]any)["access"] != "password" || d[1].(map[string]any)["access"] != "password" || d[2].(map[string]any)["access"] != nil {
+		t.Errorf("one host, two protections: %v", d)
+	}
+	f.on("GET /services/acme.production.web", `{"revision":7,"urls":[],"spec":{"kind":"app","domains":[{"host":"web.acme.dev","port":80,"access":"password"}]}}`)
+	mustCLI(t, "domains", "add", "acme.production.web", "web.acme.dev", "--path", "/api", "--port", "81")
+	if d := sent(); d[1].(map[string]any)["access"] != "password" {
+		t.Errorf("a new path of a protected host: %v", d)
+	}
+	f.on("GET /services/acme.production.web", `{"revision":7,"urls":["https://web.acme.dev","https://web-production-acme.example.net"],
+	 "spec":{"kind":"app","image":"nginx","domains":[{"host":"web.acme.dev","port":8080},{"host":"","port":8080,"paths":["/api","/v2"],"https":false}]}}`)
+
 	// Adding one that is there already changes nothing.
 	if out := mustCLI(t, "domains", "add", "acme.production.web", "https://WEB.acme.dev/"); !strings.Contains(out, "already answers") {
 		t.Errorf("duplicate add %q", out)

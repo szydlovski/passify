@@ -187,7 +187,9 @@ type oidcFlow struct {
 // localPath accepts only a path on this panel ("/oauth/authorize?…"),
 // never another site ("//evil", "https://…", "/\\evil").
 func localPath(p string) bool {
-	return len(p) < 2048 && strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, "\\\r\n")
+	return len(p) < 2048 && strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") &&
+		// Browsers drop tabs and line breaks, so "/\t/evil" is "//evil".
+		!strings.ContainsFunc(p, func(r rune) bool { return r == '\\' || r < 0x20 || r == 0x7f })
 }
 
 func randomString(n int) string {

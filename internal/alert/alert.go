@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -241,6 +242,9 @@ func (n *Notifier) deliver(ctx context.Context, a Alert, only Only) ([]Result, e
 	}
 	n.log.Info("alert", "kind", a.Kind, "title", a.Title, "destinations", len(results))
 	n.mu.Lock()
+	if len(results) == 0 { // tried again until there is somewhere to send it
+		n.recent = slices.DeleteFunc(n.recent, func(x Sent) bool { return len(x.Results) == 0 && x.Kind == a.Kind && x.Title == a.Title })
+	}
 	n.recent = append([]Sent{s}, n.recent...)
 	if len(n.recent) > 30 {
 		n.recent = n.recent[:30]

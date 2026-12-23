@@ -110,6 +110,8 @@ type shared struct {
 	// routeHook lets previews adjust routes (protection, waking).
 	routeHook func(context.Context, []proxy.Route) []proxy.Route
 
+	renderMu sync.Mutex // one Routes at a time
+
 	proxies proxyIPs
 
 	fwd *tcpfwd.Forwarder // publishes TCP ports; nil: none
@@ -488,6 +490,10 @@ func (e *Engine) dnsWants(ctx context.Context) ([]dns.Want, error) {
 
 func (e *Engine) Routes(ctx context.Context) ([]proxy.Route, error) {
 	e = e.main
+	// One at a time: the hook keeps what protects each host, and a slow call
+	// must not put back what a newer one has replaced.
+	e.renderMu.Lock()
+	defer e.renderMu.Unlock()
 	svcs, err := e.st.AllDeployed(ctx)
 	if err != nil {
 		return nil, err

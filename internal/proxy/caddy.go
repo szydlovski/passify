@@ -45,7 +45,7 @@ type Route struct {
 	Redirect *Redirect `json:"redirect,omitempty"`
 	// Guard is who may use the route; nil is everyone.
 	Guard *Guard `json:"guard,omitempty"`
-	// Headers are set on every response, Passify's own pages included.
+	// Headers are set on every response but Passify's own pages.
 	Headers map[string]string `json:"headers,omitempty"`
 	// Uptime is what Passify's uptime check asks this route for.
 	Uptime *Uptime `json:"-"`
@@ -157,8 +157,14 @@ func (c *Caddy) adminConfig() map[string]any {
 // Render builds the Caddy config document for routes.
 func (c *Caddy) Render(routes []Route) map[string]any {
 	rs := append([]Route(nil), routes...)
-	// Within a host, the most specific path prefix must match first.
+	// The first match wins: a host by name before a wildcard that covers it
+	// too (it may be protected or a redirect), and within a host the most
+	// specific path prefix.
+	wild := func(r Route) bool { return strings.HasPrefix(r.Host, "*") }
 	sort.SliceStable(rs, func(i, j int) bool {
+		if wild(rs[i]) != wild(rs[j]) {
+			return wild(rs[j])
+		}
 		if rs[i].Host != rs[j].Host {
 			return rs[i].Host < rs[j].Host
 		}
@@ -206,11 +212,13 @@ func (c *Caddy) Render(routes []Route) map[string]any {
 			handler = r.Static.handler()
 		}
 		handlers := make([]any, 0, len(r.Before)+2)
-		if len(r.Headers) > 0 {
-			handlers = append(handlers, responseHeaders(r.Headers))
-		}
 		for _, b := range r.Before {
 			handlers = append(handlers, b)
+		}
+		// After the check: a Cache-Control meant for the app must not make
+		// browsers keep Passify's own redirect to the sign-in page.
+		if len(r.Headers) > 0 && (r.Guard == nil || len(r.Before) > 0) {
+			handlers = append(handlers, responseHeaders(r.Headers))
 		}
 		handlers = append(handlers, handler)
 		route := map[string]any{"match": []any{m}, "handle": handlers, "terminal": true}

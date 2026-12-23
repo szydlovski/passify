@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,7 +16,7 @@ import (
 const (
 	keyProblems = "alerts.problems"
 	repeatEvery = 23*time.Hour + 30*time.Minute // checks that run daily drift a little
-	retryAfter  = 10 * time.Minute              // when nothing could be delivered
+	retryAfter  = 10 * time.Minute              // when nobody could be told
 )
 
 // Problem is one that is still open.
@@ -68,11 +69,7 @@ func (n *Notifier) Raise(ctx context.Context, key string, since time.Time, a Ale
 	n.probMu.Unlock()
 
 	res, _ := n.deliver(ctx, a, Only{})
-	failed := len(res) > 0
-	for _, r := range res {
-		failed = failed && !r.OK
-	}
-	if !failed {
+	if delivered(res) {
 		return
 	}
 	n.probMu.Lock()
@@ -94,9 +91,34 @@ func (n *Notifier) Resolve(ctx context.Context, key string, over func(since time
 		n.saveProblems(ctx)
 	}
 	n.probMu.Unlock()
-	if ok && over != nil {
-		_, _ = n.deliver(ctx, over(p.Since), Only{})
+	if !ok || over == nil {
+		return
 	}
+	a := over(p.Since)
+	if res, _ := n.deliver(ctx, a, Only{}); len(res) == 0 || delivered(res) {
+		return
+	}
+	// The outage may have been the network's: try again for a while, since
+	// nothing else will say that it is over.
+	go func() {
+		for _, d := range againAfter {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(d):
+			}
+			if res, _ := n.deliver(ctx, a, Only{}); delivered(res) {
+				return
+			}
+		}
+	}()
+}
+
+var againAfter = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// delivered reports whether an alert reached anyone.
+func delivered(rs []Result) bool {
+	return slices.ContainsFunc(rs, func(r Result) bool { return r.OK })
 }
 
 // KeepProblems silently drops the open problems under prefix that keep
