@@ -46,6 +46,8 @@ type fakeDockerd struct {
 	answers map[string]string
 	// creates are the bodies of POST /containers/create, in order.
 	creates []containerCreate
+	// slow is how long a call takes, by path; nil: no time.
+	slow func(path string) time.Duration
 }
 
 // containerCreate is what Passify asked Docker to create.
@@ -83,7 +85,11 @@ func (f *fakeDockerd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.creates = append(f.creates, c)
 	}
 	ans, ok := f.answers[r.Method+" "+path]
+	slow := f.slow
 	f.mu.Unlock()
+	if slow != nil {
+		time.Sleep(slow(path))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Api-Version", "1.47")
 	switch {

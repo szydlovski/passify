@@ -29,7 +29,7 @@ type scenario struct {
 var scenarios = []scenario{
 	{"services", "pages, search and routes with many services, one reader and twenty", 1, []string{appImage}, seedServices, runServices},
 	{"deploys", "20 deploys at once, then the same service again and again", 1, []string{appImage}, seedDeploys, runDeploys},
-	{"traffic", "steady requests to an app while it is deployed 20 times", 1, []string{appImage}, seedTraffic, runTraffic},
+	{"traffic", "steady requests to an app that is deployed 20 times and to a compose stack next to it", 1, []string{appImage}, seedTraffic, runTraffic},
 	{"history", "10,000 operations and all the metrics and traffic Passify keeps", 1, []string{appImage}, seedHistory, runHistory},
 	{"logs", "a service that floods its log, up to 1 GB", 1, []string{appImage}, seedLogs, runLogs},
 	{"databases", "what idle databases cost", 1, []string{appImage, dbImage}, seedDatabases, runDatabases},

@@ -123,11 +123,26 @@ func (l *lab) settled(r *result) {
 
 // ---- traffic during deploys ----
 
-func seedTraffic(l *lab) error { return l.fill(5) }
+const stackHost = "stack.stress.test"
 
+func seedTraffic(l *lab) error {
+	if err := l.fill(5); err != nil {
+		return err
+	}
+	_, op, err := l.create(l.projects[0], "stack", map[string]any{"kind": "compose",
+		"compose": map[string]any{"inline": "services:\n  front:\n    image: " + appImage + "\n  side:\n    image: " + appImage + "\n"},
+		"domains": []map[string]any{{"host": stackHost, "port": 80, "target": "front", "https": false}}}, true)
+	if err == nil {
+		_, err = l.Follow(op, 2*time.Minute)
+	}
+	return err
+}
+
+// runTraffic asks the app that is deployed, and a compose stack that isn't:
+// neither may lose a request.
 func runTraffic(l *lab, r *result) error {
 	const perSecond = 100
-	host := "app-000.stress.test"
+	hosts := []string{"app-000.stress.test", stackHost}
 	var mu sync.Mutex
 	var ds []time.Duration
 	failed := map[string]int{}
@@ -138,7 +153,8 @@ func runTraffic(l *lab, r *result) error {
 		defer wg.Done()
 		t := time.NewTicker(time.Second / perSecond)
 		defer t.Stop()
-		for {
+		for i := 0; ; i++ {
+			host := hosts[i%len(hosts)]
 			select {
 			case <-done:
 				return
@@ -152,9 +168,9 @@ func runTraffic(l *lab, r *result) error {
 					defer mu.Unlock()
 					ds = append(ds, time.Since(began))
 					if err != nil {
-						failed[err.Error()]++
+						failed[host+": "+err.Error()]++
 					} else if code != 200 {
-						failed[fmt.Sprintf("status %d", code)]++
+						failed[fmt.Sprintf("%s: status %d", host, code)]++
 					}
 				}()
 			}
