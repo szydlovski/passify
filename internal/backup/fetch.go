@@ -36,10 +36,14 @@ func (s Source) String() string {
 var errDamaged = errors.New("the file is damaged")
 
 // checkFile compares a file with its recorded checksum; files made before
-// 2.0 have none, and only the decryption tells.
-func checkFile(path, sum string) error {
+// 2.0 have none, and only reading them to the end tells.
+func (m *Manager) checkFile(path, sum string) error {
 	if sum == "" {
-		return nil
+		err := m.verifyFile(path, func(io.Reader) error { return nil })
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w (%w)", errDamaged, err)
+		}
+		return err
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -78,7 +82,7 @@ func (m *Manager) OpenFrom(ctx context.Context, k Kind, runID, name, from string
 	var problems []string
 	if from == "" || from == fromLocal {
 		path := filepath.Join(m.runDir(k, runID), name)
-		err := checkFile(path, item.SHA256)
+		err := m.checkFile(path, item.SHA256)
 		if err == nil {
 			var f *os.File
 			if f, err = os.Open(path); err == nil {
@@ -152,8 +156,8 @@ func (m *Manager) places(ctx context.Context, k Kind, item Item, from string) []
 
 // fetch downloads a file whole and checks it before anyone gets to read it:
 // a restore that overwrites a database must not find out halfway that the
-// connection broke or the copy is damaged. Only when this server hasn't the
-// room is it read directly.
+// connection broke or the copy is damaged. When this server hasn't the room,
+// it is downloaded twice: once to check it, once to use it.
 func (m *Manager) fetch(ctx context.Context, l Location, name string, item Item) (io.ReadCloser, error) {
 	t, err := m.open(l)
 	if err != nil {
@@ -163,8 +167,12 @@ func (m *Manager) fetch(ctx context.Context, l Location, name string, item Item)
 		t.Close()
 		return nil, err
 	}
-	if free, ok := freeSpace(m.fetchDir()); ok && free < uint64(max(item.Size, 0))+(1<<30) {
-		m.log.Warn("too little room to download the backup first; reading it directly", "file", name, "free", human(free))
+	if free, ok := freeSpace(m.fetchDir()); ok && free < uint64(max(item.Size, 0))+m.fetchRoom {
+		m.log.Warn("too little room to keep the backup while it is restored; downloading it twice", "file", name, "free", human(free))
+		if err := m.sample(ctx, t, name, item.SHA256); err != nil {
+			t.Close()
+			return nil, err
+		}
 		src, err := t.Open(ctx, name)
 		if err != nil {
 			t.Close()
