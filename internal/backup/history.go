@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -232,6 +233,9 @@ func (m *Manager) mirrorRuns(ctx context.Context, k Kind) {
 	for i, b := range rows {
 		raw[i] = b
 	}
+	if m.unread[k] {
+		return // the old history is still only there
+	}
 	b, _ := json.Marshal(raw)
 	if err := m.st.SetSetting(ctx, k.runsKey(), b); err != nil {
 		m.log.Error("save backup history", "err", err)
@@ -255,87 +259,108 @@ func (m *Manager) updateRun(ctx context.Context, k Kind, id string, change func(
 // loadHistory runs once at start: it takes over runs an older version
 // wrote, and closes runs that a restart cut short.
 func (m *Manager) loadHistory(ctx context.Context) error {
+	var errs []error
 	for _, k := range []Kind{System, Apps} {
-		var old []Run
-		if _, err := m.load(ctx, k.runsKey(), &old); err != nil {
-			return err
-		}
-		storage := ""
-		if d, err := m.destination(ctx, k); err == nil && len(d.Targets) > 0 {
-			storage = d.Targets[0].Storage
-		}
-		for _, r := range old {
-			if _, err := m.st.BackupRun(ctx, string(k), r.ID); err == nil {
-				continue
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			r.Kind = k
-			for i := range r.Items {
-				it := &r.Items[i]
-				why, failed := strings.CutPrefix(it.Error, "upload: ")
-				switch {
-				case len(it.Copies) > 0 || storage == "":
-				case it.Uploaded:
-					it.Copies = []Copy{{Storage: storage, OK: true, Size: it.Size, At: r.FinishedAt, Assumed: true}}
-				case it.Verified && failed:
-					it.Copies, it.Error = []Copy{{Storage: storage, Error: why}}, ""
-				}
-			}
-			b, _ := json.Marshal(r)
-			if err := m.st.SaveBackupRun(ctx, string(k), r.ID, b); err != nil {
-				return err
-			}
-		}
-		runs, err := m.loadRuns(ctx, k, "", 0)
-		if err != nil {
-			return err
-		}
-		for _, r := range runs {
-			if r.State != "running" && r.State != "copying" {
-				continue
-			}
-			if r.State == "running" {
-				r.Problem = "Passify was restarted while this backup ran"
-			}
-			r.settle()
-			r.FinishedAt = time.Now().UTC()
-			m.saveRun(ctx, r)
-			for _, it := range r.Items {
-				for _, c := range it.Copies {
-					if !c.OK {
-						m.wantRetry(ctx, c.Storage)
-					}
-				}
-			}
+		if err := m.loadKind(ctx, k); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", k, err))
 		}
 	}
 	// Downloads that a restart cut short.
 	_ = os.RemoveAll(m.fetchDir())
+	return errors.Join(errs...)
+}
+
+func (m *Manager) loadKind(ctx context.Context, k Kind) error {
+	var old []Run
+	if _, err := m.load(ctx, k.runsKey(), &old); err != nil {
+		m.unread[k] = true
+		return err
+	}
+	storage := ""
+	if d, err := m.destination(ctx, k); err == nil && len(d.Targets) > 0 {
+		storage = d.Targets[0].Storage
+	}
+	for _, r := range old {
+		if _, err := m.st.BackupRun(ctx, string(k), r.ID); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		r.Kind = k
+		failed := false
+		for _, it := range r.Items {
+			failed = failed || it.Error != ""
+		}
+		if r.State == "failed" && !failed {
+			r.Problem = r.Error
+		}
+		for i := range r.Items {
+			it := &r.Items[i]
+			why, failed := strings.CutPrefix(it.Error, "upload: ")
+			switch {
+			case len(it.Copies) > 0 || storage == "":
+			case it.Uploaded:
+				it.Copies = []Copy{{Storage: storage, OK: true, Size: it.Size, At: r.FinishedAt, Assumed: true}}
+			case it.Verified && failed:
+				it.Copies, it.Error = []Copy{{Storage: storage, Error: why}}, ""
+			}
+		}
+		b, _ := json.Marshal(r)
+		if err := m.st.SaveBackupRun(ctx, string(k), r.ID, b); err != nil {
+			return err
+		}
+	}
+	runs, err := m.loadRuns(ctx, k, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if r.State != "running" && r.State != "copying" {
+			continue
+		}
+		if r.State == "running" {
+			r.Problem = "Passify was restarted while this backup ran"
+		}
+		r.settle()
+		r.FinishedAt = time.Now().UTC()
+		m.saveRun(ctx, r)
+		for _, it := range r.Items {
+			for _, c := range it.Copies {
+				if !c.OK {
+					m.wantRetry(ctx, c.Storage)
+				}
+			}
+		}
+	}
 	return nil
 }
 
 func (m *Manager) fetchDir() string { return filepath.Join(m.dataDir, "backups", ".fetch") }
 
-// pruneLocal keeps the newest keep copies of every item on this server.
-func (m *Manager) pruneLocal(ctx context.Context, k Kind, keep int, now time.Time) {
+// settleRun works out a run's state again after one of its copies changed.
+func (m *Manager) settleRun(ctx context.Context, r runRef) {
+	if _, err := m.updateRun(ctx, r.kind, r.run, (*Run).settle); err != nil {
+		m.log.Error("save backup history", "err", err)
+	}
+}
+
+// pruneLocal keeps the newest keep copies of every item on this server. It
+// runs after a backup, upTo, and leaves alone what newer ones are making.
+func (m *Manager) pruneLocal(ctx context.Context, k Kind, upTo string, keep int, now time.Time) {
 	m.mu.Lock()
-	active := m.running[k]
+	drilling := m.drilling != ""
 	m.mu.Unlock()
+	if drilling {
+		return // it may be reading them; the next backup cleans up
+	}
 	runs, err := m.loadRuns(ctx, k, "", 0)
 	if err != nil {
 		m.log.Error("backup retention on this server", "err", err)
 		return
 	}
 	known := map[string]Run{}
-	elsewhere := map[string]bool{} // items a target has
 	for _, r := range runs {
 		known[r.ID] = r
-		for _, it := range r.Items {
-			if it.stored() {
-				elsewhere[it.Name] = true
-			}
-		}
 	}
 	type file struct {
 		id string
@@ -347,7 +372,7 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, keep int, now time.Tim
 	for _, e := range ents {
 		id := e.Name()
 		at, err := time.Parse(runIDFormat, id)
-		if err != nil || !e.IsDir() || id == active {
+		if err != nil || !e.IsDir() || id > upTo {
 			continue
 		}
 		files, _ := os.ReadDir(m.runDir(k, id))
@@ -366,14 +391,22 @@ func (m *Manager) pruneLocal(ctx context.Context, k Kind, keep int, now time.Tim
 		for i, f := range files {
 			times[i] = f.at
 		}
-		for i, gone := range localExpired(times, keep, elsewhere[name], now) {
+		// Whether a storage location surely has the newest one too.
+		newest := known[files[0].id]
+		elsewhere := false
+		if it := newest.item(name); it != nil {
+			for _, c := range it.Copies {
+				elsewhere = elsewhere || c.OK && !c.Assumed
+			}
+		}
+		for i, gone := range localExpired(times, keep, elsewhere, now) {
 			if gone {
 				_ = os.Remove(filepath.Join(m.runDir(k, files[i].id), name))
 			}
 		}
 	}
 	for _, e := range ents {
-		if runIDRe.MatchString(e.Name()) && e.Name() != active {
+		if runIDRe.MatchString(e.Name()) && e.Name() <= upTo {
 			_ = os.Remove(m.runDir(k, e.Name())) // only when empty
 		}
 	}

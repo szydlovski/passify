@@ -262,10 +262,41 @@ func (m *Manager) DeleteLocation(ctx context.Context, id string) error {
 				return err
 			}
 			m.forgetTarget(ctx, id)
-			return nil
+			return m.forgetCopies(ctx, id)
 		}
 	}
 	return ErrNoLocation
+}
+
+// forgetCopies drops a removed location from the history, so that nothing
+// counts on copies nobody can read.
+func (m *Manager) forgetCopies(ctx context.Context, id string) error {
+	for _, k := range []Kind{System, Apps} {
+		runs, err := m.loadRuns(ctx, k, "", 0)
+		if err != nil {
+			return err
+		}
+		for _, r := range runs {
+			for _, it := range r.Items {
+				if it.copyIn(id) == nil {
+					continue
+				}
+				if _, err := m.updateRun(ctx, k, r.ID, func(r *Run) {
+					for i := range r.Items {
+						r.Items[i].dropCopy(id)
+						r.Items[i].Uploaded = r.Items[i].stored()
+					}
+					if r.State == "partial" {
+						r.settle()
+					}
+				}); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func newLocationID() string {

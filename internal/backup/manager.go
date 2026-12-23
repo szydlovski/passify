@@ -218,6 +218,7 @@ type Manager struct {
 
 	mu       sync.Mutex // also the run history
 	running  map[Kind]string
+	unread   map[Kind]bool // the history of an older version couldn't be read
 	copying  int
 	drilling string
 	retrying map[string]bool
@@ -250,7 +251,7 @@ func New(st *store.Store, eng Engine, dataDir string, log *slog.Logger) (*Manage
 	if err != nil {
 		return nil, fmt.Errorf("backup key: %w", err)
 	}
-	m := &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{},
+	m := &Manager{st: st, eng: eng, dataDir: dataDir, log: log, key: key, running: map[Kind]string{}, unread: map[Kind]bool{},
 		retrying: map[string]bool{}, late: map[string]time.Time{}, locks: map[string]chan struct{}{},
 		pause: 5 * time.Second, checkWait: 10 * time.Minute}
 	if err := m.loadHistory(context.Background()); err != nil {
@@ -335,7 +336,7 @@ func (m *Manager) settleTargets(ctx context.Context, d *Destination) error {
 	d.Storage = ""
 	for _, t := range d.Targets {
 		if l, err := m.Location(ctx, t.Storage); err == nil && l.Kind() == TypeS3 {
-			d.Storage, d.KeepDays = t.Storage, t.KeepDays
+			d.Storage, d.KeepDays = t.Storage, t.longest()
 			break
 		}
 	}
@@ -400,6 +401,12 @@ func (m *Manager) SetAppDestination(ctx context.Context, d Destination) (AppConf
 }
 
 func (m *Manager) saveApps(ctx context.Context, c AppConfig) error {
+	if c.Storage != "" {
+		// Older versions know one rule for the whole bucket.
+		if t := (rules{apps: c, id: c.Storage}).widest(Apps); t != nil {
+			c.KeepDays = t.longest()
+		}
+	}
 	b, _ := json.Marshal(c)
 	return m.st.SetSetting(ctx, Apps.configKey(), b)
 }
@@ -582,8 +589,12 @@ func (m *Manager) begin(k Kind, trigger string) (Run, error) {
 	// Ids are seconds; two runs in one second would share a folder.
 	at := time.Now().UTC()
 	for {
-		if _, err := m.st.BackupRun(context.Background(), string(k), at.Format(runIDFormat)); errors.Is(err, store.ErrNotFound) {
+		_, err := m.st.BackupRun(context.Background(), string(k), at.Format(runIDFormat))
+		if errors.Is(err, store.ErrNotFound) {
 			break
+		}
+		if err != nil {
+			return Run{}, fmt.Errorf("read the backup history: %w", err)
 		}
 		at = at.Add(time.Second)
 	}
@@ -670,7 +681,7 @@ func (m *Manager) run(ctx context.Context, r Run, only []string) Run {
 		m.end(r)
 	}
 	if d, err := m.destination(keep, r.Kind); err == nil {
-		m.pruneLocal(keep, r.Kind, d.KeepLocal, time.Now())
+		m.pruneLocal(keep, r.Kind, r.ID, d.KeepLocal, time.Now())
 	}
 	m.pruneHistory(keep, r.Kind)
 	m.markLocal(&r)

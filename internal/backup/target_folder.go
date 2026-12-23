@@ -58,6 +58,11 @@ type folderTarget struct {
 }
 
 func newFolder(c FolderConfig, dataDir string) *folderTarget {
+	if dataDir != "" { // the helper runs in another directory
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			dataDir = abs
+		}
+	}
 	return &folderTarget{cfg: c, dataDir: dataDir, command: helperCommand(), stall: stallAfter}
 }
 

@@ -138,6 +138,9 @@ func checkFolder(req helperRequest) error {
 			}
 		}
 	}
+	if within(req.Root, req.DataDir) {
+		return errors.New("backups can't go inside Passify's own data folder; pick another one")
+	}
 	if req.Op == "mark" {
 		return nil
 	}
@@ -147,6 +150,23 @@ func checkFolder(req helperRequest) error {
 		return folderError(err)
 	}
 	return nil
+}
+
+// within reports whether path lies in dir, or is it.
+func within(path, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	for _, p := range []*string{&path, &dir} {
+		if real, err := filepath.EvalSymlinks(*p); err == nil {
+			*p = real
+		}
+		if abs, err := filepath.Abs(*p); err == nil {
+			*p = abs
+		}
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func writeMarker(root string) error {

@@ -193,6 +193,8 @@ func s3Error(res *http.Response) error {
 		return &targetError{code: codeDenied, msg: "access denied", err: err}
 	case res.StatusCode == 507 || strings.Contains(e.Code, "Quota") || strings.Contains(e.Code, "StorageFull"):
 		return &targetError{code: codeFull, msg: "the storage is full", err: err}
+	case res.StatusCode >= 500 || res.StatusCode == 429:
+		return &targetError{code: codeUnreachable, msg: "the storage has a problem", err: err}
 	}
 	return err
 }

@@ -121,8 +121,8 @@ func (in destinationInput) dest(local bool, now backup.Destination) backup.Desti
 	switch {
 	case in.Targets != nil:
 		d.Targets = append([]backup.Target{}, *in.Targets...)
-	case len(now.Targets) > 1 && in.Storage == now.Targets[0].Storage:
-		// It only knows the first: leave the others as they are.
+	case len(now.Targets) > 0 && in.Storage == now.Targets[0].Storage:
+		// It knows neither the others nor weeks and months: leave them.
 		d.Targets = slices.Clone(now.Targets)
 		if in.KeepDays > 0 {
 			d.Targets[0].KeepDays = in.KeepDays

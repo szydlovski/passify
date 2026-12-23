@@ -430,10 +430,13 @@ func (m *Manager) drillDB(ctx context.Context, it Item) (*spec.DB, error) {
 func (m *Manager) openFor(ctx context.Context, t drillTarget) (io.ReadCloser, Source, error) {
 	from := ""
 	if t.item.Local {
-		if err := checkFile(filepath.Join(m.runDir(t.kind, t.run.ID), t.item.Name), t.item.SHA256); err != nil {
+		err := checkFile(filepath.Join(m.runDir(t.kind, t.run.ID), t.item.Name), t.item.SHA256)
+		switch {
+		case err == nil:
+			from = fromLocal
+		case !errors.Is(err, os.ErrNotExist): // it may have left for a storage location meanwhile
 			return nil, Source{Kind: fromLocal}, fmt.Errorf("the copy on this server: %w", err)
 		}
-		from = fromLocal
 	}
 	rc, src, err := m.OpenFrom(ctx, t.kind, t.run.ID, t.item.Name, from)
 	return rc, src, err

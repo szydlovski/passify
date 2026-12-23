@@ -51,6 +51,12 @@ func (t Target) expired(times []time.Time, now time.Time) []bool {
 	return out
 }
 
+// longest is the rule in days alone, for versions that know nothing else: it
+// keeps more rather than less.
+func (t Target) longest() int {
+	return max(t.KeepDays, 7*t.KeepWeeks, 31*t.KeepMonths)
+}
+
 // inactiveAfter is when an item that is no longer backed up (its service is
 // gone, renamed or its policy changed) stops taking room on this server.
 const inactiveAfter = 30 * 24 * time.Hour

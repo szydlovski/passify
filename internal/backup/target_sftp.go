@@ -138,6 +138,8 @@ func ScanHostKey(ctx context.Context, host string, port int) (HostKey, error) {
 	return hostKeyOf(got), nil
 }
 
+const sftpFlushEvery = 64 << 20
+
 const sshHandshakeTimeout = 30 * time.Second
 
 type sshConn struct {
@@ -395,11 +397,20 @@ func (t *sftpTarget) put(p string, src *os.File, size int64, w *watchdog) (err e
 	if err != nil {
 		return err
 	}
-	_, err = f.ReadFrom(progressReader{src, w})
-	w.touch()
-	if _, ok := t.c.HasExtension("fsync@openssh.com"); ok && err == nil {
-		err = f.Sync()
+	_, canSync := t.c.HasExtension("fsync@openssh.com")
+	for left := size; left > 0 && err == nil; {
+		// Flushed in parts: one flush of a huge file is a long silence.
+		var n int64
+		n, err = f.ReadFrom(&io.LimitedReader{R: progressReader{src, w}, N: min(left, sftpFlushEvery)})
 		w.touch()
+		if err == nil && n == 0 {
+			err = errors.New("the backup got shorter while it was sent")
+		}
+		left -= n
+		if canSync && err == nil {
+			err = f.Sync()
+			w.touch()
+		}
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

@@ -359,7 +359,7 @@ func (m *Manager) sendTo(ctx context.Context, id string, only *Run) {
 		if lerr != nil || rule.system == nil && rule.widest(Apps) == nil {
 			m.forgetTarget(bg, id)
 		} else {
-			m.updateTarget(bg, id, func(s *targetState) { s.NextTry = time.Time{} })
+			m.lookAgain(ctx, l)
 		}
 	} else {
 		for _, j := range wanted {
@@ -381,11 +381,29 @@ func (m *Manager) sendTo(ctx context.Context, id string, only *Run) {
 		if only != nil {
 			break // the run settles itself when every target is done
 		}
-		if _, err := m.updateRun(bg, r.kind, r.run, (*Run).settle); err != nil {
-			m.log.Error("save backup history", "err", err)
-		}
+		m.settleRun(bg, r)
 		m.dropStaged(bg, r.kind, r.run)
 	}
+}
+
+// lookAgain finds out whether a location that failed answers again, when no
+// copy waits for it.
+func (m *Manager) lookAgain(ctx context.Context, l Location) {
+	bg := context.WithoutCancel(ctx)
+	if m.targetStates(bg)[l.ID].FailingSince.IsZero() {
+		m.updateTarget(bg, l.ID, func(s *targetState) { s.NextTry = time.Time{} })
+		return
+	}
+	t, err := m.open(l)
+	if err == nil {
+		_, err = t.List(ctx)
+		t.Close()
+	}
+	if err != nil {
+		m.targetFailed(bg, l.ID, l.Name, err)
+		return
+	}
+	m.targetWorked(bg, l.ID, l.Name)
 }
 
 // setCopy records how sending a copy went; nil forgets the copy.

@@ -435,7 +435,7 @@ func TestLocalRetentionAndOpenGuards(t *testing.T) {
 	put(System, "20261201-030000", "rare.pfyb") // another item, backed up once
 	put(System, "20261204-030000", "b.pfyb.partial")
 	put(Apps, "20261130-030000", "a.pfyb")
-	e.m.pruneLocal(ctx, System, 2, now)
+	e.m.pruneLocal(ctx, System, "99999999-999999", 2, now)
 	for f, keep := range map[string]bool{
 		"20261201-030000/a.pfyb": false, "20261202-030000": false, "20261203-030000/a.pfyb": true, "20261204-030000/a.pfyb": true,
 		"20261201-030000/rare.pfyb": true, "20261204-030000/b.pfyb.partial": false,

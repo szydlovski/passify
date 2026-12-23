@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -38,7 +39,7 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 		return c, true
 	}
 	defer unlock()
-	var want []job
+	var want, doubted []job
 	for _, k := range []Kind{System, Apps} {
 		runs, err := m.loadRuns(ctx, k, "", 0)
 		if err != nil {
@@ -47,13 +48,18 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 		}
 		for _, r := range runs {
 			for _, it := range r.Items {
-				if cp := it.copyIn(l.ID); cp != nil && cp.OK {
+				cp := it.copyIn(l.ID)
+				switch {
+				case cp == nil:
+				case cp.OK:
 					want = append(want, job{k, r.ID, it})
+				case it.good() && r.State != "running" && r.State != "copying":
+					doubted = append(doubted, job{k, r.ID, it})
 				}
 			}
 		}
 	}
-	if len(want) == 0 {
+	if len(want)+len(doubted) == 0 {
 		return c, false
 	}
 	c.Files = len(want)
@@ -87,10 +93,21 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 			c.Error = fmt.Sprintf("%s/%s %s", j.run, j.item.Name, why)
 		}
 		m.setCopy(ctx, j, l.ID, &Copy{Storage: l.ID, Name: l.Name, Error: why})
-		if _, err := m.updateRun(ctx, j.kind, j.run, (*Run).settle); err != nil {
-			m.log.Error("save backup history", "err", err)
-		}
+		m.settleRun(ctx, runRef{j.kind, j.run})
 		m.wantRetry(ctx, l.ID)
+	}
+	// A copy that was once missing may be back: a NAS disk that was away.
+	// One is read again each time, so that a restore can use it.
+	for _, j := range doubted {
+		if size, ok := there[string(j.kind)+"/"+j.run+"/"+j.item.Name]; !ok || size != j.item.Size {
+			continue
+		}
+		if m.sample(ctx, t, j) == nil {
+			m.setCopy(ctx, j, l.ID, &Copy{Storage: l.ID, Name: l.Name, OK: true, Size: j.item.Size, At: time.Now().UTC()})
+			m.settleRun(ctx, runRef{j.kind, j.run})
+			c.Files++
+			break
+		}
 	}
 	var present []job
 	n := 0
@@ -117,14 +134,16 @@ func (m *Manager) checkLocation(ctx context.Context, l Location) (c CopyCheck, a
 				}
 				s.Sampled[j.item.Name] = time.Now().UTC()
 			})
-		case errCode(err) != "" || ctx.Err() != nil:
+		case errors.Is(err, errNotThere) || errors.Is(err, errDamaged):
+			lost(j, "can't be read: "+err.Error())
+			n++
+		default: // the way there, not the copy
 			if c.State == "passed" {
 				c.State, c.Error = "unreachable", err.Error()
 			}
-			m.targetFailed(ctx, l.ID, l.Name, err)
-		default:
-			lost(j, "can't be read: "+err.Error())
-			n++
+			if ctx.Err() == nil {
+				m.targetFailed(ctx, l.ID, l.Name, err)
+			}
 		}
 	}
 	if n > 1 && c.State == "failed" {
@@ -162,6 +181,20 @@ func (m *Manager) nextSample(ctx context.Context, id string, have []job) (job, b
 	return newest[names[0]], true
 }
 
+// errReader remembers why reading failed, whatever its reader makes of it.
+type errReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		e.err = err
+	}
+	return n, err
+}
+
 // sample downloads a copy, keeps nothing of it, and compares its checksum.
 func (m *Manager) sample(ctx context.Context, t target, j job) error {
 	src, err := t.Open(ctx, string(j.kind)+"/"+j.run+"/"+j.item.Name)
@@ -171,12 +204,19 @@ func (m *Manager) sample(ctx context.Context, t target, j job) error {
 	defer src.Close()
 	h := sha256.New()
 	if j.item.SHA256 == "" {
-		rd, err := Decrypt(src, m.key)
-		if err != nil {
-			return err
+		// Made before 2.0: reading it to the end proves it whole.
+		in := &errReader{r: src}
+		rd, err := Decrypt(in, m.key)
+		if err == nil {
+			_, err = io.Copy(io.Discard, rd)
 		}
-		_, err = io.Copy(io.Discard, rd)
-		return err
+		switch {
+		case in.err != nil:
+			return in.err
+		case err != nil:
+			return fmt.Errorf("%w (%w)", errDamaged, err)
+		}
+		return nil
 	}
 	if _, err := io.Copy(h, src); err != nil {
 		return err

@@ -33,7 +33,7 @@ func (s Source) String() string {
 	return s.Name
 }
 
-var errDamaged = errors.New("the file is damaged: its checksum doesn't match")
+var errDamaged = errors.New("the file is damaged")
 
 // checkFile compares a file with its recorded checksum; files made before
 // 2.0 have none, and only the decryption tells.

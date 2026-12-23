@@ -183,6 +183,10 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 		return n, b.w.err(b.what)
 	}
 	b.w.pause()
+	if err != nil && !errors.Is(err, io.EOF) && errCode(err) == "" {
+		// The file was found and opened, so this is the way there breaking.
+		err = &targetError{code: codeUnreachable, msg: "the connection broke while reading", err: err}
+	}
 	return n, err
 }
 
