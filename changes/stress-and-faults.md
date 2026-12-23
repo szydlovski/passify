@@ -4,7 +4,7 @@ Nothing here changes Passify itself. What the tests found is fixed in the notes 
 
 **New, for people who work on Passify**
 - `scripts/stress/run.sh <passifyd> <scenario>` measures a fresh server: many services, 20 deploys at once, traffic during deploys, a year of history, a flooded log, idle databases, gigabytes of data backed up, restored and moved to another server, an unreachable second server, the panel in a browser on a fast and a slow connection, and a long run. With `--against <old passifyd>` it compares two builds in turns.
-- `scripts/faults/run.sh <passifyd> [case]` kills Passify at every step of a deploy, restore, database upgrade, database move and more, and at six moments of a backup and an update. It also makes Docker hang, cuts the power, fills the disk and takes the second server away. After each it checks that Passify starts, sites answer, no data is lost and the next try works; after the kills also that nothing piles up.
+- `scripts/faults/run.sh <passifyd> [case]` kills Passify at every step of a deploy, restore, database upgrade, database move and more, and at six moments of a backup and an update. It also makes Docker hang, cuts the power, fills the disk and takes the second server away. Four more cases give the test server a small disk of its own and fill it around deploys, uploads with `passify up`, backups, database upgrades and images sent to a second server. After each it checks that Passify starts, sites answer, no data is lost and the next try works; after the kills also that nothing piles up.
 - A test that fails when a page starts asking Docker something for every service.
 
 **Measured, 1.6.4 against this version** (one cloud machine with 4 cores)
