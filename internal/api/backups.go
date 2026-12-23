@@ -713,7 +713,9 @@ func (s *Server) restoreVolume(w http.ResponseWriter, r *http.Request, v store.S
 		return errf(409, "running", "stop the service, restore, then start it again", "%s is running; a volume can only be restored while it is stopped", target(v))
 	}
 	return s.restoreFile(w, r, v, src, "volume", "replacing the contents of "+vol,
-		func(ctx context.Context, rc io.Reader, _ io.Writer) error { return s.eng.RestoreVolume(ctx, v.ID, dv, rc) })
+		func(ctx context.Context, rc io.Reader, _ io.Writer) error {
+			return s.eng.RestoreVolume(ctx, v.ID, dv, rc)
+		})
 }
 
 // restoreBucket writes a backup's files into a bucket service: the one they
