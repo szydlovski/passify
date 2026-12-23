@@ -118,6 +118,9 @@ func (s standIns) mount(t *testing.T) (dir string, remount func()) {
 			}
 		}
 	}
+	if os.Geteuid() != 0 {
+		t.Skipf("no sshfs mount here (%v), and only root can mount a memory disk", err)
+	}
 	t.Logf("no sshfs mount here (%v), using a memory disk", err)
 	if out, err := exec.Command("mount", "-t", "tmpfs", "tmpfs", dir).CombinedOutput(); err != nil {
 		t.Fatalf("mount: %v %s", err, out)
