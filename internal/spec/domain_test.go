@@ -145,3 +145,20 @@ func TestUptimeAloneIsAChange(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// A protected host is HTTPS as a whole or not at all: its password must not
+// travel in the clear.
+func TestProtectedHostsShareHTTPS(t *testing.T) {
+	no := false
+	s := func(access string) *Service {
+		return &Service{Kind: KindApp, Image: "x", Domains: []Domain{
+			{Host: "a.example.com", Port: 80, DomainOptions: DomainOptions{Access: access}},
+			{Host: "a.example.com", Port: 80, Paths: []string{"/hook"}, HTTPS: &no, DomainOptions: DomainOptions{Access: access}}}}
+	}
+	if err := s("").Validate(); err != nil {
+		t.Errorf("open: %v", err)
+	}
+	if err := s(AccessPassword).Validate(); err == nil {
+		t.Error("accepted")
+	}
+}

@@ -157,7 +157,7 @@ func (s *Server) planStack(ctx context.Context, p store.Project, env store.Envir
 			if c.cur != nil {
 				selfID = c.cur.ID
 			}
-			err = s.domainClash(ctx, selfID, sp)
+			err = s.domainClash(context.WithValue(ctx, stackEnvKey{}, env.ID), selfID, sp)
 		}
 		if err != nil {
 			c.Action, c.Error = "error", errorText(err)

@@ -75,7 +75,7 @@ func (e *Engine) panelRoute(ctx context.Context) (proxy.Route, bool) {
 		return proxy.Route{}, false
 	}
 	edge := e.cfg.DNS != nil && e.cfg.DNS.ThroughTunnel(ctx, h)
-	return proxy.Route{Host: h, TLS: !edge, Edge: edge, ServiceID: PanelServiceID, Upstream: hostGateway + ":" + e.proxyUpstreamPort()}, true
+	return proxy.Route{Host: h, TLS: !edge, Edge: edge, ServiceID: PanelServiceID, First: true, Upstream: hostGateway + ":" + e.proxyUpstreamPort()}, true
 }
 
 // PanelClash reports a service already using the host.

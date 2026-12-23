@@ -57,9 +57,10 @@ type gate struct {
 
 // gateCode is a one-time sign-in code the panel made for a host.
 type gateCode struct {
-	scope string
-	host  string
-	exp   time.Time
+	scope  string
+	host   string
+	signer string // the panel sign-in it stands for
+	exp    time.Time
 }
 
 // on is the gate in front of one host. What it signs counts only there.
@@ -119,7 +120,10 @@ func (s *Server) passes(r *http.Request, g gate, uri string) (bool, string) {
 	if !s.allowed(r, g) {
 		return false, "address"
 	}
-	if g.mode == "" || s.validGateCookie(r, g.cookie, g.scope) {
+	if g.mode == "" || g.mode != spec.AccessSignin && s.validGateCookie(r, g.cookie, g.scope) {
+		return true, ""
+	}
+	if g.mode == spec.AccessSignin && s.validSigninCookie(r, g) {
 		return true, ""
 	}
 	return false, "signin"
@@ -218,6 +222,7 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 			http.Error(w, "This sign-in link expired. Open the "+g.what+" again.", http.StatusUnauthorized)
 			return
 		}
+		g.scope += signerMark + c.signer
 		s.setGateCookie(w, g)
 		http.Redirect(w, r, ret, http.StatusFound)
 		return
@@ -236,7 +241,7 @@ func (s *Server) gateAuth(w http.ResponseWriter, r *http.Request, g gate, host s
 	}
 	msg := ""
 	if r.Method == http.MethodPost {
-		key := g.what + ":" + g.service + ":" + s.clientIP(r)
+		key := g.what + ":" + g.service + ":" + guessKey(s.clientIP(r))
 		if wait := s.limit.take(key); wait > 0 {
 			http.Error(w, "Too many wrong passwords. Try again in a minute.", http.StatusTooManyRequests)
 			return
@@ -276,9 +281,10 @@ func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
 		if !ok {
 			return errf(404, "not_found", "", "%s is not a preview", host)
 		}
-		g = s.previewGate(ph).on(host)
+		g = s.previewGate(r.Context(), ph).on(host)
 	}
-	if _, ok := s.identify(r, false); !ok {
+	signer, ok := s.signer(r)
+	if !ok {
 		http.Redirect(w, r, "/preview-signin?"+r.URL.RawQuery, http.StatusFound)
 		return nil
 	}
@@ -289,7 +295,7 @@ func (s *Server) previewSignin(w http.ResponseWriter, r *http.Request) error {
 			delete(s.previews.codes, k)
 		}
 	}
-	s.previews.codes[code] = gateCode{scope: g.scope, host: host, exp: time.Now().Add(time.Minute)}
+	s.previews.codes[code] = gateCode{scope: g.scope, host: host, signer: signer, exp: time.Now().Add(time.Minute)}
 	s.previews.mu.Unlock()
 	q := url.Values{"code": {code}, "return": {ret}}
 	http.Redirect(w, r, g.url(host)+g.base+"/auth?"+q.Encode(), http.StatusFound)
@@ -349,29 +355,57 @@ func (s *Server) validGateCookie(r *http.Request, name, scope string) bool {
 	return false
 }
 
+// signerMark separates a gate's scope from the panel sign-in behind it.
+const signerMark = "@@"
+
+// validSigninCookie accepts a cookie as long as the panel sign-in it came
+// from counts: signing out there, or losing access, ends it here too.
+func (s *Server) validSigninCookie(r *http.Request, g gate) bool {
+	for _, c := range r.CookiesNamed(g.cookie) {
+		scope, ok := s.gateTokenScope(r.Context(), c.Value)
+		if !ok {
+			continue
+		}
+		if signer, ok := strings.CutPrefix(scope, g.scope+signerMark); ok && s.stillSigned(r.Context(), signer) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) validGateToken(ctx context.Context, token, scope string) bool {
+	got, ok := s.gateTokenScope(ctx, token)
+	return ok && got == scope
+}
+
+// gateTokenScope is what a token was signed for, if it is ours and hasn't
+// expired.
+func (s *Server) gateTokenScope(ctx context.Context, token string) (string, bool) {
 	p64, sig, ok := strings.Cut(token, ".")
 	if !ok {
-		return false
+		return "", false
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(p64)
 	if err != nil {
-		return false
+		return "", false
 	}
 	key := s.cookieKey(ctx)
 	if key == nil {
-		return false
+		return "", false
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write(payload)
 	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(sig), []byte(want)) {
-		return false
+		return "", false
 	}
 	i := strings.LastIndexByte(string(payload), '|')
 	if i < 0 {
-		return false
+		return "", false
 	}
 	exp, err := strconv.ParseInt(string(payload[i+1:]), 10, 64)
-	return err == nil && string(payload[:i]) == scope && time.Now().Unix() < exp
+	if err != nil || time.Now().Unix() >= exp {
+		return "", false
+	}
+	return string(payload[:i]), true
 }
