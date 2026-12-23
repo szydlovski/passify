@@ -68,6 +68,14 @@
   in the environment, and MongoDB can't be moved this way. Restore a backup
   into a new database instead.
 
+**Fixed**
+
+- Backups, restores and restore drills of a MongoDB failed when its password
+  starts with a dash, as about one in 64 generated ones did. They work now, and
+  new passwords never start with one.
+- Deleting an old copy of a service's data right after an upgrade was cancelled
+  could fail with "volume is in use". Passify tries again for a few seconds.
+
 **Not tested**
 
 - Moving a database out of a stack that runs on another server.

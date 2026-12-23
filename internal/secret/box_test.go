@@ -76,9 +76,9 @@ func TestOpenRefusesBadKeyFile(t *testing.T) {
 
 func TestToken(t *testing.T) {
 	seen := map[string]bool{}
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 2000; i++ {
 		tok := Token(24)
-		if len(tok) != 24 || strings.ContainsAny(tok, "+/=") || seen[tok] {
+		if len(tok) != 24 || strings.HasPrefix(tok, "-") || strings.ContainsAny(tok, "+/=") || seen[tok] {
 			t.Fatalf("token %q", tok)
 		}
 		seen[tok] = true

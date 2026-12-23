@@ -130,7 +130,8 @@ func (e *Engine) ensureMySQLDatabases(ctx context.Context, rep *ops.Reporter, ct
 
 // mongoAuth logs the shell tools in as the admin user, whose password is
 // in $PFY_P.
-const mongoAuth = `-u "$PFY_U" -p "$PFY_P" --authenticationDatabase admin --host 127.0.0.1`
+// Joined with "=", because a password can start with a dash.
+const mongoAuth = `--username="$PFY_U" --password="$PFY_P" --authenticationDatabase admin --host 127.0.0.1`
 
 // mongoEnsure creates a database's owner, or resets its password. Values
 // come in through the environment, so nothing is quoted into the script.

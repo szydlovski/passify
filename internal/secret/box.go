@@ -89,9 +89,14 @@ func Hex(n int) string {
 	return hex.EncodeToString(buf)
 }
 
-// Token returns a random URL-safe string, for generated passwords.
+// Token returns a random URL-safe string, for generated passwords. It never
+// starts with a dash, which programs take for an option.
 func Token(n int) string {
 	buf := make([]byte, n)
-	_, _ = rand.Read(buf)
-	return base64.RawURLEncoding.EncodeToString(buf)[:n]
+	for {
+		_, _ = rand.Read(buf)
+		if s := base64.RawURLEncoding.EncodeToString(buf)[:n]; !strings.HasPrefix(s, "-") {
+			return s
+		}
+	}
 }

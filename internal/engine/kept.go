@@ -126,12 +126,31 @@ func (e *Engine) dropKept(ctx context.Context, k Kept) error {
 			if used[v] {
 				return fmt.Errorf("%s is what the service runs on now", v)
 			}
-			if _, err := x.docker.VolumeRemove(ctx, v, client.VolumeRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			if err := x.removeVolume(ctx, v); err != nil {
 				return fmt.Errorf("delete volume %s: %w", v, err)
 			}
 		}
 	}
 	return e.forgetKept(ctx, k.ID)
+}
+
+// removeVolume deletes a volume. Docker holds on to it for a moment after the
+// last container that used it was removed.
+func (x *Engine) removeVolume(ctx context.Context, name string) error {
+	for try := 0; ; try++ {
+		_, err := x.docker.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
+		if err == nil || cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		if !cerrdefs.IsConflict(err) || try == 10 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // volumesInUse are the volumes on a server that a service's saved or

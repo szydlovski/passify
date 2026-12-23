@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"passify/internal/spec"
 )
@@ -27,12 +28,20 @@ func TestE2EFinishedOneShot(t *testing.T) {
 	}
 	want := func(when, state string, running, total int) {
 		t.Helper()
-		all, err := e.Statuses(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st := all[id]; st.State != state || st.Running != running || st.Total != total {
-			t.Errorf("%s: %+v, want %s %d/%d", when, st, state, running, total)
+		// Docker lists a container as running for a moment after it exited.
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			all, err := e.Statuses(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := all[id]
+			if st.State == state && st.Running == running && st.Total == total {
+				return
+			}
+			if time.Now().After(end) {
+				t.Errorf("%s: %+v, want %s %d/%d", when, st, state, running, total)
+				return
+			}
 		}
 	}
 	wait := func(name string) {

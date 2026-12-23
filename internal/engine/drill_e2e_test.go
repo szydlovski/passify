@@ -199,8 +199,9 @@ CREATE TABLE tags (id INT PRIMARY KEY) ENGINE=InnoDB;
 
 func TestDrillMongo(t *testing.T) {
 	e := dockerEngine(t)
-	d := &spec.DB{Engine: spec.EngineMongo, Version: "7", Database: "app", User: "admin", Password: "pw"}
-	auth := `-u admin -p pw --authenticationDatabase admin --host 127.0.0.1`
+	d := &spec.DB{Engine: spec.EngineMongo, Version: "7", Database: "app", User: "admin", Password: "-pw"}
+	// The options Passify uses itself, with a password that looks like one.
+	auth := strings.NewReplacer(`"$PFY_U"`, "admin", `"$PFY_P"`, "-pw").Replace(mongoAuth)
 	// The image's entrypoint first runs a temporary mongod to create the
 	// root user, then stops it and starts the real one: a ping that
 	// lands on the temporary server (it already knows the user) let the
