@@ -93,6 +93,11 @@ func (s *Store) SessionByHash(ctx context.Context, secretHash string, now time.T
 		secretHash, ts(now)))
 }
 
+// SessionByID finds an unexpired session.
+func (s *Store) SessionByID(ctx context.Context, id string, now time.Time) (Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id=? AND expires_at>?`, id, ts(now)))
+}
+
 // TouchSession records that a session was used.
 func (s *Store) TouchSession(ctx context.Context, id string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_seen=? WHERE id=?`, ts(at), id)

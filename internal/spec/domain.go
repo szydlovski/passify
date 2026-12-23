@@ -211,7 +211,7 @@ func (d *Domain) SetGuard(g *Guard) {
 func (d *Domain) normalizeOptions() {
 	if r := d.Redirect; r != nil {
 		r.To = strings.ToLower(strings.TrimSpace(r.To))
-		r.To = strings.TrimSuffix(strings.TrimPrefix(r.To, "https://"), "/")
+		r.To = strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(r.To, "https://"), "/"), ".")
 		d.Port, d.Target = 0, ""
 	}
 	for i := range d.Allow {

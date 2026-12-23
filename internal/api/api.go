@@ -1047,6 +1047,12 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 	if err := s.checkRedirects(ctx, selfID, sp); err != nil {
 		return err
 	}
+	return s.hostClash(ctx, selfID, sp, nil)
+}
+
+// hostClash is domainClash's part about hosts. What the service runs with
+// now (running, or nil) is not held against it.
+func (s *Server) hostClash(ctx context.Context, selfID string, sp, running *spec.Service) error {
 	mine := map[string]bool{}
 	for _, d := range sp.Domains {
 		if d.Platform() {
@@ -1054,6 +1060,13 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 		}
 		for _, p := range routePaths(d) {
 			mine[d.Host+p] = true
+		}
+	}
+	if running != nil {
+		for _, d := range running.Domains {
+			for _, p := range routePaths(d) {
+				delete(mine, d.Host+p)
+			}
 		}
 	}
 	if len(mine) == 0 {
@@ -1072,17 +1085,34 @@ func (s *Server) domainClash(ctx context.Context, selfID string, sp *spec.Servic
 		if err != nil || full.Spec == nil {
 			continue
 		}
+		saved := map[string]bool{}
 		for _, d := range full.Spec.Domains {
 			for _, p := range routePaths(d) {
+				saved[d.Host+p] = true
 				if mine[d.Host+p] {
 					clashes = append(clashes, fmt.Sprintf("%s%s is already routed to %s.%s.%s", d.Host, p, o.Project, o.Environment, o.Name))
+				}
+			}
+		}
+		if full.DeployedRevision == 0 || full.DeployedRevision == full.Revision {
+			continue
+		}
+		// What runs may still have a host its saved settings gave up.
+		live, err := s.st.Spec(ctx, o.ID, full.DeployedRevision)
+		if err != nil {
+			return err
+		}
+		for _, d := range live.Domains {
+			for _, p := range routePaths(d) {
+				if mine[d.Host+p] && !saved[d.Host+p] {
+					clashes = append(clashes, fmt.Sprintf("%s%s is routed to %s.%s.%s until its saved changes are deployed", d.Host, p, o.Project, o.Environment, o.Name))
 				}
 			}
 		}
 	}
 	if ph := s.eng.PanelHost(ctx); ph != "" {
 		for _, d := range sp.Domains {
-			if strings.EqualFold(d.Host, ph) {
+			if strings.EqualFold(d.Host, ph) && slices.ContainsFunc(routePaths(d), func(p string) bool { return mine[d.Host+p] }) {
 				clashes = append(clashes, d.Host+" is the Passify panel's own domain")
 			}
 		}
@@ -1454,6 +1484,15 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) error {
 		if err := validSpec(old, v.Name); err != nil {
 			return err
 		}
+	}
+	var running *spec.Service
+	if v.DeployedRevision > 0 {
+		if running, err = s.st.Spec(r.Context(), v.ID, v.DeployedRevision); err != nil {
+			return err
+		}
+	}
+	if err := s.hostClash(r.Context(), v.ID, old, running); err != nil {
+		return err
 	}
 	label = fmt.Sprintf("r%d", body.Revision)
 	if c := buildCommit(image); c != "" {
