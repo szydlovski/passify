@@ -53,8 +53,9 @@ func (s *Server) noteVersion(ctx context.Context) {
 		// Back to an older version: nothing new.
 	case old.Version != "":
 		now.From, now.Updated = old.Version, true
-		// Two updates before anyone looked: show both.
-		if old.Updated && old.From != "" && len(s.whatsNewSeen(ctx)) == 0 {
+		// Two updates before someone looked: show them both. Whoever did
+		// look has their own mark.
+		if old.Updated && old.From != "" && time.Since(old.At) < whatsNewFor {
 			now.From = old.From
 		}
 	default:

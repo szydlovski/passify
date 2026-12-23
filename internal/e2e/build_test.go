@@ -332,4 +332,15 @@ require("http").createServer((q, s) => s.end([f("node_modules/installed"), f("bu
 	if fourth.installed == first.installed {
 		t.Error("a variable the package manager reads must install again")
 	}
+	fifth := change("NPM_CONFIG_LOGLEVEL", "warn", "two")
+	if fifth.installed == fourth.installed {
+		t.Error("a new value of one the package manager reads must install again")
+	}
+	var again store.Operation
+	d.call("POST", "/api/v1/services/"+app.Service.ID+"/deploy", nil, &again)
+	d.wait(again, "succeeded")
+	sixth := read("two")
+	if sixth.installed != fifth.installed || sixth.built == fifth.built {
+		t.Errorf("deploying again with nothing changed must build but not install: %+v then %+v", fifth, sixth)
+	}
 }

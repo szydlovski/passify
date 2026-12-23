@@ -220,6 +220,9 @@ const withBuildEnv = `sh -c 'eval "$` + buildEnvSecret + `"; unset ` + buildEnvS
 
 var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// shellOwn are names some shells don't let anyone set.
+var shellOwn = map[string]bool{"UID": true, "EUID": true, "PPID": true}
+
 // steadyPlan rewrites a build plan so that adding, removing or renaming a
 // variable doesn't rebuild everything. Railpack gives each command every
 // variable as a secret of its own, and BuildKit's cache looks at the names of
@@ -250,8 +253,8 @@ func steadyPlan(raw []byte, env map[string]string) (plan []byte, secrets map[str
 		v, known := env[k]
 		switch {
 		case !known: // railpack.json may name one that isn't set
-		case !shellName.MatchString(k):
-			secrets[k] = v
+		case !shellName.MatchString(k) || shellOwn[k]:
+			return nil, nil, false // a shell can't pass it on
 		default:
 			all.WriteString("export " + k + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'\n")
 		}
@@ -262,6 +265,11 @@ func steadyPlan(raw []byte, env map[string]string) (plan []byte, secrets map[str
 	secrets[buildEnvSecret] = all.String()
 	for _, s := range steps {
 		step, _ := s.(map[string]any)
+		// Some languages (Ruby) list the variables their build reads by
+		// prefix. The app may read others, so the build counts them all.
+		if step["name"] == "build" {
+			step["secrets"] = []any{"*"}
+		}
 		own, _ := step["secrets"].([]any)
 		for _, n := range own {
 			if k, _ := n.(string); k != "*" {
@@ -328,7 +336,10 @@ func hashedEnv(sp *spec.Service, env map[string]string) map[string]string {
 }
 
 func inlinedVar(k string) bool {
-	for _, p := range []string{"RAILPACK_", "NIXPACKS_", "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "NODE_VERSION", "PYTHON_VERSION", "GO_VERSION", "BUN_VERSION"} {
+	for _, p := range []string{"RAILPACK_", "NIXPACKS_", "NEXT_PUBLIC_", "VITE_", "PUBLIC_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_", "GO_VERSION",
+		// What package managers read; Railpack installs again when one that
+		// the app's manager uses has a new value.
+		"NODE", "NPM", "BUN", "PNPM", "YARN", "CI", "PIP", "UV", "PDM", "POETRY", "PYTHON", "BUNDLE", "GEM", "RUBY", "COMPOSER", "PHP", "MIX", "ERL", "ELIXIR", "OTP"} {
 		if strings.HasPrefix(k, p) {
 			return true
 		}

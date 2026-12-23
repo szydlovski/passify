@@ -143,7 +143,6 @@ func TestWhatsNewShowsOnce(t *testing.T) {
 	if got := f.news(tok.Token); got != "2.0.0 1.6.0 1.5.0" {
 		t.Errorf("someone else hasn't read them: %q", got)
 	}
-	f.read(tok.Token)
 
 	// Restarting is not an update; a build from a file is, by its own notes.
 	f.restartAs("2.0.0", file...)
@@ -154,6 +153,10 @@ func TestWhatsNewShowsOnce(t *testing.T) {
 	if got := f.news(admin); got != "2.1.0" {
 		t.Errorf("build from a file: %q", got)
 	}
+	if got := f.news(tok.Token); got != "2.1.0 2.0.0 1.6.0 1.5.0" {
+		t.Errorf("someone who missed the update before: %q", got)
+	}
+	f.read(tok.Token)
 
 	// Back to an older version, then forward: only what wasn't read.
 	f.read(admin)

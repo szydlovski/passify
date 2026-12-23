@@ -21,6 +21,9 @@
 - The Passify version that ran before is remembered even when the program was
   replaced by hand. If it isn't known, only the newest notes show.
 
+- "Each person" is each sign-in: people who share the API token share the mark.
+- Only versions like 2.0.0 can be released, not 2.0.0-rc.1.
+
 **For the release**
 
 - `CHANGELOG.md` needs a `## 2.0.0 (date)` section, or the release stops before

@@ -284,6 +284,7 @@ done
 if [ -n "$out" ]; then
   if [ -n "$FLAKY" ] && [ ! -e "$out/.tried" ]; then touch "$out/.tried"; exit 75; fi
   printf '%s' "$INFO" > "$out/info.json"
+  printf '{}' > "$out/plan.json"
   [ -n "$FAIL" ] && exit 1
 fi
 exit 0`
@@ -446,16 +447,16 @@ func TestSteadyPlan(t *testing.T) {
 		}})
 		return b
 	}
-	env := map[string]string{"NPM_TOKEN": "t", "A": "it's $HOME\nnext", "ODD.NAME": "o"}
-	one, secrets, ok := steadyPlan(plan("A", "NPM_TOKEN", "ODD.NAME", "UNSET"), env)
+	env := map[string]string{"NPM_TOKEN": "t", "A": "it's $HOME\nnext"}
+	one, secrets, ok := steadyPlan(plan("A", "NPM_TOKEN", "UNSET"), env)
 	if !ok {
 		t.Fatal("not rewritten")
 	}
-	if len(secrets) != 3 || secrets["NPM_TOKEN"] != "t" || secrets["ODD.NAME"] != "o" ||
+	if len(secrets) != 2 || secrets["NPM_TOKEN"] != "t" ||
 		secrets[buildEnvSecret] != "export A='it'\\''s $HOME\nnext'\nexport NPM_TOKEN='t'\n" {
 		t.Errorf("secrets %q", secrets)
 	}
-	for _, want := range []string{`"future":1.5`, `"path":"/bin"`, `"customName":"tools"`, `"customName":"npm ci"`, `exec \"$@\"' sh npm ci"`, `' sh sh -c 'a `, `"secrets":["NPM_TOKEN","ODD.NAME","PASSIFY_BUILD_ENV"]`} {
+	for _, want := range []string{`"future":1.5`, `"path":"/bin"`, `"customName":"tools"`, `"customName":"npm ci"`, `exec \"$@\"' sh npm ci"`, `' sh sh -c 'a `, `"secrets":["NPM_TOKEN","PASSIFY_BUILD_ENV"]`} {
 		if !strings.Contains(string(one), want) {
 			t.Errorf("plan lacks %s:\n%s", want, one)
 		}
@@ -464,14 +465,21 @@ func TestSteadyPlan(t *testing.T) {
 		t.Error("a value is in the plan")
 	}
 	env["B"] = "new"
-	two, _, _ := steadyPlan(plan("A", "B", "NPM_TOKEN", "ODD.NAME", "UNSET"), env)
+	two, _, _ := steadyPlan(plan("A", "B", "NPM_TOKEN", "UNSET"), env)
 	if string(one) != string(two) {
 		t.Errorf("one more variable changes the plan:\n%s\n%s", one, two)
 	}
 
+	// A build that lists variables by prefix (Ruby) counts them all.
+	ruby := []byte(`{"secrets":["A"],"steps":[{"name":"build","secrets":["RAILS_ENV"],"commands":[{"cmd":"rake"}]}]}`)
+	if p, _, ok := steadyPlan(ruby, env); !ok || !strings.Contains(string(p), `"secrets":["*"]`) {
+		t.Errorf("ruby: %v %s", ok, p)
+	}
+
 	// What it doesn't know it leaves alone.
+	env["ODD.NAME"], env["UID"] = "o", "1"
 	env["A"] = strings.Repeat("x", 200<<10)
-	for name, raw := range map[string][]byte{"too big": plan("A"), "no variables": plan(), "not a plan": []byte("nope"), "no steps": []byte(`{"secrets":["A"]}`)} {
+	for name, raw := range map[string][]byte{"too big": plan("A"), "no variables": plan(), "not for a shell": plan("ODD.NAME"), "the shell's own": plan("UID"), "not a plan": []byte("nope"), "no steps": []byte(`{"secrets":["A"]}`)} {
 		if _, _, ok := steadyPlan(raw, env); ok {
 			t.Errorf("%s: rewritten", name)
 		}

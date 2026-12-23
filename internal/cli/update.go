@@ -146,11 +146,16 @@ func (a *app) releaseNotes(ctx context.Context, c *mcp.Client, want string, chec
 		}
 	}
 	if check {
-		if len(show) == 0 {
+		switch {
+		case !rel.Available:
 			fmt.Fprintf(a.out, "Passify %s is up to date.\n", rel.Current)
-			return nil
+		case want == "":
+			fmt.Fprintf(a.out, "Passify %s is out; this server runs %s.\n\n", rel.Latest, rel.Current)
+		case len(show) == 0:
+			fmt.Fprintf(a.out, "%s brings nothing new; this server runs %s.\n", strings.TrimPrefix(want, "v"), rel.Current)
+		default:
+			fmt.Fprintf(a.out, "Updating %s to %s brings:\n\n", rel.Current, strings.TrimPrefix(want, "v"))
 		}
-		fmt.Fprintf(a.out, "Passify %s is out; this server runs %s.\n\n", rel.Latest, rel.Current)
 	}
 	a.printNotes(show)
 	return nil
