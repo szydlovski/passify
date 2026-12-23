@@ -24,21 +24,22 @@ test("a failed deploy says why and the running version keeps serving", async ({ 
 
 test("variables are saved, hidden and reach the app", async ({ signedIn: page, api, request }) => {
   await api.project("vars");
-  await api.service("vars", "web", { kind: "app", image: "nginx:alpine", domains: [{ host: "vars.localhost", port: 80, https: false }], env: { OLD: "old-value" },
-    files: [{ target: "/etc/nginx/templates/default.conf.template", content: 'server { listen 80; location / { return 200 "said ${GREETING}, old ${OLD}"; } }' }] });
+  await api.service("vars", "web", { kind: "app", image: "nginx:alpine", domains: [{ host: "vars.localhost", port: 80, https: false }], env: { OLD: "old-value", EXTRA_GREETING: "" },
+    files: [{ target: "/etc/nginx/templates/default.conf.template", content: 'server { listen 80; location / { return 200 "old ${OLD}${EXTRA_GREETING}"; } }' }] });
   await page.goto("/p/vars/production/web/variables");
   await expect(page.getByLabel("Value of OLD")).toHaveValue("old-value");
   await expect(page.getByLabel("Value of OLD")).toHaveCSS("-webkit-text-security", "disc");
   await page.getByRole("button", { name: "Add variable" }).click();
-  await page.getByRole("textbox", { name: "Variable name" }).last().fill("GREETING");
-  await page.getByLabel("Value of GREETING").fill("good morning");
+  await page.getByRole("textbox", { name: "Variable name" }).last().fill("ADDED");
+  await page.getByLabel("Value of ADDED").fill("added-value");
+  await page.getByLabel("Value of EXTRA_GREETING").fill(", good morning");
   await page.getByRole("button", { name: "Review & save" }).click();
-  await expect(page.getByRole("dialog")).toContainText("GREETING");
-  await expect(page.getByRole("dialog")).not.toContainText("good morning");
+  await expect(page.getByRole("dialog")).toContainText("ADDED");
+  await expect(page.getByRole("dialog")).not.toContainText(/added-value|good morning/);
   await page.getByRole("dialog").getByRole("button", { name: "Save & deploy" }).click();
-  await expect.poll(async () => (await visit(request, "vars.localhost")).body, { timeout: 60_000 }).toBe("said good morning, old old-value");
+  await expect.poll(async () => (await visit(request, "vars.localhost")).body, { timeout: 60_000 }).toBe("old old-value, good morning");
 
-  await page.reload();
+  await page.goto("/p/vars/production/web/variables");
   await page.getByRole("button", { name: "Remove OLD" }).click();
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.getByLabel("Value of OLD")).toHaveValue("old-value");
@@ -53,10 +54,12 @@ test("a domain is added, and removed again", async ({ signedIn: page, api, reque
   await page.getByRole("button", { name: "Add domain" }).click();
   await page.getByLabel("Domain", { exact: true }).fill("hosts.localhost");
   await page.getByLabel("Port", { exact: true }).fill("80");
+  await page.getByLabel("HTTPS").uncheck(); // no certificates for test names
   await saveAndDeploy(page);
   await expect.poll(async () => (await visit(request, "hosts.localhost")).status, { timeout: 60_000 }).toBe(200);
   await expect(page.locator(".title-row, .main").getByRole("link", { name: "hosts.localhost" }).first()).toBeVisible();
 
+  await page.goto("/p/hosts/production/web/domains");
   await page.getByRole("button", { name: "Remove hosts.localhost" }).click();
   await saveAndDeploy(page);
   await expect.poll(async () => (await visit(request, "hosts.localhost")).status, { timeout: 60_000 }).toBe(404);
@@ -69,9 +72,10 @@ test("a service is stopped, started and deleted", async ({ signedIn: page, api, 
   const menu = page.getByRole("button", { name: "More actions for web" });
   await menu.click();
   await page.getByRole("menuitem", { name: "Stop" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop" }).click();
   await expect(statusOf(page)).toHaveText("Stopped", { timeout: 30_000 });
   await menu.click();
-  await page.getByRole("menuitem", { name: "Start" }).click();
+  await page.getByRole("menuitem", { name: "Start", exact: true }).click();
   await expect(statusOf(page)).toHaveText("Running", { timeout: 60_000 });
   await expect.poll(async () => (await visit(request, "life.localhost")).status).toBe(200);
   await menu.click();

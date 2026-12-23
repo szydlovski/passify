@@ -13,7 +13,7 @@ export const token = need("PASSIFY_TOKEN");
 const main = need("MAIN");
 
 type Service = { id: string; name: string; status: string };
-type Operation = { id: string; status: string; error?: string };
+type Operation = { id: string; state: string; error?: string };
 
 // Api sets up what a test starts from. What a test is about goes through the panel.
 export class Api {
@@ -32,10 +32,12 @@ export class Api {
   // Creates a service, deploys it and waits until it runs.
   async service(project: string, name: string, spec: object): Promise<Service> {
     const made = await this.call<{ service: Service; operation: Operation }>("POST", "/services", { project, name, spec, deploy: true });
+    let op = made.operation;
     await expect.poll(async () => {
-      const op = await this.call<Operation>("GET", `/operations/${made.operation.id}`);
-      return op.status + (op.error ? `: ${op.error}` : "");
-    }, { message: `deploy ${project}/${name}`, timeout: 60_000 }).toBe("succeeded");
+      op = await this.call<Operation>("GET", `/operations/${op.id}`);
+      return op.state;
+    }, { message: `deploy ${project}/${name}`, timeout: 60_000 }).toMatch(/succeeded|failed/);
+    if (op.state === "failed") throw new Error(`deploy ${project}/${name}: ${op.error}`);
     return made.service;
   }
 }
@@ -108,10 +110,11 @@ export const test = base.extend<Fixtures>({
 export const dialog = (page: Page) => page.getByRole("dialog");
 export const statusOf = (page: Page) => page.locator(".title-row .pill");
 
-// Saves pending changes on a service's page and deploys them.
+// Saves pending changes on a service's page and puts them live. Afterwards the
+// panel shows the deployment.
 export async function saveAndDeploy(page: Page) {
   await page.getByRole("button", { name: "Review & save" }).click();
-  await dialog(page).getByRole("button", { name: "Save & deploy" }).click();
+  await dialog(page).getByRole("button", { name: /^Save & (deploy|update routes)/ }).click();
   await expect(dialog(page)).toBeHidden();
 }
 

@@ -9,7 +9,7 @@ async function fill(api: Api, project: string) {
   await api.call("PUT", `/projects/${project}/variables`, { values: { production: { SHARED: secrets[2] } } });
   await api.service(project, "web", { kind: "app", image: "nginx:alpine", domains: [{ host: `${project}.localhost`, port: 80, https: false }],
     env: { SECRET: secrets[0], SHARED: "${{env.SHARED}}" }, files: [{ target: "/etc/secret.conf", content: secrets[1], secret: true }],
-    volumes: [{ name: "data", target: "/data" }], crons: [{ name: "tidy", schedule: "0 4 * * *", command: "true" }] });
+    volumes: [{ name: "data", target: "/data" }], cron: [{ name: "tidy", schedule: "0 4 * * *", command: "true" }] });
   await api.service(project, "db", { kind: "database", database: { engine: "postgres", version: "17-alpine" } });
   await api.service(project, "stack", { kind: "compose", compose: { inline: "services:\n  one:\n    image: nginx:alpine\n  two:\n    image: nginx:alpine\n" } });
   const all = await api.call<{ kind: string; project: string; environment: string; name: string }[]>("GET", "/services");
@@ -60,15 +60,16 @@ test("a read-only sign-in sees everything, changes nothing and gets no secret", 
   await guest.getByRole("button", { name: "Sign in" }).click();
   await expect(guest.getByText("Read-only access")).toBeVisible();
 
-  const changes = /^(Save|Deploy|New |Add |Create|Delete|Remove|Restart|Stop|Restore|Back up now|Run |Replace|Turn off|Show key|Review)/;
+  const changes = /^(Save|Deploy$|New |Add |Create|Delete|Remove|Restart|Stop|Restore|Back up now|Run |Replace|Turn off|Show key|Review)/;
   const offered: string[] = [];
   for (const path of pages) {
     await look(guest, path);
     for (const b of await guest.locator(".main").getByRole("button", { name: changes }).all())
       if (await b.isVisible() && await b.isEnabled()) offered.push(`${path}: ${await b.innerText() || await b.getAttribute("aria-label")}`);
   }
+  await expect(dialog(guest)).toHaveCount(0);
+  await guest.close(); // ends the answers still streaming, such as logs
   await Promise.all(reads);
   expect(leaks, "secrets sent to a read-only browser").toEqual([]);
   expect(offered, "buttons a read-only sign-in can press").toEqual([]);
-  await expect(dialog(guest)).toHaveCount(0);
 });

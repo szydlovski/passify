@@ -380,10 +380,10 @@ table.t { width: 100%; border-collapse: collapse; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .status { display: inline-flex; align-items: center; gap: calc(7px * var(--d)); font-size: 13px; color: var(--text-2); }
 
-.notice { border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); padding: calc(16px * var(--d)) calc(20px * var(--d)); display: flex; flex-direction: column; gap: calc(12px * var(--d)); }
+.notice { border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); padding: calc(16px * var(--d)) calc(20px * var(--d)); display: flex; flex-direction: column; gap: calc(12px * var(--d)); overflow-wrap: anywhere; }
 .notice-title { font-weight: 600; color: var(--warn-text); }
 .notice .muted { color: var(--warn-muted); }
-.error-box { border: 1px solid var(--bad-line); background: var(--bad-bg); color: var(--bad-text); border-radius: calc(10px * var(--rr)); padding: calc(12px * var(--d)) calc(14px * var(--d)); font-size: 13px; }
+.error-box { border: 1px solid var(--bad-line); background: var(--bad-bg); color: var(--bad-text); border-radius: calc(10px * var(--rr)); padding: calc(12px * var(--d)) calc(14px * var(--d)); font-size: 13px; overflow-wrap: anywhere; }
 .error-box b { color: var(--bad); }
 
 .diff { font: 12px/1.9 var(--mono); background: var(--code-bg); border-radius: calc(8px * var(--rr)); padding: calc(10px * var(--d)) calc(14px * var(--d)); color: var(--code-text); overflow-x: auto; }

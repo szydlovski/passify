@@ -72,3 +72,10 @@ e2e-fleet: panel
 	CGO_ENABLED=0 $(GO) build -o dist/passify-fleet ./cmd/passify
 	scripts/e2e-fleet/run.sh dist/passifyd-fleet dist/passify-fleet
 	scripts/e2e-fleet/update.py dist/passifyd-fleet dist/passify-fleet --from $(OLD)
+
+# The panel in a real browser against a real Passify (web/e2e).
+.PHONY: e2e-panel
+e2e-panel: panel
+	mkdir -p dist
+	CGO_ENABLED=0 $(GO) build -tags embedpanel -ldflags "-X main.version=99.0.0" -o dist/passifyd-fleet ./cmd/passifyd
+	web/e2e/run.sh dist/passifyd-fleet
