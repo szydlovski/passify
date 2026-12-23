@@ -23,6 +23,9 @@ func TestNameFullDisk(t *testing.T) {
 	if got := NameFullDisk(why, paths, usage); !strings.HasPrefix(got, why) || !strings.Contains(got, "disk is full: 12.0 MiB left") {
 		t.Errorf("without room: %q", got)
 	}
+	if got := NameFullDisk("not enough disk space: 12 MB are free", paths, usage); strings.Contains(got, "full") {
+		t.Errorf("said twice: %q", got)
+	}
 	if got := NameFullDisk("write x: no space left on device", paths, usage); strings.Contains(got, "full") {
 		t.Errorf("said twice: %q", got)
 	}

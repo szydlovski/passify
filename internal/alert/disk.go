@@ -76,7 +76,7 @@ const nearlyFull = 256 << 20
 // of the paths' is. Programs that run out of space often fail with something
 // else, like a broken pipe.
 func NameFullDisk(why string, paths []string, usage DiskUsage) string {
-	for _, s := range []string{"no space left", "disk is full"} {
+	for _, s := range []string{"no space left", "disk is full", "disk space"} {
 		if strings.Contains(strings.ToLower(why), s) {
 			return why
 		}
