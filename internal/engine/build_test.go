@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
@@ -350,6 +353,10 @@ func TestRailpackBuildStampsLabels(t *testing.T) {
 	e, st := testEngine(t, Config{})
 	app, work := t.TempDir(), t.TempDir()
 	env := map[string]string{"SECRET": "s-value", "VITE_X": "v"}
+	// No steps: not a plan steadyPlan knows, so every variable is a secret.
+	if err := os.WriteFile(filepath.Join(work, "plan.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	_, err := withRep(t, st, func(ctx context.Context, rep *ops.Reporter) error {
 		return e.railpackBuild(WithNoCache(ctx), rep, app, work, "passify/x:2", "svc_1", env, map[string]string{"VITE_X": "v"},
 			map[string]string{LabelBuilder: spec.BuilderRailpack, "dev.passify.service": "svc_1"})
@@ -426,5 +433,107 @@ func TestBuildAppPicksTheBuilder(t *testing.T) {
 	}
 	if _, err := os.Stat(src + ".railpack"); err == nil {
 		t.Error("Railpack's work folder stayed")
+	}
+}
+
+// A plan's cache must not depend on which variables an app has.
+func TestSteadyPlan(t *testing.T) {
+	plan := func(names ...string) []byte {
+		b, _ := json.Marshal(map[string]any{"secrets": names, "future": 1.5, "steps": []any{
+			map[string]any{"name": "packages", "commands": []any{map[string]any{"path": "/bin"}, map[string]any{"cmd": "mise install", "customName": "tools"}}},
+			map[string]any{"name": "install", "secrets": []string{"NPM_TOKEN"}, "commands": []any{map[string]any{"cmd": "npm ci"}}},
+			map[string]any{"name": "build", "secrets": []string{"*"}, "commands": []any{map[string]any{"cmd": "sh -c 'a && b'"}}},
+		}})
+		return b
+	}
+	env := map[string]string{"NPM_TOKEN": "t", "A": "it's $HOME\nnext", "ODD.NAME": "o"}
+	one, secrets, ok := steadyPlan(plan("A", "NPM_TOKEN", "ODD.NAME", "UNSET"), env)
+	if !ok {
+		t.Fatal("not rewritten")
+	}
+	if len(secrets) != 3 || secrets["NPM_TOKEN"] != "t" || secrets["ODD.NAME"] != "o" ||
+		secrets[buildEnvSecret] != "export A='it'\\''s $HOME\nnext'\nexport NPM_TOKEN='t'\n" {
+		t.Errorf("secrets %q", secrets)
+	}
+	for _, want := range []string{`"future":1.5`, `"path":"/bin"`, `"customName":"tools"`, `"customName":"npm ci"`, `exec \"$@\"' sh npm ci"`, `' sh sh -c 'a `, `"secrets":["NPM_TOKEN","ODD.NAME","PASSIFY_BUILD_ENV"]`} {
+		if !strings.Contains(string(one), want) {
+			t.Errorf("plan lacks %s:\n%s", want, one)
+		}
+	}
+	if strings.Contains(string(one), "next") {
+		t.Error("a value is in the plan")
+	}
+	env["B"] = "new"
+	two, _, _ := steadyPlan(plan("A", "B", "NPM_TOKEN", "ODD.NAME", "UNSET"), env)
+	if string(one) != string(two) {
+		t.Errorf("one more variable changes the plan:\n%s\n%s", one, two)
+	}
+
+	// What it doesn't know it leaves alone.
+	env["A"] = strings.Repeat("x", 200<<10)
+	for name, raw := range map[string][]byte{"too big": plan("A"), "no variables": plan(), "not a plan": []byte("nope"), "no steps": []byte(`{"secrets":["A"]}`)} {
+		if _, _, ok := steadyPlan(raw, env); ok {
+			t.Errorf("%s: rewritten", name)
+		}
+	}
+}
+
+// Two clones of one commit are the same folder, .git included, and git still
+// works in them.
+func TestSettledCheckoutsAreEqual(t *testing.T) {
+	ctx := context.Background()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	repo := t.TempDir()
+	git(repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "add", ".")
+	git(repo, "commit", "-qm", "one")
+	clone := func(when time.Time) map[string]string {
+		dir := filepath.Join(t.TempDir(), "c")
+		git(repo, "clone", "-q", "--depth", "1", "file://"+repo, dir)
+		// As if cloned at another time.
+		if err := os.Chtimes(filepath.Join(dir, "a.txt"), when, when); err != nil {
+			t.Fatal(err)
+		}
+		git(dir, "status")
+		settleCheckout(ctx, dir)
+		files := map[string]string{}
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				b, rerr := os.ReadFile(p)
+				rel, _ := filepath.Rel(dir, p)
+				files[rel], err = string(b), rerr
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := git(dir, "status", "--porcelain"); out != "" {
+			t.Errorf("git status: %q", out)
+		}
+		if out := git(dir, "describe", "--always", "--dirty"); strings.Contains(out, "dirty") {
+			t.Errorf("git describe: %q", out)
+		}
+		return files
+	}
+	one, two := clone(time.Unix(1_700_000_000, 0)), clone(time.Unix(1_800_000_000, 0))
+	if !maps.Equal(one, two) {
+		for k := range one {
+			if one[k] != two[k] {
+				t.Errorf("%s differs", k)
+			}
+		}
 	}
 }

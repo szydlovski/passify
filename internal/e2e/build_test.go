@@ -230,8 +230,10 @@ func waitPath(t *testing.T, host, path, want string) {
 // plain files. It needs the network (Railpack's images, Node).
 func TestE2ERailpack(t *testing.T) {
 	d := start(t)
-	if out, err := exec.Command("docker", "pull", "-q", engine.RailpackImage).CombinedOutput(); err != nil {
-		t.Skipf("can't pull Railpack here: %v %s", err, out)
+	if exec.Command("docker", "image", "inspect", engine.RailpackImage).Run() != nil {
+		if out, err := exec.Command("docker", "pull", "-q", engine.RailpackImage).CombinedOutput(); err != nil {
+			t.Skipf("can't pull Railpack here: %v %s", err, out)
+		}
 	}
 	if code := d.call("POST", "/api/v1/projects", map[string]any{"name": "e2e"}, nil); code != 201 {
 		t.Fatalf("create project: %d", code)
@@ -259,4 +261,75 @@ func TestE2ERailpack(t *testing.T) {
 		"spec": map[string]any{"kind": "app", "git": map[string]any{"repo": gitRepo(t, map[string]string{"notes.txt": "nothing to build"}), "branch": "main"},
 			"build": map[string]any{"builder": "railpack"}}}, &bad)
 	d.wait(bad.Operation, "failed")
+}
+
+// A changed variable rebuilds no more than it has to: a new value of a plain
+// one nothing, a new variable the app but not its packages, and one the
+// package manager reads the packages too.
+func TestE2ERailpackRebuilds(t *testing.T) {
+	d := start(t)
+	if exec.Command("docker", "image", "inspect", engine.RailpackImage).Run() != nil {
+		if out, err := exec.Command("docker", "pull", "-q", engine.RailpackImage).CombinedOutput(); err != nil {
+			t.Skipf("can't pull Railpack here: %v %s", err, out)
+		}
+	}
+	if code := d.call("POST", "/api/v1/projects", map[string]any{"name": "e2e"}, nil); code != 201 {
+		t.Fatalf("create project: %d", code)
+	}
+	repo := gitRepo(t, map[string]string{
+		"package.json": `{"name":"rb","version":"1.0.0","engines":{"node":"22"},"scripts":{
+			"postinstall":"mkdir -p node_modules && node -p 'Math.random()' > node_modules/installed",
+			"build":"node build.js","start":"node server.js"}}`,
+		"build.js": `require("fs").writeFileSync("built", Math.random() + " " + [process.env.QUOTED, process.env.LATE].join("|"));`,
+		"server.js": `const f = (p) => require("fs").readFileSync(p, "utf8").trim();
+require("http").createServer((q, s) => s.end([f("node_modules/installed"), f("built"), process.env.PLAIN, process.env.PASSIFY_BUILD_ENV ?? "clean"].join("\n"))).listen(process.env.PORT || 3000);
+`,
+	})
+	quoted := "it's $HOME `id`\n\"two\" lines"
+	env := map[string]string{"PLAIN": "one", "QUOTED": quoted, "NODE_ENV": "production"}
+	spec := func() map[string]any {
+		return map[string]any{"kind": "app", "git": map[string]any{"repo": repo, "branch": "main"}, "env": env,
+			"domains": []map[string]any{{"host": "rb.e2e.localhost", "port": 8080, "https": false}}}
+	}
+	// state is what the running app was installed and built as.
+	type state struct{ installed, built, plain string }
+	read := func(plain string) state {
+		t.Helper()
+		eventually(t, "rb.e2e.localhost", 200, "\n"+plain+"\nclean")
+		_, body := proxyGet(t, "rb.e2e.localhost")
+		installed, rest, _ := strings.Cut(body, "\n")
+		return state{installed, strings.TrimSuffix(rest, "\n"+plain+"\nclean"), plain}
+	}
+	var app created
+	d.call("POST", "/api/v1/services", map[string]any{"project": "e2e", "name": "rb", "deploy": true, "spec": spec()}, &app)
+	d.wait(app.Operation, "succeeded")
+	first := read("one")
+	if !strings.HasSuffix(first.built, " "+quoted+"|") {
+		t.Errorf("the build saw %q, want %q", first.built, quoted)
+	}
+	change := func(k, v, plain string) state {
+		t.Helper()
+		env[k] = v
+		var put created
+		if code := d.call("PUT", "/api/v1/services/"+app.Service.ID+"/spec?deploy=1", map[string]any{"spec": spec()}, &put); code >= 300 {
+			t.Fatalf("change %s: %d", k, code)
+		}
+		d.wait(put.Operation, "succeeded")
+		return read(plain)
+	}
+	second := change("PLAIN", "two", "two")
+	if second.installed != first.installed || second.built != first.built {
+		t.Errorf("a new value of a plain variable rebuilt: %+v then %+v", first, second)
+	}
+	third := change("LATE", "here", "two")
+	if third.installed != first.installed {
+		t.Error("a new variable installed the packages again")
+	}
+	if third.built == first.built || !strings.HasSuffix(third.built, "|here") {
+		t.Errorf("a new variable didn't reach the build: %q", third.built)
+	}
+	fourth := change("NPM_CONFIG_LOGLEVEL", "error", "two")
+	if fourth.installed == first.installed {
+		t.Error("a variable the package manager reads must install again")
+	}
 }
